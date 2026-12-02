@@ -13,7 +13,8 @@
                   "thinking_enabled":  true,
                   "thinking_budget_tokens":  768,
                   "use_external_server":  false,
-                  "external_api_url":  "http://127.0.0.1:1234"
+                  "external_api_url":  "http://127.0.0.1:1234",
+                  "external_model_id":  ""
               },
     "sherpa_onnx":  {
                         "model_dir":  "sherpa-onnx-streaming-zipformer-small-ru-vosk-2025-08-16",

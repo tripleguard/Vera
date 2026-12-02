@@ -474,7 +474,15 @@ class LlamaClient:
         "chat_template_kwargs", "thinking_budget_tokens",
     }
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 29741, base_url: Optional[str] = None):
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 29741,
+        base_url: Optional[str] = None,
+        *,
+        model_id: Optional[str] = None,
+    ):
+        self._model_id = model_id.strip() if isinstance(model_id, str) else ""
         if base_url:
             self._base_url = base_url.rstrip("/")
         else:
@@ -513,6 +521,10 @@ class LlamaClient:
         {"choices": [{"message": {"content": "..."}}]}
         """
         payload: Dict[str, Any] = {"messages": messages}
+        # The embedded server already has its model loaded. External APIs such
+        # as Ollama and LM Studio need their own model ID, not the GGUF path.
+        if self._model_id:
+            payload["model"] = self._model_id
 
         # Фильтруем параметры — передаём только поддерживаемые
         for key, value in kwargs.items():

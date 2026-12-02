@@ -14,6 +14,7 @@ import sounddevice as sd
 import sherpa_onnx
 from supertonic import TTS
 from main.audio_devices import (
+    audio_input_com_apartment,
     choose_input_samplerate,
     choose_output_parameters,
     resolve_audio_device,
@@ -561,6 +562,7 @@ def _remove_activation_words(text: str) -> str:
 _model_cfg = cfg.get("model", {})
 _use_external = _model_cfg.get("use_external_server", False)
 _external_url = _model_cfg.get("external_api_url", "http://127.0.0.1:1234/v1")
+_external_model_id = _model_cfg.get("external_model_id")
 
 _thinking_lock = threading.Lock()
 _thinking_enabled = bool(_model_cfg.get("thinking_enabled", True))
@@ -623,14 +625,14 @@ if _llm_server and not _use_external:
                 f"Переключаюсь на внешний сервер: {_external_url}"
             ),
         })
-        llm = LlamaClient(base_url=_external_url)
+        llm = LlamaClient(base_url=_external_url, model_id=_external_model_id)
         _set_component_status("llm", "degraded", _llm_init_error)
 else:
     if not _use_external and not _llm_server:
         print(f"[LLM_CLIENT] Модель не найдена, используется внешний сервер: {_external_url}")
     else:
         print(f"[LLM_CLIENT] Использование внешнего сервера: {_external_url}")
-    llm = LlamaClient(base_url=_external_url)
+    llm = LlamaClient(base_url=_external_url, model_id=_external_model_id)
     if _use_external:
         _set_component_status("llm", "ready")
     else:
@@ -2123,47 +2125,48 @@ def run_main_loop():
         print("[VOICE] Голосовой ввод недоступен. Агент продолжает работу в текстовом режиме.")
         return
 
-    while not _shutdown_event.is_set():
-        _audio_input_restart_event.clear()
-        try:
-            while True:
-                q.get_nowait()
-        except queue.Empty:
-            pass
-        try:
-            stt_recognizer.reset(stt_stream)
-            input_device = resolve_audio_device(
-                "input",
-                cfg.get("audio", {}).get("input_device"),
-                sd,
-            )
-            input_samplerate = choose_input_samplerate(input_device, samplerate, sd)
-            with sd.RawInputStream(
-                samplerate=input_samplerate,
-                blocksize=0,
-                dtype='int16',
-                channels=1,
-                callback=audio_callback,
-                device=input_device["index"],
-            ):
-                _set_component_status("audio", "ready", input_device.get("fallback_reason"))
-                _audio_input_reconfigure_done_event.set()
-                print(
-                    f"[AUDIO] Микрофон: {input_device['name']} "
-                    f"({input_device['host_api']}), {input_samplerate} Гц"
-                )
-                print("[INFO] Голосовой ввод готов. Скажите ключевое слово.")
-                _run_voice_input_loop(input_samplerate)
-        except Exception as e:
-            _set_component_status("audio", "error", e)
-            _audio_input_reconfigure_done_event.set()
-            print(f"[AUDIO] Голосовой ввод недоступен: {e}")
-            print("[AUDIO] Агент продолжает работу в текстовом режиме.")
-            while not _shutdown_event.is_set() and not _audio_input_restart_event.wait(0.5):
+    with audio_input_com_apartment():
+        while not _shutdown_event.is_set():
+            _audio_input_restart_event.clear()
+            try:
+                while True:
+                    q.get_nowait()
+            except queue.Empty:
                 pass
+            try:
+                stt_recognizer.reset(stt_stream)
+                input_device = resolve_audio_device(
+                    "input",
+                    cfg.get("audio", {}).get("input_device"),
+                    sd,
+                )
+                input_samplerate = choose_input_samplerate(input_device, samplerate, sd)
+                with sd.RawInputStream(
+                    samplerate=input_samplerate,
+                    blocksize=0,
+                    dtype='int16',
+                    channels=1,
+                    callback=audio_callback,
+                    device=input_device["index"],
+                ):
+                    _set_component_status("audio", "ready", input_device.get("fallback_reason"))
+                    _audio_input_reconfigure_done_event.set()
+                    print(
+                        f"[AUDIO] Микрофон: {input_device['name']} "
+                        f"({input_device['host_api']}), {input_samplerate} Гц"
+                    )
+                    print("[INFO] Голосовой ввод готов. Скажите ключевое слово.")
+                    _run_voice_input_loop(input_samplerate)
+            except Exception as e:
+                _set_component_status("audio", "error", e)
+                _audio_input_reconfigure_done_event.set()
+                print(f"[AUDIO] Голосовой ввод недоступен: {e}")
+                print("[AUDIO] Агент продолжает работу в текстовом режиме.")
+                while not _shutdown_event.is_set() and not _audio_input_restart_event.wait(0.5):
+                    pass
 
-        if _audio_input_restart_event.is_set():
-            print("[AUDIO] Переключение микрофона без перезапуска агента...")
+            if _audio_input_restart_event.is_set():
+                print("[AUDIO] Переключение микрофона без перезапуска агента...")
 
 
 if __name__ == "__main__":

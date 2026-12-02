@@ -30,6 +30,7 @@ DEFAULT_CONFIG = {
         "vision_projector_path": "auto",
         "use_external_server": False,
         "external_api_url": "http://127.0.0.1:1234/v1",
+        "external_model_id": "",
     },
     "sherpa_onnx": {
         "model_dir": "sherpa-onnx-streaming-zipformer-small-ru-vosk-2025-08-16",

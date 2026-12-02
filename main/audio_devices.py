@@ -1,6 +1,44 @@
 """Audio device discovery and stable selection for PortAudio backends."""
 
+import ctypes
+import logging
+import sys
+from contextlib import contextmanager
 from typing import Any, Optional
+
+
+_LOG = logging.getLogger(__name__)
+_COINIT_MULTITHREADED = 0
+_RPC_E_CHANGED_MODE = 0x80010106
+
+
+@contextmanager
+def audio_input_com_apartment():
+    """Initialize COM on the Windows input worker before any WASAPI calls."""
+    if sys.platform != "win32":
+        yield
+        return
+
+    ole32 = ctypes.WinDLL("ole32")
+    initialize = ole32.CoInitializeEx
+    initialize.argtypes = (ctypes.c_void_p, ctypes.c_ulong)
+    initialize.restype = ctypes.c_long
+    uninitialize = ole32.CoUninitialize
+    uninitialize.argtypes = ()
+    uninitialize.restype = None
+
+    result = initialize(None, _COINIT_MULTITHREADED)
+    # S_OK and S_FALSE both own one COM reference. RPC_E_CHANGED_MODE means
+    # another apartment is already active; do not uninitialize someone else's.
+    owns_reference = result >= 0
+    if not owns_reference and result & 0xFFFFFFFF != _RPC_E_CHANGED_MODE:
+        # Keep legacy input backends usable even if COM itself fails.
+        _LOG.warning("Audio input COM initialization failed (0x%08X)", result & 0xFFFFFFFF)
+    try:
+        yield
+    finally:
+        if owns_reference:
+            uninitialize()
 
 
 class AudioDeviceError(RuntimeError):
@@ -85,41 +123,19 @@ def list_audio_devices(sd_module=None) -> dict:
 
 
 def preferred_audio_devices(device_lists: dict) -> dict:
-    """Hide duplicate Windows endpoints exposed through legacy PortAudio APIs."""
-    result = {}
-    windows_apis = {
-        "windows wasapi",
-        "mme",
-        "windows directsound",
-        "windows wdm-ks",
-    }
-    for direction in ("inputs", "outputs"):
-        devices = list(device_lists.get(direction) or [])
-        host_apis = {device["host_api"].casefold() for device in devices}
-        if not host_apis.intersection(windows_apis):
-            result[direction] = devices
-            continue
-
-        wasapi = [
-            device for device in devices
-            if device["host_api"].casefold() == "windows wasapi"
+    """Keep all input backends selectable while deduplicating Windows outputs."""
+    inputs = list(device_lists.get("inputs") or [])
+    outputs = list(device_lists.get("outputs") or [])
+    # A legacy input can work even when its WASAPI counterpart fails to start.
+    # The settings picker shows each input's host API so the user can choose.
+    for host_api in ("windows wasapi", "mme", "windows directsound", "windows wdm-ks"):
+        preferred_outputs = [
+            device for device in outputs
+            if device["host_api"].casefold() == host_api
         ]
-        if wasapi:
-            result[direction] = wasapi
-            continue
-
-        # Older Windows installations may not expose WASAPI. Keep one host API
-        # instead of showing the same physical device through every backend.
-        selected = []
-        for host_api in ("mme", "windows directsound", "windows wdm-ks"):
-            selected = [
-                device for device in devices
-                if device["host_api"].casefold() == host_api
-            ]
-            if selected:
-                break
-        result[direction] = selected or devices
-    return result
+        if preferred_outputs:
+            return {"inputs": inputs, "outputs": preferred_outputs}
+    return {"inputs": inputs, "outputs": outputs}
 
 
 def resolve_audio_device(

@@ -798,6 +798,10 @@ function SettingsModal({
             setMessage('Заполните очищенные числовые поля.');
             return;
         }
+        if (config?.model?.use_external_server && !String(config.model.external_model_id || '').trim()) {
+            setMessage('Укажите ID модели для внешнего LLM-сервера.');
+            return;
+        }
         setLoading(true);
         try {
             await Promise.all([
@@ -1421,9 +1425,10 @@ function SettingsModal({
                                         />
                                         {config.model?.use_external_server && (
                                             <div>
-                                                <label className="block text-sm opacity-50 mb-1">API Base URL</label>
+                                                <label htmlFor="external-api-url" className="block text-sm opacity-50 mb-1">API Base URL</label>
                                                 <input
                                                     type="text"
+                                                    id="external-api-url"
                                                     value={config.model?.external_api_url || ''}
                                                     onChange={e => handleChange('model', 'external_api_url', e.target.value, 'string')}
                                                     placeholder="http://127.0.0.1:11434/v1"
@@ -1431,6 +1436,18 @@ function SettingsModal({
                                                 />
                                                 <p className="text-[10px] opacity-40 mt-1">
                                                     Например: http://localhost:11434/v1 (Ollama) или http://localhost:1234/v1 (LM Studio)
+                                                </p>
+                                                <label htmlFor="external-model-id" className="block text-sm opacity-50 mb-1 mt-3">ID модели</label>
+                                                <input
+                                                    id="external-model-id"
+                                                    type="text"
+                                                    value={config.model?.external_model_id || ''}
+                                                    onChange={e => handleChange('model', 'external_model_id', e.target.value, 'string')}
+                                                    placeholder="qwen3.5:9b"
+                                                    className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
+                                                />
+                                                <p className="text-[10px] opacity-40 mt-1">
+                                                    Точное имя из ollama list или ID модели из /v1/models.
                                                 </p>
                                             </div>
                                         )}

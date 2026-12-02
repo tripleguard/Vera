@@ -161,14 +161,14 @@ class AudioDeviceTests(unittest.TestCase):
         self.assertEqual(result["samplerate"], 48000)
         self.assertIsNone(result["extra_settings"])
 
-    def test_windows_lists_only_wasapi_when_available(self):
+    def test_windows_keeps_legacy_input_when_wasapi_is_available(self):
         payload = list_audio_devices(FakeSoundDevice())
 
         preferred = preferred_audio_devices(payload)
 
         self.assertEqual(
             [(device["name"], device["host_api"]) for device in preferred["inputs"]],
-            [("Jabra Hands-Free", "Windows WASAPI")],
+            [("USB Microphone", "MME"), ("Jabra Hands-Free", "Windows WASAPI")],
         )
         self.assertEqual(
             [(device["name"], device["host_api"]) for device in preferred["outputs"]],

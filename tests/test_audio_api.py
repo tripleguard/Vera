@@ -35,7 +35,14 @@ class FakeConfig:
 def load_server(fake_agent):
     spec = importlib.util.spec_from_file_location("vera_audio_test_server", ROOT / "server.py")
     module = importlib.util.module_from_spec(spec)
-    with patch.dict(sys.modules, {"main.agent": fake_agent}):
+    # The audio routes do not need Windows-only desktop or heartbeat commands.
+    fake_heartbeat = types.ModuleType("main.commands.heartbeat_commands")
+    fake_heartbeat.get_heartbeat_tasks = lambda: []
+    fake_heartbeat.replace_heartbeat_tasks = lambda _tasks: None
+    with patch.dict(sys.modules, {
+        "main.agent": fake_agent,
+        "main.commands.heartbeat_commands": fake_heartbeat,
+    }):
         spec.loader.exec_module(module)
     return module
 
@@ -130,3 +137,36 @@ def test_failed_input_switch_rolls_back_persisted_selector():
     assert config.audio["input_device"] is None
     assert config.saved == 2
     assert switch_count == 2
+
+
+def test_legacy_microphone_is_listed_and_selectable_alongside_wasapi():
+    fake_agent = make_agent()
+    fake_agent.request_audio_input_switch = lambda: None
+    fake_agent.wait_audio_input_switch = lambda timeout: True
+    server = load_server(fake_agent)
+    config = FakeConfig()
+    server.get_config = lambda: config
+    server.choose_input_samplerate = lambda device: 48000
+    wasapi = {
+        "index": 1, "name": "Microphone", "host_api": "Windows WASAPI",
+        "is_default": False, "default_samplerate": 48000,
+    }
+    mme = {**wasapi, "index": 2, "host_api": "MME", "is_default": True}
+    server.list_audio_devices = lambda: {"inputs": [wasapi, mme], "outputs": []}
+
+    devices = asyncio.run(server.get_audio_devices_api())
+    assert devices.status_code == 200
+    assert [entry["host_api"] for entry in json.loads(devices.body)["inputs"]] == [
+        "Windows WASAPI", "MME",
+    ]
+
+    selector = {"name": mme["name"], "host_api": mme["host_api"]}
+    with patch.dict(sys.modules, {"main.agent": fake_agent}):
+        response = asyncio.run(server.set_audio_device_api({"kind": "input", "device": selector}))
+
+    payload = json.loads(response.body)
+    assert response.status_code == 200
+    assert payload["status"] == "applied"
+    assert payload["active"]["host_api"] == "MME"
+    assert config.audio["input_device"] == selector
+    assert config.saved == 1
