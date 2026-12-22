@@ -1,13 +1,38 @@
-﻿# Vera — Голосовой агент для Windows
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/tripleguard/tripleguard.github.io/4d1b519ae165d3f1b146854159008dbca94af423/public/vera.svg" width="96" height="96" alt="Логотип Vera">
+
+# Vera — Голосовой агент для Windows
+
+![Python](https://img.shields.io/badge/Python-min%203.10%2B-765098?style=flat-square&logo=python&logoColor=white)
+![Node.js](https://img.shields.io/badge/Node.js-min%2020.19%2B-765098?style=flat-square&logo=nodedotjs&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-146%20passing-765098?style=flat-square)
+
+Полностью локальный голосовой агент с оффлайн-распознаванием речи, встроенной локальной моделью LLM и удобным графическим интерфейсом.
+
+**[Скачать Vera](https://github.com/tripleguard/Vera/releases/latest)** · [Документация](https://docs.agentvera.ru/) · [Официальный сайт](https://agentvera.ru/)
+
+<a href="https://raw.githubusercontent.com/tripleguard/tripleguard.github.io/4d1b519ae165d3f1b146854159008dbca94af423/public/vera-app.png">
+  <img src="https://raw.githubusercontent.com/tripleguard/tripleguard.github.io/4d1b519ae165d3f1b146854159008dbca94af423/public/vera-app.png" width="880" alt="Окно чата Vera в светлой теме Sakura">
+</a>
+
+<sub>Интерфейс новой версии Vera 1.1.3 · нажмите на изображение, чтобы увеличить</sub>
+
+</div>
 
 > **Telegram-интеграция временно отключена.** Код, зависимость и данные сохранены,
 > но интеграция не публикуется модели и не запускается через команды или `/tg`.
 
-![Python](https://img.shields.io/badge/Python-min%203.10%2B-3776AB?logo=python&logoColor=white)
-![Node.js](https://img.shields.io/badge/Node.js-min%2020.19%2B-339933?logo=node.js&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-146%20passing-brightgreen)
+## Содержание
 
-Полностью локальный голосовой агент с оффлайн-распознаванием речи, встроенной локальной моделью LLM и удобным графическим интерфейсом.
+- **Начало работы:** [О проекте](#о-проекте) · [Возможности](#возможности) · [Новое в версии 1.1.2](#новое-в-версии-112) · [Системные требования](#системные-требования) · [Установка и запуск](#установка-и-запуск)
+- **Использование:** [Графический интерфейс](#графический-интерфейс-gui) · [Внешние LLM-серверы](#внешние-llm-серверы) · [Периодические задачи и напоминания](#периодические-задачи-и-напоминания) · [Полный справочник команд](#полный-справочник-команд)
+- **Устройство Vera:** [Архитектура памяти](#архитектура-памяти) · [Skills](#skills) · [Инструменты](#инструменты-tools) · [Telegram-режим](#telegram-режим) · [Веб-поиск](#как-работает-веб-поиск)
+- **Разработка:** [Конфигурация](#конфигурация) · [Запуск через Vite/Electron](#запуск-через-viteelectron) · [Тестирование](#тестирование)
+- **Помощь:** [Устранение неполадок](#устранение-неполадок) · [FAQ](#faq) · [Благодарности](#благодарности) · [Лицензии и ссылки](#лицензии-и-ссылки)
+
+<details>
+<summary>История звёзд GitHub</summary>
 
 <a href="https://www.star-history.com/?repos=tripleguard%2FVera&type=date&legend=top-left">
  <picture>
@@ -17,27 +42,7 @@
  </picture>
 </a>
 
-## Содержание
-- [О проекте](#о-проекте)
-- [Возможности](#возможности)
-- [Новое в версии 1.1.2](#новое-в-версии-112)
-- [Архитектура памяти](#архитектура-памяти)
-- [Системные требования](#системные-требования)
-- [Установка и запуск](#установка-и-запуск)
-- [Графический интерфейс (GUI)](#графический-интерфейс-gui)
-- [Внешние LLM-серверы](#внешние-llm-серверы)
-- [Полный справочник команд](#полный-справочник-команд)
-- [Периодические задачи и напоминания](#периодические-задачи-и-напоминания)
-- [Skills](#skills)
-- [Инструменты (Tools)](#инструменты-tools)
-- [Telegram-режим](#telegram-режим)
-- [Как работает веб-поиск](#как-работает-веб-поиск)
-- [Конфигурация](#конфигурация)
-- [Запуск через Vite/Electron](#запуск-через-viteelectron)
-- [Тестирование](#тестирование)
-- [Устранение неполадок](#устранение-неполадок)
-- [FAQ](#faq)
-- [Благодарности](#благодарности)
+</details>
 
 ## О проекте
 
