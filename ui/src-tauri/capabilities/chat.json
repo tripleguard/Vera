@@ -1,0 +1,5 @@
+{
+  "identifier": "chat",
+  "webviews": ["chat"],
+  "permissions": ["allow-desktop-chat", "allow-desktop-files", "allow-read-workspace-file", "allow-read-legacy-import", "allow-finish-legacy-import", "allow-terminal-start", "allow-terminal-control", "allow-browser-command", "allow-agent-session", "allow-agent-profile", "allow-agent-upload", "allow-agent-task", "allow-agent-watch", "allow-agent-unwatch"]
+}

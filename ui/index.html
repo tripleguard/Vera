@@ -1,16 +1,49 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ru">
 
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' ws://127.0.0.1:8000 http://127.0.0.1:8000 ws://127.0.0.1:5173 http://127.0.0.1:5173; object-src 'none'; base-uri 'self'; frame-ancestors 'none';" />
     <title>Vera</title>
+    <style>
+        .vera-boot {
+            position: fixed;
+            inset: 0;
+            display: grid;
+            place-items: center;
+            background: #181818;
+            color: #f2f1ee;
+            font: 550 17px system-ui, sans-serif;
+        }
+        .agent-connection-dots {
+            display: inline-block;
+            width: 1.8rem;
+        }
+        .agent-connection-dots::after {
+            content: ".";
+            animation: vera-connection-dots 1.2s step-end infinite;
+        }
+        @keyframes vera-connection-dots {
+            0% { content: "."; }
+            33.33% { content: ".."; }
+            66.67% { content: "..."; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .agent-connection-dots::after { content: "..."; animation: none; }
+        }
+        /* The separate widget window uses the same HTML and is 80 DIPs wide. */
+        @media (max-width: 240px) {
+            .vera-boot { display: none; }
+        }
+    </style>
 </head>
 
 <body class="bg-transparent m-0 select-none overflow-hidden">
-    <div id="root" class="w-full h-screen"></div>
+    <div id="root" class="w-full h-screen">
+        <div class="vera-boot" role="status" aria-busy="true">
+            <span>Соединение<span class="agent-connection-dots" aria-hidden="true"></span></span>
+        </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
 </body>
 

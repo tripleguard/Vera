@@ -1,50 +1,58 @@
-import { useEffect, useState, useRef, useCallback, useMemo, memo } from 'react';
+import { SettingsGlyph, type SettingsSection } from './components/SettingsGlyph';
+import { SkillGlyph } from './components/SkillGlyph';
+import { VeraWordmark } from './components/VeraWordmark';
+import { WorkspaceFileMenu, WorkspaceFileNameDialog, type WorkspaceFileMenuPosition, type WorkspaceFileTarget } from './components/WorkspaceFileMenu';
+import { useSyncExternalStore, useEffect, useState, useRef, useCallback, useMemo, useLayoutEffect, useId, memo, lazy, Suspense, type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Paperclip, X, ExternalLink, FolderOpen, FileText, FileStack, Mic, MicOff, Brain, ChevronDown, ChevronUp, ChevronRight, Pin, Trash2, Search, Database, Plus, Save, PanelRight, PanelLeft, Palette, Cpu, Volume2, Globe2, Clock3, SlidersHorizontal, Minus, Maximize2, Minimize2, TerminalSquare, UploadCloud, Folder, File as FileIcon, RefreshCw, Boxes, Wrench, Pencil, Eraser, CheckSquare2, Settings } from 'lucide-react';
+import { Zap, X, ExternalLink, FolderOpen, FileText, FileStack, FilePlus2, Mic, MicOff, ArrowUp, Check, ChevronDown, ChevronRight, Pin, Trash2, Search, Plus, Save, PanelRight, PanelLeft, Volume2, Globe2, Minus, Maximize2, Minimize2, TerminalSquare, UploadCloud, Folder, File as FileIcon, RefreshCw, BookOpen, Wrench, Settings, Square } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
-import { connectSocketWithReconnect } from './services/socketService';
+import { version as appVersion } from '../package.json';
+import { attachmentImage, connectAgent, type AgentConnection, veraFetch, WORKSPACE_DIRECTORY_STORAGE_KEY, type AttachmentRef } from './services/agentTransport';
+import type { BrowserRequest } from './services/browser';
+import { useVeraTheme, VERA_THEMES, type VeraThemeId } from './services/theme';
+import { formatFactDate, getCategoryLabel, getMemorySourceLabel, mutateMemory, type MemoryFact, type MemoryPayload } from './services/memory';
 import { SessionPanelWindow } from './components/SessionPanelWindow';
 import {
     createSession,
     getSession,
     listSessions,
     loadSessionMessages,
+    type TaskPlanView,
+    type StoredMessage,
 } from './services/sessionService';
 import { ACTIVE_SESSION_EVENT, ACTIVE_SESSION_STORAGE_KEY, SESSIONS_REV_EVENT, SESSIONS_REV_STORAGE_KEY, bumpSessionsRevision, readActiveSessionId, writeActiveSessionId } from './services/sessionSync';
 
 const ipcRenderer = window.veraDesktop || null;
+const WorkspaceTerminal = lazy(() => import('./components/WorkspaceTerminal'));
+const WorkspaceBrowser = lazy(() => import('./components/WorkspaceBrowser'));
+const NotesView = lazy(() => import('./components/NotesView'));
+const MemoryMap = lazy(() => import('./components/MemoryMap'));
 
-const apiToken = ipcRenderer ? ipcRenderer.getApiToken() : '';
-
-type VeraThemeId = 'obsidian' | 'daylight' | 'terminal' | 'sakura' | 'graphite' | 'aurora';
-
-const VERA_THEMES: Array<{
-    id: VeraThemeId;
-    name: string;
-    description: string;
-    mode: 'dark' | 'light';
-    swatches: string[];
-}> = [
-        { id: 'obsidian', name: 'Обсидиан', description: 'Темное стекло', mode: 'dark', swatches: ['#101114', '#1c2430', '#67d4ff'] },
-        { id: 'daylight', name: 'Дневной', description: 'Чистый фокус', mode: 'light', swatches: ['#f7f8fb', '#ffffff', '#2563eb'] },
-        { id: 'terminal', name: 'Терминал', description: 'Минимум шума', mode: 'dark', swatches: ['#020403', '#07110c', '#44ff8a'] },
-        { id: 'sakura', name: 'Сакура', description: 'Теплый свет', mode: 'light', swatches: ['#fff7fa', '#ffffff', '#d9467f'] },
-        { id: 'graphite', name: 'Графит', description: 'Спокойная сталь', mode: 'dark', swatches: ['#17191d', '#22272e', '#f59f5a'] },
-        { id: 'aurora', name: 'Аврора', description: 'Холодное сияние', mode: 'dark', swatches: ['#08151a', '#12343d', '#5eead4'] },
-    ];
-
-const THEME_STORAGE_KEY = 'vera_theme';
 const RUNTIME_MODEL_STORAGE_KEY = 'vera_runtime_model_name';
-const WORKSPACE_DIRECTORY_STORAGE_KEY = 'vera_workspace_directory';
+const WORKSPACE_PANEL_WIDTH_STORAGE_KEY = 'vera_workspace_panel_width';
+const WORKSPACE_MIN_PANEL_WIDTH = 300;
+const WORKSPACE_MIN_CHAT_WIDTH = 300;
+const WORKSPACE_PANEL_WIDTH_PROPERTY = '--vera-workspace-panel-width';
 const WORKSPACE_FILE_DRAG_TYPE = 'application/x-vera-workspace-file';
-const NOTES_STORAGE_KEY = 'vera_notes_workspace_v1';
-const NOTES_SAVE_DEBOUNCE_MS = 350;
-const NOTE_BRUSH_COLORS = ['#05070a', '#ef4444', '#facc15', '#8cb7ff', '#44d7b6', '#f59f5a', '#f3f6ff'];
-const NOTE_CANVAS_MIN_ZOOM = 0.5;
-const NOTE_CANVAS_MAX_ZOOM = 3;
-const NOTE_CANVAS_BACKING_SCALE = 3;
+const IMAGE_MODE_OPTIONS = [
+    { value: 'auto', label: 'Авто', description: 'Изображение для vision-модели, OCR для текстовой' },
+    { value: 'ocr', label: 'Только текст — OCR', description: 'Прочитать надписи средствами Windows' },
+    { value: 'vision', label: 'Изображение — vision', description: 'Передать картинку модели без OCR' },
+    { value: 'both', label: 'Изображение и OCR', description: 'Картинка и отдельно распознанные надписи' },
+];
+const THINKING_LEVELS = [
+    { value: 'auto', label: 'Авто', description: 'Без размышлений' },
+    { value: 'low', label: 'Минимум', description: 'До 768 токенов' },
+    { value: 'medium', label: 'Среднее', description: 'До 1024 токенов' },
+    { value: 'high', label: 'Высокое', description: 'До 2048 токенов' },
+];
+const VISION_SUPPORT_OPTIONS = [
+    { value: 'auto', label: 'Определять автоматически', description: 'По проектору или сведениям сервера' },
+    { value: 'disabled', label: 'Текстовая модель', description: 'Надписи на картинках доступны через OCR' },
+    { value: 'enabled', label: 'Модель поддерживает изображения', description: 'Для серверов без сведений о возможностях' },
+];
 
-type WorkspacePanelMode = 'files' | 'terminal';
+type WorkspacePanelMode = 'files' | 'terminal' | 'browser';
 
 type WorkspaceEntry = {
     name: string;
@@ -70,22 +78,6 @@ type SkillEntry = {
     model_profile: string;
 };
 
-type NoteTask = {
-    id: string;
-    text: string;
-    done: boolean;
-    priority: 'low' | 'normal' | 'high';
-};
-
-type NoteEntry = {
-    id: string;
-    title: string;
-    body: string;
-    tasks: NoteTask[];
-    drawing?: string;
-    updatedAt: number;
-};
-
 type ParsedMessage = {
     cleanText: string;
     sources: string[];
@@ -93,11 +85,42 @@ type ParsedMessage = {
 };
 
 const TOOL_ACTIVITY_LABELS: Record<string, string> = {
+    project_context: 'Проверяет окружение проекта',
+    project_terminal: 'Работает в терминале проекта',
+    preview_click: 'Проверяет кнопку сайта',
+    project_write: 'Записывает файл проекта',
+    project_mkdir: 'Создаёт папку проекта',
+    preview_site: 'Проверяет сайт в браузере',
+    powershell: 'Выполняет команду PowerShell',
     web_search: 'Ищет в интернете',
+    browser: 'Работает во встроенном браузере',
+    reminders: 'Обновляет напоминания и таймеры',
+    heartbeat: 'Обновляет периодические задачи',
+    power: 'Управляет питанием',
+    system_sound: 'Управляет звуком',
+    window: 'Управляет окнами',
+    recycle_bin: 'Работает с корзиной',
     create_presentation: 'Создаёт презентацию',
     create_document: 'Создаёт документ',
+    create_source: 'Создаёт исходный файл',
+    run_source: 'Выполняет Python-файл',
+    check_source: 'Проверяет синтаксис',
     code_interpreter: 'Выполняет код',
     read_document: 'Читает документ',
+    memory_save: 'Сохраняет в память',
+    memory_search: 'Ищет в памяти',
+    calculator: 'Вычисляет',
+    read_text_file: 'Читает текстовый файл',
+    create_text_file: 'Создаёт текстовый файл',
+    recognize_image_text: 'Распознаёт текст на изображении',
+    find_local_path: 'Проверяет путь',
+    open_local_path: 'Открывает файл или папку',
+    search_apps: 'Ищет приложение',
+    search_local_files: 'Ищет локальные файлы',
+    resolve_alias: 'Проверяет алиас',
+    weather: 'Получает погоду',
+    currency: 'Проверяет курс валют',
+    extract_web_page: 'Читает страницу',
     telegram: 'Работает с Telegram',
     open_app: 'Открывает приложение',
     close_app: 'Закрывает приложение',
@@ -108,19 +131,11 @@ function getToolActivityLabel(toolName: string): string {
     return TOOL_ACTIVITY_LABELS[toolName] || `Выполняет: ${toolName.replace(/_/g, ' ')}`;
 }
 
-function getThemeById(themeId: string | null | undefined) {
-    return VERA_THEMES.find(theme => theme.id === themeId) || VERA_THEMES[0];
-}
-
-async function veraFetch(url: RequestInfo, options: RequestInit = {}): Promise<Response> {
-    if (apiToken) {
-        options.headers = {
-            ...options.headers,
-            'Authorization': `Bearer ${apiToken}`,
-            'X-Vera-Token': apiToken
-        };
-    }
-    return fetch(url, options);
+async function loadSkillCatalog(signal?: AbortSignal): Promise<SkillEntry[]> {
+    const response = await veraFetch('/api/skills', { signal });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload?.error || 'Не удалось загрузить навыки.');
+    return Array.isArray(payload?.skills) ? payload.skills : [];
 }
 
 function parseMessage(text: string): ParsedMessage {
@@ -129,7 +144,8 @@ function parseMessage(text: string): ParsedMessage {
     let docPath: string | null = null;
 
     const docPathRe = /(Презентация создана|Документ сохранен|Документ сохранён|Файл создан):\s*([A-Z]:\\.*?\.(?:pptx|docx|xlsx|pdf|txt|md|csv|json))/i;
-    const docMatch = docPathRe.exec(cleanText)
+    const docMatch = /^(Файл создан): ([A-Z]:\\[^\r\n]+\.(?:txt|md|docx|xlsx|pptx|py))$/i.exec(cleanText)
+        || docPathRe.exec(cleanText)
         || /(?:Markdown создан|Документ Word создан|Excel таблица создана):\s*([A-Z]:\\.*?\.(?:docx|xlsx|txt|md))/i.exec(cleanText);
     if (docMatch) {
         docPath = (docMatch[2] || docMatch[1]).trim();
@@ -172,29 +188,6 @@ function getDomain(url: string): string {
     }
 }
 
-function getSourcePath(url: string): string {
-    try {
-        const parsed = new URL(url);
-        const path = parsed.pathname.replace(/\/$/, '');
-        return path && path !== '/' ? path.split('/').filter(Boolean).slice(0, 2).join(' / ') : 'главная';
-    } catch {
-        return 'источник';
-    }
-}
-
-function formatFactDate(timestamp: number | undefined): string {
-    if (!timestamp) return '';
-    try {
-        return new Date(timestamp * 1000).toLocaleDateString('ru-RU', {
-            day: '2-digit',
-            month: '2-digit',
-            year: '2-digit',
-        });
-    } catch {
-        return '';
-    }
-}
-
 function getFileExtension(fileName: string | undefined): string {
     if (!fileName) return 'ФАЙЛ';
     const parts = fileName.split('.');
@@ -228,60 +221,6 @@ function formatFileSize(bytes: number | undefined): string {
     if (bytes < 1024) return `${bytes} Б`;
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} КБ`;
     return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} МБ`;
-}
-
-function getVoiceDisplayName(voiceName: string | undefined): string {
-    const names: Record<string, string> = {
-        Lily: 'Вера',
-        F1: 'Алиса',
-        F2: 'Мира',
-        F3: 'София',
-        F4: 'Ника',
-        F5: 'Ева',
-        M1: 'Максим',
-        M2: 'Илья',
-        M3: 'Даниил',
-        M4: 'Кирилл',
-        M5: 'Роман',
-    };
-    return names[voiceName || ''] || voiceName || 'Вера';
-}
-
-const CATEGORY_LABELS: Record<string, string> = {
-    identity: 'Личность',
-    contact: 'Контакты',
-    preference: 'Предпочтения',
-    project: 'Проекты',
-    fact: 'Факты',
-};
-
-function getCategoryLabel(category: string): string {
-    return CATEGORY_LABELS[category] || category;
-}
-
-function getMemorySourceLabel(source: string | undefined): string {
-    const labels: Record<string, string> = {
-        user: 'пользователь',
-        legacy: 'старый файл',
-        unknown: 'неизвестно',
-        test: 'тест',
-    };
-    return labels[source || 'unknown'] || source || 'неизвестно';
-}
-
-interface MemoryFact {
-    id: string;
-    text: string;
-    category: string;
-    pinned: boolean;
-    timestamp?: number;
-    source?: string;
-}
-
-interface MemoryPayload {
-    profile: Record<string, string>;
-    facts: MemoryFact[];
-    categories: string[];
 }
 
 interface AudioDeviceSelector {
@@ -375,7 +314,7 @@ function AssistantMessageText({ text, isLightMode }: { text: string, isLightMode
                         void ipcRenderer.openExternal(href);
                     }
                 }}
-                className={`underline underline-offset-2 ${isLightMode ? 'text-blue-700 hover:text-blue-800' : 'text-blue-300 hover:text-blue-200'}`}
+                className="message-link underline underline-offset-2"
             >
                 {children}
             </a>
@@ -411,44 +350,67 @@ function AssistantMessageText({ text, isLightMode }: { text: string, isLightMode
     );
 }
 
-function ThinkingBlock({ thoughts, isLightMode }: { thoughts: string; isLightMode: boolean }) {
+function formatProcessingDuration(ms: number): string {
+    if (ms < 1000) return 'менее 1 сек';
+    const seconds = Math.round(ms / 1000);
+    const minutes = Math.floor(seconds / 60);
+    return minutes ? `${minutes} мин ${seconds % 60} сек` : `${seconds} сек`;
+}
+
+function ThinkingBlock({ thoughts, streaming, durationMs }: {
+    thoughts: string;
+    streaming?: boolean;
+    durationMs?: number;
+}) {
     const [isExpanded, setIsExpanded] = useState(false);
-    const cleanThoughts = thoughts.trim();
-    if (!cleanThoughts) return null;
+    const id = useId();
+    const body = thoughts.replace(/^\s*(?:#{1,6}[ \t]+)?(?:\*\*|__)?thinking[ \t]+process(?:\*\*|__)?[ \t]*(?::[ \t]*(?:\*\*|__)?[ \t]*|(?=\r?\n|$))(?:[ \t]*\r?\n)*/i, '');
+    const prefix = streaming && body.length < 48
+        ? body.trimStart().replace(/^(?:#{1,6}[ \t]+)?(?:\*{1,2}|_{1,2})?/, '').toLowerCase() : null;
+    if (!body.trim() || (prefix !== null && 'thinking process'.startsWith(prefix))) return null;
+    const label = streaming ? 'Думает…' : durationMs === undefined
+        ? 'Ход мысли'
+        : `Обработка заняла ${formatProcessingDuration(durationMs)}`;
 
     return (
-        <div className={`thinking-card ${isLightMode ? 'light' : ''}`}>
+        <div className="reasoning-disclosure">
             <button
                 type="button"
+                id={`${id}-toggle`}
                 onClick={(e) => {
                     e.stopPropagation();
-                    setIsExpanded(!isExpanded);
+                    setIsExpanded(open => !open);
                 }}
-                className="thinking-card-toggle"
+                className="reasoning-toggle"
                 aria-expanded={isExpanded}
+                aria-controls={`${id}-content`}
             >
-                <span className="thinking-card-icon">
-                    <Brain size={13} />
-                </span>
-                <span className="thinking-card-title">Ход мысли</span>
-                {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                <span>{label}</span>
+                <ChevronRight className="reasoning-chevron" size={14} aria-hidden="true" />
             </button>
-            {isExpanded && (
-                <div className="thinking-card-content">
-                    {cleanThoughts}
-                </div>
-            )}
+            <div
+                id={`${id}-content`}
+                className="reasoning-content"
+                role="region"
+                aria-labelledby={`${id}-toggle`}
+                hidden={!isExpanded}
+                tabIndex={0}
+            >
+                {isExpanded ? body : null}
+            </div>
         </div>
     );
 }
 
 function SettingsToggle({
     checked,
+    disabled,
     onChange,
     label,
     description,
 }: {
     checked: boolean;
+    disabled?: boolean;
     onChange: (checked: boolean) => void;
     label: string;
     description?: string;
@@ -458,6 +420,7 @@ function SettingsToggle({
             type="button"
             role="switch"
             aria-checked={checked}
+            disabled={disabled}
             onClick={() => onChange(!checked)}
             className={`settings-toggle-row ${checked ? 'active' : ''}`}
         >
@@ -488,13 +451,18 @@ function useDropdownMenu() {
             if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
         };
         const closeOnEscape = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') setOpen(false);
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                setOpen(false);
+                rootRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+            }
         };
         document.addEventListener('pointerdown', closeOnOutsideClick);
-        document.addEventListener('keydown', closeOnEscape);
+        document.addEventListener('keydown', closeOnEscape, true);
         return () => {
             document.removeEventListener('pointerdown', closeOnOutsideClick);
-            document.removeEventListener('keydown', closeOnEscape);
+            document.removeEventListener('keydown', closeOnEscape, true);
         };
     }, [open]);
 
@@ -513,21 +481,44 @@ function SettingsChoiceMenu({
     onChange: (value: string) => void;
 }) {
     const { open, setOpen, rootRef } = useDropdownMenu();
+    const menuId = useId();
+    const [activeIndex, setActiveIndex] = useState(0);
     const selected = options.find(option => option.value === value) || options[0];
 
     const choose = (nextValue: string) => {
         onChange(nextValue);
         setOpen(false);
+        rootRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
     };
 
+    useEffect(() => {
+        if (open) setActiveIndex(Math.max(0, options.findIndex(option => option.value === value)));
+    }, [open, value, options]);
+
+    useEffect(() => {
+        if (open) rootRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]')[activeIndex]?.focus();
+    }, [open, activeIndex, rootRef]);
+
     return (
-        <div className={`audio-device-menu settings-choice-menu ${open ? 'open' : ''}`} ref={rootRef}>
+        <div className={`audio-device-menu settings-choice-menu ${open ? 'open' : ''}`} ref={rootRef}
+            onKeyDown={event => {
+                if (event.key === 'Tab' && open) {
+                    setOpen(false);
+                    rootRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+                }
+                if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+                event.preventDefault();
+                if (!open) { setOpen(true); return; }
+                setActiveIndex(index => event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+                    : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length);
+            }}>
             <button
                 type="button"
                 className="audio-device-trigger"
                 aria-label={ariaLabel}
                 aria-haspopup="listbox"
                 aria-expanded={open}
+                aria-controls={open ? menuId : undefined}
                 onClick={() => setOpen(current => !current)}
             >
                 <span className="audio-device-trigger-copy">
@@ -537,8 +528,8 @@ function SettingsChoiceMenu({
                 <ChevronDown size={16} />
             </button>
             {open && (
-                <div className="audio-device-options" role="listbox" aria-label={ariaLabel}>
-                    {options.map(option => {
+                <div id={menuId} className="audio-device-options" role="listbox" aria-label={ariaLabel}>
+                    {options.map((option, index) => {
                         const isSelected = option.value === selected.value;
                         return (
                             <button
@@ -546,6 +537,7 @@ function SettingsChoiceMenu({
                                 type="button"
                                 role="option"
                                 aria-selected={isSelected}
+                                tabIndex={index === activeIndex ? 0 : -1}
                                 className={isSelected ? 'selected' : ''}
                                 onClick={() => choose(option.value)}
                             >
@@ -553,7 +545,6 @@ function SettingsChoiceMenu({
                                     <strong>{option.label}</strong>
                                     {option.description && <span>{option.description}</span>}
                                 </span>
-                                {isSelected && <span className="audio-device-selected-dot" />}
                             </button>
                         );
                     })}
@@ -617,7 +608,6 @@ function AudioDeviceMenu({
                             <strong>{systemLabel}</strong>
                             <span>Следовать настройкам Windows</span>
                         </span>
-                        {!value && <span className="audio-device-selected-dot" />}
                     </button>
                     {devices.map(device => {
                         const isSelected = value?.name === device.name
@@ -638,7 +628,6 @@ function AudioDeviceMenu({
                                         {device.is_default ? ' · системное' : ''}
                                     </span>
                                 </span>
-                                {isSelected && <span className="audio-device-selected-dot" />}
                             </button>
                         );
                     })}
@@ -649,6 +638,7 @@ function AudioDeviceMenu({
 }
 
 function SettingsModal({
+    pendingLlama,
     isOpen,
     onClose,
     currentThemeId,
@@ -660,65 +650,176 @@ function SettingsModal({
     currentThemeId: VeraThemeId;
     onThemeChange: (themeId: VeraThemeId) => void;
     initialSection?: string;
+    pendingLlama?: string;
 }) {
     const [config, setConfig] = useState<any>(null);
     const [tasks, setTasks] = useState<any[]>([]);
     const [memory, setMemory] = useState<MemoryPayload | null>(null);
     const [settingsRuntimeInfo, setSettingsRuntimeInfo] = useState<RuntimeInfo | null>(null);
+    const [imageCapability, setImageCapability] = useState<{ vision: boolean | null; warning?: string } | null>(null);
     const [audioDevices, setAudioDevices] = useState<AudioDevicesPayload | null>(null);
     const [audioTest, setAudioTest] = useState<{ kind: 'input' | 'output'; text: string } | null>(null);
     const [testingAudio, setTestingAudio] = useState<'input' | 'output' | null>(null);
     const [applyingAudio, setApplyingAudio] = useState<'input' | 'output' | null>(null);
     const [profileDrafts, setProfileDrafts] = useState<Record<string, string>>({});
+    const [memoryView, setMemoryView] = useState<'map' | 'list'>('map');
     const [memorySearch, setMemorySearch] = useState('');
     const [memoryCategory, setMemoryCategory] = useState('all');
     const [loading, setLoading] = useState(false);
     const [message, setMessage] = useState('');
+    const [configLoaded, setConfigLoaded] = useState(false);
+    const [configDirty, setConfigDirty] = useState(false);
+    const [tasksDirty, setTasksDirty] = useState(false);
+    const [promptSettings, setPromptSettings] = useState<{
+        content: string; default_content: string; is_custom: boolean; max_chars: number;
+    } | null>(null);
+    const [promptDraft, setPromptDraft] = useState('');
+    const [promptCustom, setPromptCustom] = useState(false);
+    const [promptError, setPromptError] = useState('');
+    const [promptLoading, setPromptLoading] = useState(false);
+    const promptDirty = promptSettings !== null && (
+        promptDraft !== promptSettings.content || promptCustom !== promptSettings.is_custom
+    );
     const [activeSettingsSection, setActiveSettingsSection] = useState('appearance');
     const [widgetVisible, setWidgetVisibleState] = useState(true);
+    const [widgetAutonomy, setWidgetAutonomy] = useState(false);
+    const [widgetAutonomySaving, setWidgetAutonomySaving] = useState(false);
+    const settingsContentRef = useRef<HTMLDivElement>(null);
+    const settingsDialogRef = useRef<HTMLDivElement>(null);
+    const closeButtonRef = useRef<HTMLButtonElement>(null);
+    const closeSettingsRef = useRef(onClose);
+    const unsavedSettingsRef = useRef(false);
+    const savingSettingsRef = useRef(false);
+    closeSettingsRef.current = onClose;
+    savingSettingsRef.current = loading;
+    unsavedSettingsRef.current = configDirty || tasksDirty || promptDirty;
 
-    const settingsSections = [
-        { id: 'appearance', label: 'Оформление', icon: Palette },
-        { id: 'memory', label: 'Память', icon: Database },
-        { id: 'general', label: 'Общие', icon: SlidersHorizontal },
-        { id: 'model', label: 'Модель', icon: Cpu },
-        { id: 'voice', label: 'Голос', icon: Volume2 },
-        { id: 'web', label: 'Веб-поиск', icon: Globe2 },
-        { id: 'automation', label: 'Автоматизация', icon: Clock3 },
-    ];
+    const settingsSections = ([
+        { id: 'appearance', label: 'Оформление' },
+        { id: 'memory', label: 'Память' },
+        { id: 'general', label: 'Общие' },
+        { id: 'model', label: 'Модель' },
+        { id: 'voice', label: 'Голос' },
+        { id: 'automation', label: 'Автоматизация' },
+    ] satisfies { id: SettingsSection; label: string }[]).filter(section => ['appearance', 'memory', 'general', 'model', 'voice'].includes(section.id));
 
     const goToSettingsSection = (sectionId: string) => {
         setActiveSettingsSection(sectionId);
-        document.getElementById(`settings-${sectionId}`)?.scrollIntoView({
-            behavior: 'smooth',
-            block: 'start',
-        });
+        if (settingsContentRef.current) settingsContentRef.current.scrollTop = 0;
     };
+
+    const closeSettings = () => {
+        if (loading) return;
+        if ((configDirty || tasksDirty || promptDirty) && !window.confirm('Есть несохранённые изменения. Закрыть настройки без сохранения?')) return;
+        onClose();
+    };
+
+    const loadPromptSettings = useCallback(async (signal?: AbortSignal) => {
+        setPromptLoading(true);
+        setPromptError('');
+        setPromptSettings(null);
+        try {
+            const response = await veraFetch('/api/system-prompt', { signal });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || 'Не удалось загрузить промпт.');
+            if (signal?.aborted) return;
+            setPromptSettings(data);
+            setPromptDraft(data.content);
+            setPromptCustom(data.is_custom);
+        } catch (error: any) {
+            if (!signal?.aborted) setPromptError(error.message);
+        } finally {
+            if (!signal?.aborted) setPromptLoading(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        if (!isOpen) return;
+        const controller = new AbortController();
+        void loadPromptSettings(controller.signal);
+        return () => controller.abort();
+    }, [isOpen, loadPromptSettings]);
+
+    useEffect(() => {
+        if (!isOpen) return;
+        const controller = new AbortController();
+        setImageCapability(null);
+        void veraFetch('/api/image-options', { signal: controller.signal })
+            .then(response => response.json())
+            .then(data => {
+                if (!controller.signal.aborted)
+                    setImageCapability({
+                        vision: typeof data.vision === 'boolean' ? data.vision : null,
+                        warning: typeof data.warning === 'string' ? data.warning : undefined,
+                    });
+            }).catch(() => {
+                if (!controller.signal.aborted) setImageCapability({ vision: null });
+            });
+        return () => controller.abort();
+    }, [isOpen]);
+
+    useEffect(() => {
+        if (!isOpen) return;
+        const previousFocus = document.activeElement as HTMLElement | null;
+        closeButtonRef.current?.focus({ preventScroll: true });
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                if (savingSettingsRef.current) return;
+                if (unsavedSettingsRef.current && !window.confirm('Есть несохранённые изменения. Закрыть настройки без сохранения?')) return;
+                closeSettingsRef.current();
+            } else if (event.key === 'Tab' && settingsDialogRef.current) {
+                const controls = Array.from(settingsDialogRef.current.querySelectorAll<HTMLElement>(
+                    'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+                )).filter(element => element.getClientRects().length > 0);
+                if (!controls.length) return;
+                const first = controls[0];
+                const last = controls[controls.length - 1];
+                if (event.shiftKey && document.activeElement === first) {
+                    event.preventDefault();
+                    last.focus();
+                } else if (!event.shiftKey && document.activeElement === last) {
+                    event.preventDefault();
+                    first.focus();
+                }
+            }
+        };
+        document.addEventListener('keydown', onKeyDown);
+        return () => {
+            document.removeEventListener('keydown', onKeyDown);
+            previousFocus?.focus();
+        };
+    }, [isOpen]);
 
     useEffect(() => {
         if (isOpen) {
             setActiveSettingsSection(initialSection || 'appearance');
             setMessage('');
+            setConfigLoaded(false);
+            setConfigDirty(false);
+            setTasksDirty(false);
+            setConfig({ model: {}, audio: {}, tts: {} });
             setSettingsRuntimeInfo(null);
             setAudioDevices(null);
             setAudioTest(null);
             Promise.all([
-                veraFetch('http://127.0.0.1:8000/api/config').then(res => res.json()),
-                veraFetch('http://127.0.0.1:8000/api/heartbeat-tasks').then(res => res.json()),
-                veraFetch('http://127.0.0.1:8000/api/memory').then(res => res.json()),
-                veraFetch('http://127.0.0.1:8000/api/runtime-info')
+                veraFetch('/api/config').then(res => res.json()),
+                veraFetch('/api/heartbeat-tasks').then(res => res.json()),
+                veraFetch('/api/memory').then(res => res.json()),
+                veraFetch('/api/runtime-info')
                     .then(res => res.ok ? res.json() : null)
                     .catch(() => null),
-                veraFetch('http://127.0.0.1:8000/api/audio/devices')
-                    .then(res => res.json())
-                    .catch(err => ({ inputs: [], outputs: [], error: err.message })),
                 ipcRenderer
                     ? ipcRenderer.invoke('get-widget-visibility').catch(() => true)
                     : Promise.resolve(true),
             ])
-                .then(([cfgData, tasksData, memoryData, runtimeData, audioData, currentWidgetVisible]) => {
+                .then(([cfgData, tasksData, memoryData, runtimeData, currentWidgetVisible]) => {
                     const normalizedConfig = {
                         ...cfgData,
+                        ...({
+                            activation_word: cfgData?.activation_word ?? 'Вера',
+                            silence_timeout: cfgData?.silence_timeout ?? 2,
+                        }),
                         audio: {
                             input_device: null,
                             output_device: null,
@@ -730,38 +831,42 @@ function SettingsModal({
                         },
                         model: {
                             ...(cfgData?.model || {}),
-                            thinking_budget_tokens: Math.max(
-                                0,
-                                Math.min(32768, Number(cfgData?.model?.thinking_budget_tokens ?? 1024)),
-                            ),
                         },
                     };
+                    initialDevice.current = normalizedConfig.model?.device;
                     setConfig(normalizedConfig);
+                    setConfigLoaded(true);
                     setTasks(Array.isArray(tasksData) ? tasksData : []);
                     setMemory({
                         profile: memoryData?.profile || {},
                         facts: Array.isArray(memoryData?.facts) ? memoryData.facts : [],
                         categories: Array.isArray(memoryData?.categories) ? memoryData.categories : [],
                     });
+                    if (memoryData?.error) setMessage(memoryData.error);
                     if (runtimeData) {
                         setSettingsRuntimeInfo(runtimeData);
                     }
-                    setAudioDevices({
-                        ...audioData,
-                        inputs: Array.isArray(audioData?.inputs) ? audioData.inputs : [],
-                        outputs: Array.isArray(audioData?.outputs) ? audioData.outputs : [],
-                    });
+
                     setWidgetVisibleState(currentWidgetVisible !== false);
                     setProfileDrafts(memoryData?.profile || {});
                 })
                 .catch(err => setMessage('Ошибка загрузки настроек: ' + err.message));
-            window.setTimeout(() => {
-                document.getElementById(`settings-${initialSection || 'appearance'}`)?.scrollIntoView({
-                    block: 'start',
-                });
-            }, 0);
         }
     }, [initialSection, isOpen]);
+
+    useEffect(() => {
+        if (!isOpen || activeSettingsSection !== 'voice') return;
+        const request = new AbortController();
+        void veraFetch('/api/audio/devices', { signal: request.signal })
+            .then(response => response.json())
+            .then(result => {
+                if (!request.signal.aborted) setAudioDevices(result);
+            })
+            .catch(error => {
+                if (!request.signal.aborted) setAudioDevices({ inputs: [], outputs: [], error: String(error) });
+            });
+        return () => request.abort();
+    }, [activeSettingsSection, isOpen]);
 
     useEffect(() => {
         if (!ipcRenderer) return;
@@ -769,14 +874,74 @@ function SettingsModal({
             setWidgetVisibleState(visible !== false);
         };
         ipcRenderer.on('widget-visibility-changed', handleWidgetVisibilityChanged);
+        const handleWidgetAutonomyChanged = (_event: unknown, enabled: boolean) => setWidgetAutonomy(enabled);
+        ipcRenderer.on('widget-autonomy-changed', handleWidgetAutonomyChanged);
         return () => {
             ipcRenderer.removeListener('widget-visibility-changed', handleWidgetVisibilityChanged);
+            ipcRenderer.removeListener('widget-autonomy-changed', handleWidgetAutonomyChanged);
         };
     }, []);
 
+    const initialDevice = useRef<string | undefined>(undefined);
+    const [probeFailed, setProbeFailed] = useState(false);
+    const [accelerator, setAccelerator] = useState<{
+        active: string | null; driver: string | null; build: number | null; installed: boolean;
+    } | null>(null);
+    const [cudaPackage, setCudaPackage] = useState<{tag: string; bytes: number} | null>(null);
+    const [cudaBusy, setCudaBusy] = useState(false);
+    const [cudaMessage, setCudaMessage] = useState('');
+    const [customDevice, setCustomDevice] = useState(false);
+    useEffect(() => {
+        if (!isOpen) setCustomDevice(false);
+        if (!isOpen || activeSettingsSection !== 'model' || !configLoaded || config?.model?.use_external_server) return;
+        let cancelled = false;
+        setProbeFailed(false);
+        void veraFetch('/api/llama-device')
+            .then(async response => {
+                const status = await response.json();
+                if (!response.ok) throw new Error();
+                if (!cancelled) setAccelerator(status);
+            }).catch(() => { if (!cancelled) { setAccelerator(null); setProbeFailed(true); } });
+        return () => { cancelled = true; };
+    }, [isOpen, activeSettingsSection, configLoaded, config?.model?.use_external_server]);
+
     if (!isOpen) return null;
 
-    const llamaCppBuild = settingsRuntimeInfo?.llama_cpp?.build;
+    const device = config?.model?.device || 'auto';
+    const manual = customDevice || !['auto', 'none', 'vulkan', 'cuda'].includes(device);
+    const missingCuda = !config?.model?.use_external_server && device === 'cuda' && initialDevice.current !== 'cuda' && (!accelerator?.installed || !accelerator.driver);
+    const cudaAction = async () => {
+        setCudaBusy(true);
+        setCudaMessage(cudaPackage ? 'Скачиваю и проверяю файлы CUDA…' : 'Проверяю совместимые версии…');
+        try {
+            const response = await veraFetch('/api/llama-update' +
+                (cudaPackage ? '/install' : '') + '?engine=cuda', cudaPackage ? {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ tag: cudaPackage.tag })
+            } : {});
+            const result: LlamaUpdateInfo = await response.json();
+            if (!response.ok || result.status === 'error') throw new Error(result.error || 'Не удалось получить CUDA.');
+            if (result.installed) {
+                setAccelerator(previous => previous && { ...previous, installed: true });
+                setCudaPackage(null);
+                setCudaMessage('CUDA установлена. Для применения сохраните выбор и перезапустите Веру.');
+            } else if (result.update_available) {
+                if (!result.latest?.tag || typeof result.latest.bytes !== 'number' || result.latest.bytes <= 0) {
+                    throw new Error('В релизе CUDA отсутствуют данные о загрузке.');
+                }
+                setCudaPackage({ tag: result.latest.tag, bytes: result.latest.bytes });
+                setCudaMessage('Доступна сборка ' + result.latest.tag + '.');
+            } else {
+                setCudaPackage(null);
+                setCudaMessage(noLlamaUpdateMessage(result, 'llama.cpp для CUDA'));
+            }
+        } catch (error) {
+            setCudaPackage(null);
+            setCudaMessage(error instanceof Error ? error.message : String(error));
+        } finally { setCudaBusy(false); }
+    };
+
+    const llamaCppBuild = accelerator?.build ?? settingsRuntimeInfo?.llama_cpp?.build;
     const llamaCppRawVersion = String(settingsRuntimeInfo?.llama_cpp?.raw || '').split('\n')[0].trim();
     const llamaCppVersionLabel = typeof llamaCppBuild === 'number' && Number.isFinite(llamaCppBuild)
         ? `b${llamaCppBuild}`
@@ -788,41 +953,71 @@ function SettingsModal({
             config?.model?.ctx_size,
             config?.model?.temperature,
             config?.model?.top_p,
-            config?.model?.thinking_budget_tokens,
             config?.tts?.volume,
             config?.tts?.speed,
             config?.tts?.total_steps,
-            config?.web_search?.total_context_limit,
         ];
         if (numericDrafts.includes('')) {
             setMessage('Заполните очищенные числовые поля.');
             return;
         }
+        if (!configLoaded) {
+            setMessage('Настройки агента пока недоступны. Дождитесь подключения к серверу.');
+            return;
+        }
+        if (promptDirty && (!promptDraft.trim() || promptDraft.length > (promptSettings?.max_chars ?? 16000))) {
+            setMessage('Ошибка: промпт должен содержать текст и укладываться в лимит символов.');
+            return;
+        }
         setLoading(true);
         try {
-            await Promise.all([
-                veraFetch('http://127.0.0.1:8000/api/config', {
+            let restart = configDirty;
+            if (promptDirty) {
+                const response = await veraFetch('/api/system-prompt', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ content: promptCustom ? promptDraft : null }),
+                });
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.error || 'Не удалось сохранить промпт.');
+                setPromptSettings(data);
+                setPromptDraft(data.content);
+                setPromptCustom(data.is_custom);
+            }
+            if (configDirty) {
+                const response = await veraFetch('/api/config', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(config)
-                }),
-                veraFetch('http://127.0.0.1:8000/api/heartbeat-tasks', {
+                });
+                {
+                    const saved = await response.json();
+                    if (!response.ok) throw new Error(saved.error || 'Не удалось сохранить настройки.');
+                    restart = saved.restart_required === true;
+                }
+                setConfigDirty(false);
+            }
+            if (tasksDirty) {
+                const response = await veraFetch('/api/heartbeat-tasks', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ tasks: tasks })
-                })
-            ]);
-            setMessage("После сохранения приложение автоматически перезапустится...");
-
+                });
+                if (!response.ok) throw new Error(`Сервер не сохранил задачи (HTTP ${response.status}).`);
+                setTasksDirty(false);
+            }
             setLoading(false);
-            window.setTimeout(() => {
-                onClose();
-                if (ipcRenderer) {
-                    ipcRenderer.send('restart-app');
-                } else {
-                    window.location.reload();
-                }
-            }, 400);
+            if (restart) {
+                setMessage('Настройки сохранены. Приложение перезапустится для их применения.');
+                window.setTimeout(() => {
+                    onClose();
+                    if (ipcRenderer) ipcRenderer.send('restart-app');
+                    else window.location.reload();
+                }, 400);
+            } else {
+                setMessage(configDirty ? 'Настройки сохранены.' :
+                    promptDirty ? 'Промпт сохранён. Применится со следующего запроса.' : 'Задачи сохранены.');
+            }
 
         } catch (err: any) {
             setMessage('Ошибка сохранения: ' + err.message);
@@ -830,7 +1025,7 @@ function SettingsModal({
         }
     };
 
-    const handleChange = (section: string, field: string, value: any, type: string) => {
+    const handleChange = (section: string, field: string, value: any, type: string, markDirty = true) => {
         let val = value;
         if (type === 'number' || type === 'float') {
             if (value === '') {
@@ -852,6 +1047,7 @@ function SettingsModal({
             }
             return newConfig;
         });
+        if (markDirty) setConfigDirty(true);
     };
 
     const applyWidgetVisibility = async (visible: boolean) => {
@@ -870,47 +1066,16 @@ function SettingsModal({
         }
     };
 
-    const handleSiteChange = (oldKey: string, newKey: string, newValue: string, isKeyChange: boolean) => {
-        setConfig((prev: any) => {
-            const newConfig = { ...prev };
-            const sites = { ...(newConfig.sites || {}) };
-
-            if (isKeyChange && oldKey !== newKey) {
-                delete sites[oldKey];
-            }
-            sites[newKey] = newValue;
-
-            newConfig.sites = sites;
-            return newConfig;
-        });
-    };
-
-    const handleAddSite = () => {
-        setConfig((prev: any) => {
-            const newConfig = { ...prev };
-            const sites = { ...(newConfig.sites || {}) };
-
-            let count = 1;
-            let newKey = `new_site_${count}`;
-            while (sites[newKey] !== undefined) {
-                count++;
-                newKey = `new_site_${count}`;
-            }
-            sites[newKey] = '';
-
-            newConfig.sites = sites;
-            return newConfig;
-        });
-    };
-
-    const handleRemoveSite = (key: string) => {
-        setConfig((prev: any) => {
-            const newConfig = { ...prev };
-            const sites = { ...newConfig.sites };
-            delete sites[key];
-            newConfig.sites = sites;
-            return newConfig;
-        });
+    const applyWidgetAutonomy = async (enabled: boolean) => {
+        if (!ipcRenderer) return;
+        setWidgetAutonomySaving(true);
+        try {
+            setWidgetAutonomy(await ipcRenderer.invoke<boolean>('set-widget-autonomy', enabled));
+        } catch (error) {
+            setMessage(`Не удалось изменить активность мини-Веры: ${String(error)}`);
+        } finally {
+            setWidgetAutonomySaving(false);
+        }
     };
 
     const handleAddTask = () => {
@@ -928,6 +1093,7 @@ function SettingsModal({
             target_date: null,
             interval_minutes: 0
         }]);
+        setTasksDirty(true);
     };
 
     const handleTaskChange = (index: number, field: string, value: any) => {
@@ -936,10 +1102,12 @@ function SettingsModal({
             newTasks[index] = { ...newTasks[index], [field]: value };
             return newTasks;
         });
+        setTasksDirty(true);
     };
 
     const handleRemoveTask = (index: number) => {
         setTasks(prev => prev.filter((_, i) => i !== index));
+        setTasksDirty(true);
     };
 
     const handleToggleFactPin = async (fact: MemoryFact) => {
@@ -949,7 +1117,7 @@ function SettingsModal({
             facts: prev.facts.map(item => item.id === fact.id ? { ...item, pinned: nextPinned } : item),
         } : prev);
         try {
-            await veraFetch(`http://127.0.0.1:8000/api/memory/facts/${encodeURIComponent(fact.id)}`, {
+            await mutateMemory(`facts/${encodeURIComponent(fact.id)}`, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ pinned: nextPinned }),
@@ -970,7 +1138,7 @@ function SettingsModal({
             facts: prev.facts.filter(item => item.id !== fact.id),
         } : prev);
         try {
-            await veraFetch(`http://127.0.0.1:8000/api/memory/facts/${encodeURIComponent(fact.id)}`, {
+            await mutateMemory(`facts/${encodeURIComponent(fact.id)}`, {
                 method: 'DELETE',
             });
         } catch (err: any) {
@@ -1004,7 +1172,7 @@ function SettingsModal({
         } : prev);
 
         try {
-            await veraFetch(`http://127.0.0.1:8000/api/memory/profile/${encodeURIComponent(key)}`, {
+            await mutateMemory(`profile/${encodeURIComponent(key)}`, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ value }),
@@ -1031,7 +1199,7 @@ function SettingsModal({
         });
 
         try {
-            await veraFetch(`http://127.0.0.1:8000/api/memory/profile/${encodeURIComponent(key)}`, {
+            await mutateMemory(`profile/${encodeURIComponent(key)}`, {
                 method: 'DELETE',
             });
         } catch (err: any) {
@@ -1058,11 +1226,11 @@ function SettingsModal({
     ) => {
         const field = `${kind}_device`;
         const previous = config.audio?.[field] || null;
-        handleChange('audio', field, selector, 'object');
+        handleChange('audio', field, selector, 'object', false);
         setApplyingAudio(kind);
         setAudioTest(null);
         try {
-            const response = await veraFetch('http://127.0.0.1:8000/api/audio/device', {
+            const response = await veraFetch('/api/audio/device', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ kind, device: selector }),
@@ -1080,7 +1248,7 @@ function SettingsModal({
                 text: payload.warning || `${kind === 'input' ? 'Микрофон' : 'Выход'} переключён: ${label}`,
             });
         } catch (error: any) {
-            handleChange('audio', field, previous, 'object');
+            handleChange('audio', field, previous, 'object', false);
             setAudioTest({ kind, text: `Ошибка: ${error.message}` });
         } finally {
             setApplyingAudio(null);
@@ -1091,7 +1259,7 @@ function SettingsModal({
         setTestingAudio(kind);
         setAudioTest(null);
         try {
-            const response = await veraFetch(`http://127.0.0.1:8000/api/audio/test-${kind}`, {
+            const response = await veraFetch(`/api/audio/test-${kind}`, {
                 method: 'POST',
             });
             const payload = await response.json();
@@ -1109,91 +1277,80 @@ function SettingsModal({
         }
     };
 
-
-
     return (
-        <div className="settings-overlay absolute inset-0 z-50 flex items-center justify-center bg-black/55 p-4 text-[var(--vera-text)]">
+        <div className="settings-overlay absolute inset-0 flex items-center justify-center text-[var(--vera-text)]">
             <motion.div
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                className="vera-settings w-full max-w-5xl max-h-[92vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden"
+                ref={settingsDialogRef}
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="vera-settings-title"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="vera-settings w-full h-full flex flex-col overflow-hidden"
             >
                 {/* Header */}
-                <div className="settings-header flex items-center justify-between p-4 border-b no-drag-region">
-                    <h2 className="text-lg font-medium flex items-center gap-2">
-                        <Settings size={20} />
-                        Настройки
-                    </h2>
-                    <button onClick={onClose} className="p-1.5 opacity-60 hover:opacity-100 hover:bg-white/10 rounded-lg transition-all">
+                <div className="settings-header flex items-center justify-between px-5 border-b no-drag-region">
+                    <div className="text-lg font-medium flex items-center gap-2">
+                        Vera
+                    </div>
+                    <button ref={closeButtonRef} onClick={closeSettings} aria-label="Закрыть настройки" className="settings-close-button">
                         <X size={20} />
                     </button>
                 </div>
 
                 <div className="settings-layout min-h-0 flex-1 no-drag-region">
                     <aside className="settings-nav">
-                        <div className="settings-nav-label">Настройки Vera</div>
-                        {settingsSections.map(({ id, label, icon: Icon }) => (
+                        <div className="settings-nav-label">Разделы</div>
+                        {settingsSections.map(({ id, label }) => (
                             <button
                                 key={id}
                                 type="button"
                                 onClick={() => goToSettingsSection(id)}
+                                aria-current={activeSettingsSection === id ? 'page' : undefined}
                                 className={`settings-nav-item ${activeSettingsSection === id ? 'active' : ''}`}
                             >
-                                <Icon size={16} />
+                                <SettingsGlyph section={id} />
                                 <span>{label}</span>
                             </button>
                         ))}
                     </aside>
 
                     {/* Body (Scrollable fields) */}
-                    <div className="settings-content flex-1 overflow-y-auto p-6 space-y-8">
+                    <div ref={settingsContentRef} className="settings-content flex-1 overflow-y-auto p-6 space-y-8">
                     {!config ? (
                         <div className="flex h-32 items-center justify-center opacity-50">
                             Загрузка...
                         </div>
                     ) : (
                         <div className="space-y-6">
-                            <div className="settings-intro">
-                                <div className="settings-intro-card">
-                                    <span className="settings-intro-label">Тема</span>
-                                    <strong>{getThemeById(currentThemeId).name}</strong>
-                                </div>
-                                <div className="settings-intro-card">
-                                    <span className="settings-intro-label">Контекст</span>
-                                    <strong>{config.model?.ctx_size || 0}</strong>
-                                </div>
-                                <div className="settings-intro-card">
-                                    <span className="settings-intro-label">Голос</span>
-                                    <strong>{getVoiceDisplayName(config.tts?.voice_name)}</strong>
-                                </div>
-                            </div>
-                            <section id="settings-appearance" className="settings-anchor">
+                            <header className="settings-intro">
+                                <h2 id="vera-settings-title">Настройки</h2>
+                                <p>{({
+                                    appearance: 'Выберите цветовую тему для чата и рабочих панелей.',
+                                    memory: 'Просматривайте и редактируйте то, что Вера о вас помнит.',
+                                    general: 'Настройте поведение приложения и мини-Веры.',
+                                    model: 'Выберите модель и укажите, какие ресурсы она может использовать.',
+                                    voice: 'Настройте микрофон, распознавание речи и озвучивание ответов.',
+                                    automation: 'Управляйте расписанием и повторяющимися задачами.',
+                                } as Record<string, string>)[activeSettingsSection]}</p>
+                            </header>
+                            <section id="settings-appearance" className={`settings-anchor ${activeSettingsSection === 'appearance' ? 'active' : ''}`}>
                                 <h3 className="settings-section-title">Оформление</h3>
-                                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                                <div className="theme-list">
                                     {VERA_THEMES.map(theme => (
                                         <button
                                             key={theme.id}
                                             type="button"
                                             onClick={() => onThemeChange(theme.id)}
+                                            aria-pressed={currentThemeId === theme.id}
                                             className={`theme-option ${currentThemeId === theme.id ? 'active' : ''}`}
                                         >
-                                            <div className="flex items-center justify-between gap-2">
-                                                <span className="font-medium">{theme.name}</span>
-                                                {currentThemeId === theme.id && (
-                                                    <span className="theme-selected-label">Выбрано</span>
-                                                )}
-                                            </div>
-                                            <div className="mt-2 flex gap-1.5">
-                                                {theme.swatches.map(color => (
-                                                    <span
-                                                        key={color}
-                                                        className="h-4 flex-1 rounded"
-                                                        style={{ backgroundColor: color }}
-                                                    />
-                                                ))}
-                                            </div>
-                                            <div className="mt-2 text-[11px] opacity-60">{theme.description}</div>
+                                            <span className="theme-swatches" aria-hidden="true">
+                                                {theme.swatches.map(color => <i key={color} style={{ backgroundColor: color }} />)}
+                                            </span>
+                                            <span className="theme-caption">{theme.name}<small>{theme.description}</small></span>
+                                            {currentThemeId === theme.id && <Check size={17} aria-label="Выбрано" />}
                                         </button>
                                     ))}
                                 </div>
@@ -1201,129 +1358,141 @@ function SettingsModal({
 
                             <div className="settings-separator" />
 
-                            <section id="settings-memory" className="settings-anchor">
+                            <section id="settings-memory" className={`settings-anchor ${activeSettingsSection === 'memory' ? 'active' : ''}`}>
                                 <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                                     <h3 className="settings-section-title mb-0 flex items-center gap-2">
-                                        <Database size={14} />
                                         Память
                                     </h3>
-                                    <div className="flex items-center gap-2 text-[12px] opacity-70">
-                                        <span>{memory?.facts?.length || 0} фактов</span>
-                                        <span>{profileEntries.length} полей профиля</span>
+                                    <div className="memory-view-switch" role="group" aria-label="Вид памяти">
+                                        <button type="button" aria-pressed={memoryView === 'map'} onClick={() => setMemoryView('map')}>Карта</button>
+                                        <button type="button" aria-pressed={memoryView === 'list'} onClick={() => setMemoryView('list')}>Список</button>
                                     </div>
                                 </div>
-                                {profileEntries.length > 0 && (
-                                    <div className="memory-profile-grid">
-                                        {profileEntries.map(([key, value]) => (
-                                            <div key={key} className="memory-profile-item">
-                                                <span>{key}</span>
-                                                <div className="memory-profile-edit-row">
-                                                    <input
-                                                        type="text"
-                                                        value={profileDrafts[key] ?? value}
-                                                        onChange={e => handleProfileDraftChange(key, e.target.value)}
-                                                        className="memory-profile-input"
-                                                    />
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleSaveProfileField(key)}
-                                                        className="memory-icon-button"
-                                                        title="Сохранить поле"
-                                                    >
-                                                        <Save size={14} />
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleDeleteProfileField(key)}
-                                                        className="memory-icon-button danger"
-                                                        title="Удалить поле"
-                                                    >
-                                                        <Trash2 size={14} />
-                                                    </button>
-                                                </div>
+                                {activeSettingsSection === 'memory' && memoryView === 'map' && (
+                                    <Suspense fallback={<div className="memory-empty">Загрузка карты…</div>}>
+                                        {memory ? <MemoryMap memory={memory} /> : <div className="memory-empty">Загрузка памяти…</div>}
+                                    </Suspense>
+                                )}
+                                {activeSettingsSection === 'memory' && memoryView === 'list' && (
+                                    <div>
+                                        {profileEntries.length > 0 && (
+                                            <div className="memory-profile-grid">
+                                                {profileEntries.map(([key, value]) => (
+                                                    <div key={key} className="memory-profile-item">
+                                                        <span>{key}</span>
+                                                        <div className="memory-profile-edit-row">
+                                                            <input
+                                                                type="text"
+                                                                value={profileDrafts[key] ?? value}
+                                                                onChange={e => handleProfileDraftChange(key, e.target.value)}
+                                                                className="memory-profile-input"
+                                                            />
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleSaveProfileField(key)}
+                                                                className="memory-icon-button"
+                                                                title="Сохранить поле"
+                                                            >
+                                                                <Save size={14} />
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleDeleteProfileField(key)}
+                                                                className="memory-icon-button danger"
+                                                                title="Удалить поле"
+                                                            >
+                                                                <Trash2 size={14} />
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                ))}
                                             </div>
-                                        ))}
+                                        )}
+                                        <div className="memory-toolbar">
+                                            <div className="memory-search">
+                                                <Search size={16} aria-hidden="true" />
+                                                <input
+                                                    type="text"
+                                                    value={memorySearch}
+                                                    onChange={e => setMemorySearch(e.target.value)}
+                                                    placeholder="Поиск по фактам"
+                                                    aria-label="Поиск по фактам"
+                                                    className="memory-search-input"
+                                                />
+                                            </div>
+                                            <div className="memory-category-filter">
+                                                <SettingsChoiceMenu
+                                                    value={memoryCategory}
+                                                    onChange={setMemoryCategory}
+                                                    ariaLabel="Категория памяти"
+                                                    options={[{ value: 'all', label: 'Все категории' },
+                                                        ...(memory?.categories || []).map(category => ({ value: category, label: getCategoryLabel(category) }))]}
+                                                />
+                                            </div>
+                                        </div>
+                                        <div className="memory-facts-list">
+                                            {!memory ? (
+                                                <div className="memory-empty">Загрузка памяти...</div>
+                                            ) : filteredMemoryFacts.length === 0 ? (
+                                                <div className="memory-empty">Факты не найдены</div>
+                                            ) : (
+                                                filteredMemoryFacts.map(fact => (
+                                                    <div key={fact.id} className={`memory-fact ${fact.pinned ? 'pinned' : ''}`}>
+                                                        <div className="min-w-0 flex-1">
+                                                            <div className="flex flex-wrap items-center gap-2 mb-1">
+                                                                <span className="memory-category">{getCategoryLabel(fact.category)}</span>
+                                                                {fact.pinned && <span className="memory-pinned">закреплено</span>}
+                                                                {fact.source && <span className="memory-meta">источник: {getMemorySourceLabel(fact.source)}</span>}
+                                                                {fact.timestamp && <span className="memory-meta">{formatFactDate(fact.timestamp)}</span>}
+                                                            </div>
+                                                            <div className="text-sm leading-relaxed">{fact.text}</div>
+                                                        </div>
+                                                        <div className="flex items-center gap-1">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleToggleFactPin(fact)}
+                                                                className="memory-icon-button"
+                                                                title={fact.pinned ? 'Открепить' : 'Закрепить'}
+                                                            >
+                                                                <Pin size={14} />
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleDeleteFact(fact)}
+                                                                className="memory-icon-button danger"
+                                                                title="Удалить"
+                                                            >
+                                                                <Trash2 size={14} />
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                ))
+                                            )}
+                                        </div>
                                     </div>
                                 )}
-                                <div className="memory-toolbar">
-                                    <div className="memory-search">
-                                        <Search size={14} />
-                                        <input
-                                            type="text"
-                                            value={memorySearch}
-                                            onChange={e => setMemorySearch(e.target.value)}
-                                            placeholder="Поиск по фактам"
-                                            className="bg-transparent border-none px-2 py-1.5 text-sm focus:outline-none flex-1"
-                                        />
-                                    </div>
-                                    <div className="settings-select-shell">
-                                        <select
-                                            value={memoryCategory}
-                                            onChange={e => setMemoryCategory(e.target.value)}
-                                            className="memory-category-select"
-                                            aria-label="Категория памяти"
-                                        >
-                                            <option value="all">Все категории</option>
-                                            {(memory?.categories || []).map(category => (
-                                                <option key={category} value={category}>{getCategoryLabel(category)}</option>
-                                            ))}
-                                        </select>
-                                    </div>
-                                </div>
-                                <div className="memory-facts-list">
-                                    {!memory ? (
-                                        <div className="memory-empty">Загрузка памяти...</div>
-                                    ) : filteredMemoryFacts.length === 0 ? (
-                                        <div className="memory-empty">Факты не найдены</div>
-                                    ) : (
-                                        filteredMemoryFacts.map(fact => (
-                                            <div key={fact.id} className={`memory-fact ${fact.pinned ? 'pinned' : ''}`}>
-                                                <div className="min-w-0 flex-1">
-                                                    <div className="flex flex-wrap items-center gap-2 mb-1">
-                                                        <span className="memory-category">{getCategoryLabel(fact.category)}</span>
-                                                        {fact.pinned && <span className="memory-pinned">закреплено</span>}
-                                                        {fact.source && <span className="memory-meta">источник: {getMemorySourceLabel(fact.source)}</span>}
-                                                        {fact.timestamp && <span className="memory-meta">{formatFactDate(fact.timestamp)}</span>}
-                                                    </div>
-                                                    <div className="text-sm leading-relaxed">{fact.text}</div>
-                                                </div>
-                                                <div className="flex items-center gap-1">
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleToggleFactPin(fact)}
-                                                        className="memory-icon-button"
-                                                        title={fact.pinned ? 'Открепить' : 'Закрепить'}
-                                                    >
-                                                        <Pin size={14} />
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleDeleteFact(fact)}
-                                                        className="memory-icon-button danger"
-                                                        title="Удалить"
-                                                    >
-                                                        <Trash2 size={14} />
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        ))
-                                    )}
-                                </div>
                             </section>
 
                             <div className="settings-separator" />
                             {/* General */}
-                            <section id="settings-general" className="settings-anchor">
+                            <section id="settings-general" className={`settings-anchor ${activeSettingsSection === 'general' ? 'active' : ''}`}>
                                 <h3 className="settings-section-title">Общие</h3>
                                 <div className="space-y-4">
                                     <SettingsToggle
                                         checked={widgetVisible}
                                         onChange={applyWidgetVisibility}
                                         label="Показывать плавающий виджет"
-                                        description="Виджет отображается поверх остальных окон. Настройка применяется сразу."
+                                        description="Щелчок открывает чат, правый щелчок запускает пробежку."
+                                    />
+                                    <SettingsToggle
+                                        checked={widgetAutonomy}
+                                        disabled={widgetAutonomySaving}
+                                        onChange={applyWidgetAutonomy}
+                                        label="Самостоятельные занятия мини-Веры"
+                                        description="В свободное время Вера бегает, прыгает и иногда дремлет."
                                     />
                                     <div>
-                                        <label className="block text-sm opacity-80 mb-1">Активационное слово</label>
+                                        <label className="block text-sm opacity-80 mb-1">{'Имя для голосового обращения'}</label>
                                         <input
                                             type="text"
                                             value={config.activation_word || ''}
@@ -1332,11 +1501,13 @@ function SettingsModal({
                                         />
                                     </div>
                                     <div>
-                                        <label className="block text-sm opacity-80 mb-1">Таймаут тишины (сек)</label>
+                                        <label className="block text-sm opacity-80 mb-1">{'Ожидание фразы после обращения (сек)'}</label>
                                         <input
                                             type="number"
+                                            min={0}
+                                            step={0.1}
                                             value={config.silence_timeout ?? 0}
-                                            onChange={e => handleChange('', 'silence_timeout', e.target.value, 'number')}
+                                            onChange={e => handleChange('', 'silence_timeout', e.target.value, 'float')}
                                             className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
                                         />
                                     </div>
@@ -1346,9 +1517,22 @@ function SettingsModal({
                             <div className="h-px bg-white/5 w-full" />
 
                             {/* LLM Model */}
-                            <section id="settings-model" className="settings-anchor">
-                                <h3 className="settings-section-title">Модель (LLM)</h3>
+                            <section id="settings-model" className={`settings-anchor ${activeSettingsSection === 'model' ? 'active' : ''}`}>
+                                <h3 className="settings-section-title">Модель</h3>
                                 <div className="space-y-4">
+                                    <div>
+                                        <label className="block text-sm opacity-80 mb-1">Профиль ресурсов</label>
+                                        <SettingsChoiceMenu
+                                            ariaLabel="Профиль ресурсов"
+                                            value={config.ui?.performance_mode === 'economy' ? 'economy' : 'balanced'}
+                                            options={[
+                                                { value: 'balanced', label: 'Сбалансированный' },
+                                                { value: 'economy', label: 'Экономный' },
+                                            ]}
+                                            onChange={value => handleChange('ui', 'performance_mode', value, 'string')}
+                                        />
+                                        <p className="text-xs opacity-65 mt-1">В экономном режиме модель, озвучивание и поиск файлов используют меньше потоков. Нужен перезапуск.</p>
+                                    </div>
                                     <div>
                                         <label className="block text-sm opacity-80 mb-1">Размер контекста</label>
                                         <input
@@ -1358,70 +1542,141 @@ function SettingsModal({
                                             className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
                                         />
                                     </div>
-                                    <div className="rounded-lg border border-white/10 bg-black/20 px-3 py-2">
-                                        <label className="block text-sm opacity-80 mb-1">Версия llama.cpp</label>
-                                        <div className="text-sm font-medium text-[color:var(--vera-text)]">{llamaCppVersionLabel}</div>
-                                    </div>
-                                    <div className="grid grid-cols-2 gap-4">
-                                        <div>
-                                            <label className="block text-sm opacity-80 mb-1">Temperature</label>
-                                            <input
-                                                type="number" step="0.1"
-                                                value={config.model?.temperature ?? 0}
-                                                onChange={e => handleChange('model', 'temperature', e.target.value, 'float')}
-                                                className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="block text-sm opacity-80 mb-1">Top_p</label>
-                                            <input
-                                                type="number" step="0.05"
-                                                value={config.model?.top_p ?? 0}
-                                                onChange={e => handleChange('model', 'top_p', e.target.value, 'float')}
-                                                className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
-                                            />
-                                        </div>
-                                    </div>
-                                    <div className="space-y-3 pt-1 border-t border-white/5">
-                                        <div>
-                                            <label className="block text-sm opacity-80 mb-1">
-                                                Бюджет размышления
+                                    <details className="settings-group">
+                                        <summary>Изображения и OCR</summary>
+                                        <p className="text-xs opacity-75" aria-live="polite">
+                                            {!imageCapability ? 'Проверяю возможности текущей модели…'
+                                                : imageCapability.vision === true ? 'Сейчас доступен визуальный анализ изображений.'
+                                                : imageCapability.vision === false ? 'Сейчас доступно чтение надписей через OCR, без визуального анализа.'
+                                                : 'Сервер не сообщил поддержку vision. Выберите тип модели вручную, если он вам известен.'}
+                                        </p>
+                                        {imageCapability?.warning && <p className="text-xs opacity-75">{imageCapability.warning}</p>}
+                                        <SettingsChoiceMenu
+                                            value={config.model?.vision_support || 'auto'}
+                                            options={VISION_SUPPORT_OPTIONS}
+                                            ariaLabel="Поддержка изображений моделью"
+                                            onChange={value => handleChange('model', 'vision_support', value, 'string')}
+                                        />
+                                        <SettingsChoiceMenu
+                                            value={config.attachments?.image_mode || 'auto'}
+                                            options={IMAGE_MODE_OPTIONS}
+                                            ariaLabel="Обработка изображений по умолчанию"
+                                            onChange={value => handleChange('attachments', 'image_mode', value, 'string')}
+                                        />
+                                        <p className="text-xs opacity-70">OCR читает текст. Для анализа объектов нужна мультимодальная модель, а локально ещё и проектор. В режиме «Авто» серверу с неизвестными возможностями передаётся только текст OCR.</p>
+                                        {!config.model?.use_external_server && <>
+                                            <label className="block text-sm opacity-80">Путь к проектору (mmproj)
+                                                <input type="text" value={config.model?.vision_projector_path || ('')}
+                                                    onChange={e => handleChange('model', 'vision_projector_path', e.target.value, 'string')}
+                                                    className="settings-text-input" placeholder="auto или полный путь к совместимому .gguf" />
                                             </label>
-                                            <div className="flex items-center gap-2">
+                                            <SettingsChoiceMenu value={config.model?.vision_projector_offload || 'cpu'}
+                                                options={[
+                                                    { value: 'cpu', label: 'Projector на CPU', description: 'Сохранять видеопамять для основной модели' },
+                                                    { value: 'gpu', label: 'Projector на GPU', description: 'Если хватает VRAM вместе с моделью и контекстом' },
+                                                ]}
+                                                ariaLabel="Устройство визуального кодирования"
+                                                onChange={value => handleChange('model', 'vision_projector_offload', value, 'string')} />
+                                            <div className="grid grid-cols-2 gap-3">
+                                                {([['threads', 'Потоки генерации'], ['threads_batch', 'Потоки обработки контекста']] as const).map(([key, label]) => (
+                                                    <label key={key} className="text-xs">{label}
+                                                        <input type="number" min="0" step="1" value={config.model?.[key] || 0}
+                                                            onChange={e => handleChange('model', key, e.target.value, 'number')}
+                                                            className="settings-text-input" />
+                                                    </label>
+                                                ))}
+                                            </div>
+                                            <p className="text-xs opacity-65">0 — по профилю ресурсов. Изменения проектора и потоков применяются после перезапуска. Выбор «Текстовая модель» исключает загрузку проектора.</p>
+                                        </>}
+                                    </details>
+                                    {!config.model?.use_external_server && <details className="settings-group">
+                                        <summary>Устройство и KV-кэш</summary>
+                                        <label className="block text-sm opacity-80 mb-1">Версия llama.cpp</label>
+                                        <div className="text-sm font-medium text-[color:var(--vera-text)]">
+                                            {pendingLlama ? `Сейчас ${llamaCppVersionLabel} · после перезапуска ${pendingLlama}` : llamaCppVersionLabel}
+                                        </div>
+                                        {<div className="space-y-2 mt-3">
+                                            <div className="flex items-center justify-between gap-2 text-sm">
+                                                <span>Движок модели</span>
+                                                {accelerator?.active && <span className="text-xs opacity-70">Сейчас · {accelerator.active}</span>}
+                                            </div>
+                                            <SettingsChoiceMenu ariaLabel="Движок модели" value={manual ? 'custom' : device}
+                                                options={[
+                                                    { value: 'auto', label: 'Авто', description: 'Vulkan, при недоступности — процессор' },
+                                                    { value: 'vulkan', label: 'Vulkan', description: 'AMD, Intel и NVIDIA' },
+                                                    { value: 'cuda', label: 'CUDA', description: 'Только NVIDIA · отдельная установка' },
+                                                    { value: 'none', label: 'CPU', description: 'Только процессор' },
+                                                    { value: 'custom', label: 'Вручную', description: 'Выбрать конкретный адаптер' },
+                                                ]}
+                                                onChange={value => {
+                                                    setCustomDevice(value === 'custom');
+                                                    if (value !== 'custom') handleChange('model', 'device', value, 'string');
+                                                }} />
+                                            {!manual && device === 'cuda' && <>
+                                                <p className="text-xs opacity-75" role="status">{cudaMessage || (!accelerator
+                                                    ? (probeFailed ? 'Не удалось проверить драйвер NVIDIA.' : 'Проверяю драйвер NVIDIA…') : !accelerator.driver
+                                                    ? 'Драйвер NVIDIA не найден. Выберите Vulkan или CPU.'
+                                                    : 'Драйвер поддерживает CUDA ' + accelerator.driver + (accelerator.installed ? ' · установлена' : ' · требуется загрузка'))}</p>
+                                                {accelerator?.driver && <button type="button" className="settings-footer-button secondary"
+                                                    disabled={cudaBusy} onClick={() => void cudaAction()}>
+                                                    {cudaBusy ? 'Подождите…' : cudaPackage
+                                                        ? 'Скачать CUDA · ' + Math.ceil(cudaPackage.bytes / 1048576) + ' МиБ'
+                                                        : accelerator.installed ? 'Проверить обновления CUDA' : 'Проверить размер загрузки'}
+                                                </button>}
+                                            </>}
+                                        </div>}
+                                        {(manual) && <>
+                                        <label className="mt-3 block text-sm opacity-80">Устройство для модели
+                                            <input type="text" value={config.model?.device ?? 'auto'}
+                                                onChange={e => handleChange('model', 'device', e.target.value, 'string')}
+                                                className="settings-text-input" placeholder="auto, none, Vulkan1" />
+                                        </label>
+                                        <p className="text-xs opacity-65">auto — автовыбор, none — только CPU. Имя GPU берётся из списка llama-server --list-devices.</p>
+                                        </>}
+                                        <SettingsChoiceMenu value={config.model?.kv_cache || 'f16'}
+                                            options={[
+                                                { value: 'f16', label: 'KV-кэш F16', description: 'Стандартный вариант' },
+                                                { value: 'q8_0', label: 'KV-кэш Q8', description: 'Экономит память на совместимом устройстве' },
+                                            ]}
+                                            ariaLabel="Точность KV-кэша модели"
+                                            onChange={value => handleChange('model', 'kv_cache', value, 'string')} />
+                                        <p className="text-xs opacity-65">Устройство и KV-кэш применяются после перезапуска.</p>
+                                    </details>}
+                                    <details className="settings-group">
+                                        <summary>Параметры генерации</summary>
+                                        <div className="grid grid-cols-2 gap-4">
+                                            <div>
+                                                <label className="block text-sm opacity-80 mb-1">Температура</label>
                                                 <input
-                                                    type="range"
-                                                    min="0"
-                                                    max="32768"
-                                                    step="64"
-                                                    value={Math.max(0, config.model?.thinking_budget_tokens ?? 1024)}
-                                                    onChange={e => handleChange('model', 'thinking_budget_tokens', e.target.value, 'number')}
-                                                    className="flex-1 accent-blue-500"
-                                                />
-                                                <input
-                                                    type="number"
-                                                    min="0"
-                                                    max="32768"
-                                                    value={Math.max(0, config.model?.thinking_budget_tokens ?? 1024)}
-                                                    onChange={e => handleChange('model', 'thinking_budget_tokens', e.target.value, 'number')}
-                                                    className="w-24 bg-black/30 border border-white/10 rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:border-white/30"
+                                                    type="number" step="0.1"
+                                                    value={config.model?.temperature ?? 0}
+                                                    onChange={e => handleChange('model', 'temperature', e.target.value, 'float')}
+                                                    className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
                                                 />
                                             </div>
-                                            <p className="text-[10px] opacity-40 mt-1">
-                                                От 0 до 32 768 токенов. 0 отключает размышление.
-                                            </p>
+                                            <div>
+                                                <label className="block text-sm opacity-80 mb-1">Разнообразие (Top-p)</label>
+                                                <input
+                                                    type="number" step="0.05"
+                                                    value={config.model?.top_p ?? 0}
+                                                    onChange={e => handleChange('model', 'top_p', e.target.value, 'float')}
+                                                    className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
+                                                />
+                                            </div>
                                         </div>
 
-                                    </div>
-                                    <div className="pt-2 border-t border-white/5 space-y-4">
+                                    </details>
+                                    <div className="space-y-4">
                                         <SettingsToggle
-                                            checked={config.model?.use_external_server || false}
+                                            checked={config.model?.use_external_server}
                                             onChange={checked => handleChange('model', 'use_external_server', checked, 'boolean')}
                                             label="Внешний LLM-сервер"
                                             description="Ollama, LM Studio или другой OpenAI-совместимый API"
                                         />
                                         {config.model?.use_external_server && (
-                                            <div>
-                                                <label className="block text-sm opacity-50 mb-1">API Base URL</label>
+                                            <div className="space-y-3">
+                                                <div>
+                                                <label className="block text-sm opacity-80 mb-1">API Base URL</label>
                                                 <input
                                                     type="text"
                                                     value={config.model?.external_api_url || ''}
@@ -1429,20 +1684,104 @@ function SettingsModal({
                                                     placeholder="http://127.0.0.1:11434/v1"
                                                     className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
                                                 />
-                                                <p className="text-[10px] opacity-40 mt-1">
+                                                <p className="text-xs opacity-70 mt-1">
                                                     Например: http://localhost:11434/v1 (Ollama) или http://localhost:1234/v1 (LM Studio)
                                                 </p>
+                                                </div>
+                                                <div>
+                                                    <label htmlFor="external-model-id" className="block text-sm opacity-80 mb-1">ID модели на сервере</label>
+                                                    <input
+                                                        id="external-model-id"
+                                                        type="text"
+                                                        value={config.model?.external_model || ''}
+                                                        onChange={e => handleChange('model', 'external_model', e.target.value, 'string')}
+                                                        placeholder="Автоматически по списку сервера"
+                                                        className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
+                                                    />
+                                                    <p className="text-xs opacity-70 mt-1">
+                                                        Оставьте поле пустым для выбора первой доступной модели. Для конкретной модели скопируйте её ID из списка сервера.
+                                                    </p>
+                                                </div>
                                             </div>
                                         )}
                                     </div>
                                 </div>
+                                <details id="settings-prompt" className="model-system-prompt settings-group">
+                                    <summary>Системный промпт</summary>
+                                    {promptLoading ? <p role="status">Загружаю инструкции…</p> : promptError ? (
+                                        <div className="prompt-load-error" role="alert">
+                                            <p>{promptError}</p>
+                                            <button type="button" className="settings-footer-button secondary" onClick={() => void loadPromptSettings()}>Повторить загрузку</button>
+                                        </div>
+                                    ) : promptSettings && (<>
+                                        <div className="prompt-editor-shell">
+                                            <div className="prompt-editor-toolbar">
+                                                <label htmlFor="system-prompt-editor"><FileText size={15} aria-hidden="true" />Инструкции для модели</label>
+                                                <span className={`prompt-mode-badge ${promptCustom ? 'custom' : ''}`}>{promptCustom ? 'Свой промпт' : 'По умолчанию'}</span>
+                                            </div>
+                                            <textarea
+                                                id="system-prompt-editor"
+                                                className="prompt-editor"
+                                                value={promptDraft}
+                                                disabled={loading}
+                                                maxLength={promptSettings.max_chars}
+                                                spellCheck={false}
+                                                aria-describedby="system-prompt-count"
+                                                aria-invalid={!promptDraft.trim()}
+                                                placeholder="Опишите, какой должна быть Vera и как ей отвечать…"
+                                                onChange={event => {
+                                                    setPromptDraft(event.target.value);
+                                                    setPromptCustom(true);
+                                                    setMessage('');
+                                                }}
+                                            />
+                                            <div className="prompt-editor-status">
+                                                <span>{promptDirty ? 'Есть несохранённые изменения' : 'Применяется к новым запросам'}</span>
+                                                <span id="system-prompt-count">{promptDraft.length.toLocaleString('ru-RU')} / {promptSettings.max_chars.toLocaleString('ru-RU')}</span>
+                                            </div>
+                                        </div>
+                                        {!promptDraft.trim() && <p className="prompt-validation" role="alert">Введите инструкции или восстановите промпт по умолчанию.</p>}
+                                        <div className="prompt-editor-actions">
+                                            <button
+                                                type="button"
+                                                className="settings-footer-button secondary"
+                                                disabled={loading || (!promptCustom && promptDraft === promptSettings.default_content)}
+                                                onClick={() => {
+                                                    setPromptDraft(promptSettings.default_content);
+                                                    setPromptCustom(false);
+                                                    setMessage('Промпт по умолчанию подготовлен. Нажмите «Сохранить», чтобы применить.');
+                                                }}
+                                            ><RefreshCw size={14} aria-hidden="true" />Вернуть по умолчанию</button>
+                                            {promptDirty && <button
+                                                type="button"
+                                                className="prompt-undo-button"
+                                                disabled={loading}
+                                                onClick={() => {
+                                                    setPromptDraft(promptSettings.content);
+                                                    setPromptCustom(promptSettings.is_custom);
+                                                    setMessage('');
+                                                }}
+                                            >Отменить изменения</button>}
+                                        </div>
+                                    </>)}
+                                </details>
                             </section>
 
-                            <div className="h-px bg-white/5 w-full" />
-
-                            <section id="settings-voice" className="settings-anchor">
+                            <section id="settings-voice" className={`settings-anchor ${activeSettingsSection === 'voice' ? 'active' : ''}`}>
                                 <h3 className="settings-section-title">Голос и аудио</h3>
                                 <div className="space-y-4">
+                                    <SettingsToggle
+                                        checked={config.audio?.voice_enabled !== false}
+                                        onChange={checked => handleChange('audio', 'voice_enabled', checked, 'boolean')}
+                                        label="Голосовой режим"
+                                        description={'Включает приём голосовых запросов и позволяет озвучивать ответы.'}
+                                    />
+                                    {<SettingsToggle
+                                        checked={config.audio?.wake_enabled === true}
+                                        onChange={checked => handleChange('audio', 'wake_enabled', checked, 'boolean')}
+                                        label="Фоновая активация по имени"
+                                        description="Скажите «Вера» или «Вера, стоп», чтобы прервать ответ. После обращения по имени Вера ждёт следующую фразу."
+                                    />}
                                     <div className="grid grid-cols-2 gap-4">
                                         <div>
                                             <label className="block text-sm opacity-80 mb-1">Микрофон</label>
@@ -1499,8 +1838,8 @@ function SettingsModal({
                                             </span>
                                         )}
                                     </div>
-                                    <p className="text-[11px] opacity-45">
-                                        Устройство переключается сразу и сохраняется автоматически. Для Bluetooth-гарнитуры при одновременной работе микрофона и звука выбирайте профиль Hands-Free: профиль Stereo (A2DP) не поддерживает двусторонний звук.
+                                    <p className="device-save-note">
+                                        {'Выбор сохранится сразу и вступит в силу при следующем включении устройства.'}
                                     </p>
                                     <div>
                                         <label className="block text-sm opacity-80 mb-1">Когда озвучивать ответы</label>
@@ -1519,7 +1858,6 @@ function SettingsModal({
                                         <div className="tts-volume-header">
                                             <div>
                                                 <strong>Громкость голоса</strong>
-                                                <span>Уровень озвучивания ответов Веры</span>
                                             </div>
                                             <div className="tts-volume-value">
                                                 <input
@@ -1563,15 +1901,13 @@ function SettingsModal({
                                                 </button>
                                             ))}
                                         </div>
-                                        <p className="tts-volume-note">
-                                            Рекомендуемый уровень: 40–60%. Даже на 100% защита от перегруза остаётся включённой.
-                                        </p>
+
                                     </div>
                                     <div className="grid grid-cols-2 gap-4">
                                         <div>
                                             <label className="block text-sm opacity-80 mb-1">Скорость речи</label>
                                             <input
-                                                type="number" min="0.5" max="2" step="0.05"
+                                                type="number" min={0.7} max="2" step="0.05"
                                                 value={config.tts?.speed ?? 1.15}
                                                 onChange={e => handleChange('tts', 'speed', e.target.value, 'float')}
                                                 className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
@@ -1580,7 +1916,7 @@ function SettingsModal({
                                         <div>
                                             <label className="block text-sm opacity-80 mb-1">Голос</label>
                                             <SettingsChoiceMenu
-                                                value={config.tts?.voice_name || 'Lily'}
+                                                value={['Lily', 'F1', 'F2', 'F3', 'F4', 'F5'].includes(config.tts?.voice_name) ? config.tts.voice_name : 'Lily'}
                                                 ariaLabel="Голос"
                                                 options={[
                                                     { value: 'Lily', label: 'Вера', description: 'Рекомендуется' },
@@ -1589,11 +1925,6 @@ function SettingsModal({
                                                     { value: 'F3', label: 'София', description: 'Женский голос' },
                                                     { value: 'F4', label: 'Ника', description: 'Женский голос' },
                                                     { value: 'F5', label: 'Ева', description: 'Женский голос' },
-                                                    { value: 'M1', label: 'Максим', description: 'Мужской голос' },
-                                                    { value: 'M2', label: 'Илья', description: 'Мужской голос' },
-                                                    { value: 'M3', label: 'Даниил', description: 'Мужской голос' },
-                                                    { value: 'M4', label: 'Кирилл', description: 'Мужской голос' },
-                                                    { value: 'M5', label: 'Роман', description: 'Мужской голос' },
                                                 ]}
                                                 onChange={value => handleChange('tts', 'voice_name', value, 'string')}
                                             />
@@ -1602,7 +1933,7 @@ function SettingsModal({
                                             <label className="block text-sm opacity-80 mb-1">Качество синтеза</label>
                                             <input
                                                 type="number" min="1" max="10"
-                                                value={config.tts?.total_steps ?? 4}
+                                                value={config.tts?.total_steps ?? 5}
                                                 onChange={e => handleChange('tts', 'total_steps', e.target.value, 'number')}
                                                 className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
                                             />
@@ -1613,76 +1944,8 @@ function SettingsModal({
 
                             <div className="h-px bg-white/5 w-full" />
 
-                            {/* Web Search */}
-                            <section id="settings-web" className="settings-anchor">
-                                <h3 className="settings-section-title">Веб-поиск</h3>
-                                <div className="space-y-4">
-                                    <div>
-                                        <label className="block text-sm opacity-80 mb-1">Лимит контекста поиска</label>
-                                        <input
-                                            type="number"
-                                            value={config.web_search?.total_context_limit ?? 0}
-                                            onChange={e => handleChange('web_search', 'total_context_limit', e.target.value, 'number')}
-                                            className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
-                                        />
-                                    </div>
-                                </div>
-                            </section>
-
-                            <div className="h-px bg-white/5 w-full" />
-
-                            {/* Sites */}
-                            <section>
-                                <div className="flex items-center justify-between mb-4">
-                                    <h3 className="settings-section-title mb-0">Сайты</h3>
-                                    <button
-                                        onClick={handleAddSite}
-                                        className="settings-add-button"
-                                    >
-                                        <Plus size={13} />
-                                        Добавить
-                                    </button>
-                                </div>
-                                <div className="space-y-3">
-                                    {Object.entries(config.sites || {}).map(([key, value], idx) => (
-                                        <div key={idx} className="settings-site-row">
-                                            <input
-                                                type="text"
-                                                value={key}
-                                                placeholder="Активационное слово"
-                                                onChange={e => handleSiteChange(key, e.target.value, value as string, true)}
-                                                className="settings-site-name"
-                                            />
-                                            <input
-                                                type="text"
-                                                value={value as string}
-                                                placeholder="https://..."
-                                                onChange={e => handleSiteChange(key, key, e.target.value, false)}
-                                                className="settings-site-url"
-                                            />
-                                            <button
-                                                type="button"
-                                                onClick={() => handleRemoveSite(key)}
-                                                className="settings-site-remove"
-                                                aria-label={`Удалить сайт ${key}`}
-                                                title="Удалить сайт"
-                                            >
-                                                <X size={16} />
-                                            </button>
-                                        </div>
-                                    ))}
-                                    {Object.keys(config.sites || {}).length === 0 && (
-                                        <div className="text-sm opacity-50 px-2 py-4 border border-dashed border-white/10 rounded-lg text-center">
-                                            Нет добавленных сайтов
-                                        </div>
-                                    )}
-                                </div>
-                            </section>
-
-                            <div className="h-px bg-white/5 w-full" />
-
                             {/* Periodic Tasks */}
-                            <section id="settings-automation" className="settings-anchor">
+                            <section id="settings-automation" className={`settings-anchor ${activeSettingsSection === 'automation' ? 'active' : ''}`}>
                                 <div className="flex items-center justify-between mb-4">
                                     <h3 className="settings-section-title mb-0">Периодические задачи</h3>
                                     <button
@@ -1780,7 +2043,6 @@ function SettingsModal({
                                 </div>
                             </section>
 
-
                         </div>
                     )}
                     </div>
@@ -1788,16 +2050,16 @@ function SettingsModal({
 
                 {/* Footer */}
                 <div className="settings-footer no-drag-region">
-                    <div className="text-sm text-green-400 font-medium px-2">
+                    <div className={`settings-message ${/^(?:ошибка|не удалось|заполните)/i.test(message) ? 'error' : ''}`} role={/^(?:ошибка|не удалось|заполните)/i.test(message) ? 'alert' : 'status'}>
                         {message}
                     </div>
                     <div className="flex gap-2">
-                        <button onClick={onClose} className="settings-footer-button secondary">
-                            Отмена
+                        <button onClick={closeSettings} disabled={loading} className="settings-footer-button secondary">
+                            Закрыть
                         </button>
                         <button
                             onClick={handleSave}
-                            disabled={loading || !config}
+                            disabled={loading || cudaBusy || missingCuda || !configLoaded || (!configDirty && !tasksDirty && !promptDirty) || (promptDirty && !promptDraft.trim())}
                             className="settings-footer-button primary"
                         >
                             {loading ? 'Сохранение...' : 'Сохранить'}
@@ -1810,356 +2072,66 @@ function SettingsModal({
 }
 
 export default function App() {
-    const [route, setRoute] = useState(window.location.hash || '#/chat');
-    const [currentThemeId, setCurrentThemeId] = useState<VeraThemeId>(() => {
-        const saved = localStorage.getItem(THEME_STORAGE_KEY);
-        return getThemeById(saved).id;
-    });
-    const skipNextThemeBroadcastRef = useRef(false);
-
-    const currentTheme = getThemeById(currentThemeId);
-    const isLightMode = currentTheme.mode === 'light';
-
-    useEffect(() => {
-        localStorage.setItem(THEME_STORAGE_KEY, currentThemeId);
-        document.documentElement.dataset.veraTheme = currentThemeId;
-        document.body.classList.toggle('light-mode', isLightMode);
-        if (skipNextThemeBroadcastRef.current) {
-            skipNextThemeBroadcastRef.current = false;
-            return;
-        }
-        if (ipcRenderer) {
-            ipcRenderer.send('theme-updated', currentThemeId);
-        }
-    }, [currentThemeId, isLightMode]);
-
-    useEffect(() => {
-        const handleHashChange = () => setRoute(window.location.hash);
-        window.addEventListener('hashchange', handleHashChange);
-        return () => window.removeEventListener('hashchange', handleHashChange);
-    }, []);
-
-    useEffect(() => {
-        const handleStorage = (event: StorageEvent) => {
-            if (event.key !== THEME_STORAGE_KEY) {
-                return;
-            }
-            const nextThemeId = getThemeById(event.newValue).id;
-            setCurrentThemeId(prev => (prev === nextThemeId ? prev : nextThemeId));
-        };
-
-        window.addEventListener('storage', handleStorage);
-        return () => window.removeEventListener('storage', handleStorage);
-    }, []);
-
-    useEffect(() => {
-        if (!ipcRenderer) {
-            return;
-        }
-
-        const onThemeChanged = (_event: unknown, themeId: VeraThemeId) => {
-            const nextThemeId = getThemeById(themeId).id;
-            skipNextThemeBroadcastRef.current = true;
-            setCurrentThemeId(prev => (prev === nextThemeId ? prev : nextThemeId));
-        };
-
-        ipcRenderer.on('theme-changed', onThemeChanged);
-        return () => {
-            ipcRenderer.removeListener('theme-changed', onThemeChanged);
-        };
-    }, []);
-
-    if (route === '#/widget') return <WidgetView isLightMode={isLightMode} />;
-    return (
-        <ChatView
-            currentThemeId={currentThemeId}
-            onThemeChange={setCurrentThemeId}
-            isLightMode={isLightMode}
-        />
-    );
-}
-
-const SOUNDWAVE_BASE_HEIGHTS = [8, 14, 20, 26, 32, 26, 20, 14, 8];
-
-function SoundWave({ isSpeaking, isThinking, isLightMode }: { isSpeaking: boolean; isThinking: boolean; isLightMode: boolean }) {
-    const barsCount = 9;
-    const [isAfk, setIsAfk] = useState(false);
-
-    useEffect(() => {
-        setIsAfk(false);
-        if (isSpeaking || isThinking) {
-            return;
-        }
-        
-        // Таймер бездействия на 25 секунд
-        const timer = setTimeout(() => {
-            setIsAfk(true);
-        }, 25000);
-
-        return () => clearTimeout(timer);
-    }, [isSpeaking, isThinking]);
-
-    return (
-        <motion.div 
-            className="relative w-[43px] h-10 flex items-center justify-center cursor-pointer no-drag-region"
-            animate={isAfk ? { rotate: 360 } : { rotate: 0 }}
-            transition={isAfk ? { repeat: Infinity, duration: 3.5, ease: "linear" } : { duration: 0.5 }}
-        >
-            {Array.from({ length: barsCount }).map((_, i) => {
-                const baseHeight = SOUNDWAVE_BASE_HEIGHTS[i];
-                
-                // Анимация высоты полос
-                let heightAnimate: any = 3; // По умолчанию (listening) - плоские точки (3px)
-                let transition: any = { duration: 0.3 };
-
-                if (isSpeaking && !isAfk) {
-                    const peak = baseHeight;
-                    const valley = 3;
-                    
-                    // Симуляция речи: псевдослучайные флуктуации (слоги и интонации)
-                    heightAnimate = [
-                        valley,
-                        peak * 0.4,
-                        peak * 0.9,
-                        valley * 1.5,
-                        peak * 0.6,
-                        peak * 1.0,
-                        valley,
-                        peak * 0.5,
-                        peak * 0.8,
-                        valley
-                    ];
-                    
-                    transition = {
-                        duration: 1.4,
-                        repeat: Infinity,
-                        repeatType: "loop",
-                        ease: "easeInOut",
-                        delay: Math.abs(4 - i) * 0.07, // расходится от центра к краям симметрично
-                    };
-                } else if (isThinking && !isAfk) {
-                    // Медленная, плавная пульсация от центра к краям в режиме размышления
-                    heightAnimate = [3, baseHeight * 0.4, 3];
-                    transition = {
-                        duration: 2.0,
-                        repeat: Infinity,
-                        repeatType: "mirror",
-                        ease: "easeInOut",
-                        delay: Math.abs(4 - i) * 0.15,
-                    };
-                }
-
-                // Расчет координат x и y в зависимости от режима AFK (радиус увеличен до 13)
-                const angle = (i * 40 * Math.PI) / 180;
-                const targetX = isAfk ? 13 * Math.cos(angle) : (i - 4) * 5;
-                const targetY = isAfk ? 13 * Math.sin(angle) : 0;
-
-                // Цвета, прозрачность и свечение
-                let colorStyle = isLightMode ? "rgba(17, 24, 39, 0.38)" : "rgba(255, 255, 255, 0.35)";
-                let dropShadow = "none";
-
-                if (isSpeaking && !isAfk) {
-                    colorStyle = isLightMode ? "#111827" : "#ffffff";
-                    dropShadow = isLightMode
-                        ? "drop-shadow(0 0 3px rgba(17, 24, 39, 0.12))"
-                        : "drop-shadow(0 0 4px rgba(255, 255, 255, 0.75))";
-                } else if (isThinking && !isAfk) {
-                    colorStyle = isLightMode ? "rgba(55, 65, 81, 0.92)" : "rgba(255, 255, 255, 0.85)";
-                    dropShadow = isLightMode
-                        ? "drop-shadow(0 0 3px rgba(55, 65, 81, 0.12))"
-                        : "drop-shadow(0 0 3px rgba(255, 255, 255, 0.45))";
-                } else if (isAfk) {
-                    const opacity = 0.2 + (i / 8) * 0.8;
-                    colorStyle = isLightMode
-                        ? `rgba(55, 65, 81, ${Math.min(0.85, opacity)})`
-                        : `rgba(255, 255, 255, ${opacity})`;
-                    dropShadow = isLightMode
-                        ? `drop-shadow(0 0 2px rgba(55, 65, 81, ${opacity * 0.18}))`
-                        : `drop-shadow(0 0 3px rgba(255, 255, 255, ${opacity * 0.5}))`;
-                }
-
-                return (
-                    <motion.div
-                        key={i}
-                        className="absolute w-[3px] rounded-full transition-colors duration-300"
-                        style={{
-                            height: 3,
-                            backgroundColor: colorStyle,
-                            filter: dropShadow,
-                        }}
-                        animate={{
-                            height: heightAnimate,
-                            x: targetX,
-                            y: targetY,
-                        }}
-                        transition={{
-                            height: isAfk ? { type: "tween", ease: "easeInOut", duration: 1.5 } : transition,
-                            // Медленный плавный переход координат при морфинге (1.5 сек)
-                            x: { type: "tween", ease: "easeInOut", duration: 1.5 },
-                            y: { type: "tween", ease: "easeInOut", duration: 1.5 }
-                        }}
-                    />
-                );
-            })}
-        </motion.div>
-    );
-}
-
-function WidgetView({ isLightMode }: { isLightMode: boolean }) {
-    const [status, setStatus] = useState('listening');
-
-    const [timerDeadline, setTimerDeadline] = useState(() => {
-        const saved = localStorage.getItem('vera_timer_deadline');
-        if (!saved) return null;
-        const v = parseFloat(saved);
-        return (!isNaN(v) && v > Date.now() / 1000) ? v : null;
-    });
-    const [timerDisplay, setTimerDisplay] = useState('');
-    const timerDeadlineRef = useRef(null);
-
-    useEffect(() => {
-        timerDeadlineRef.current = timerDeadline as any;
-    }, [timerDeadline]);
-
-    useEffect(() => {
-        if (!timerDeadline) {
-            setTimerDisplay('');
-            return;
-        }
-        const tick = () => {
-            const rem = (timerDeadlineRef.current ?? 0) - Date.now() / 1000;
-            if (rem <= 0) {
-                setTimerDeadline(null);
-                localStorage.removeItem('vera_timer_deadline');
-                setTimerDisplay('');
-                return;
-            }
-            const h = Math.floor(rem / 3600);
-            const m = Math.floor((rem % 3600) / 60);
-            const s = Math.floor(rem % 60);
-            setTimerDisplay(
-                `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-            );
-        };
-        tick();
-        const timerId = setInterval(tick, 1000);
-        return () => clearInterval(timerId);
-    }, [timerDeadline]);
-
-    useEffect(() => {
-        const onMessage = (event: MessageEvent) => {
-            try {
-                const data = JSON.parse(event.data);
-                if (data.type === 'timer_delete') {
-                    setTimerDeadline(null);
-                    localStorage.removeItem('vera_timer_deadline');
-                    setTimerDisplay('');
-                }
-            } catch (e) { }
-        };
-        window.addEventListener('message', onMessage);
-        return () => window.removeEventListener('message', onMessage);
-    }, []);
-
-    useEffect(() => {
-        const wsUrl = apiToken ? `ws://127.0.0.1:8000/ws?token=${encodeURIComponent(apiToken)}` : 'ws://127.0.0.1:8000/ws';
-        return connectSocketWithReconnect(
-            wsUrl,
-            {
-                onMessage: (event) => {
-                    try {
-                        const data = JSON.parse(event.data);
-                        if (data.type === 'state') {
-                            setStatus(prev => (prev === data.value ? prev : data.value));
-                        } else if (data.type === 'timer_start' && typeof data.deadline === 'number') {
-                            setTimerDeadline(data.deadline);
-                            localStorage.setItem('vera_timer_deadline', String(data.deadline));
-                        } else if (data.type === 'timer_done') {
-                            setTimerDeadline(null);
-                            localStorage.removeItem('vera_timer_deadline');
-                            setTimerDisplay('');
-                        }
-                    } catch (e) { }
-                },
-            },
-            2000,
-        );
-    }, []);
-
-    const handleClick = () => {
-        if (ipcRenderer) ipcRenderer.send('toggle-chat');
-    };
-
-    const hideWidget = async (event: React.MouseEvent<HTMLButtonElement>) => {
-        event.stopPropagation();
-        if (!ipcRenderer) return;
-        try {
-            await ipcRenderer.invoke('set-widget-visibility', false);
-        } catch (error) {
-            console.error('Не удалось скрыть виджет:', error);
-        }
-    };
-
-    const isSpeaking = status === 'speaking';
-    const isThinking = status === 'thinking';
-    const showTimer = !!timerDeadline && !!timerDisplay;
-
-    return (
-        <div className="vera-widget relative w-full h-full flex items-center justify-center rounded-2xl shadow-2xl drag-region select-none overflow-hidden transition-colors">
-            <button
-                type="button"
-                className="widget-hide-button no-drag-region"
-                onClick={hideWidget}
-                aria-label="Скрыть плавающий виджет"
-                title="Скрыть виджет"
-            >
-                <X size={11} strokeWidth={2.4} />
-            </button>
-            {showTimer ? (
-                <div
-                    className="flex flex-col items-center justify-center cursor-pointer no-drag-region"
-                    onClick={handleClick}
-                    title="Timer active"
-                >
-                    {timerDisplay.split(':').map((part, i) => (
-                        <div
-                            key={i}
-                            style={{
-                                fontFamily: '"JetBrains Mono", "Fira Mono", "Courier New", monospace',
-                                fontSize: '15px',
-                                fontWeight: 700,
-                                letterSpacing: '0.06em',
-                                color: isLightMode
-                                    ? (i === 0 ? 'rgba(55,65,81,0.55)' : '#111827')
-                                    : (i === 0 ? 'rgba(255,255,255,0.5)' : '#ffffff'),
-                                lineHeight: 1.05,
-                                textShadow: isLightMode ? 'none' : '0 0 10px rgba(255,255,255,0.25)',
-                            }}
-                        >
-                            {part}
-                        </div>
-                    ))}
-                </div>
-            ) : (
-                <div className="relative flex items-center justify-center w-12 h-12 cursor-pointer no-drag-region" onClick={handleClick}>
-                    <SoundWave isSpeaking={isSpeaking} isThinking={isThinking} isLightMode={isLightMode} />
-                </div>
-            )}
-        </div>
-    );
+    const { currentThemeId, setCurrentThemeId, isLightMode } = useVeraTheme();
+    return <ChatView currentThemeId={currentThemeId} onThemeChange={setCurrentThemeId} isLightMode={isLightMode} />;
 }
 
 interface Message {
     role: string;
     text: string;
+    storedId?: number;
+    streamKey?: string;
     thoughts?: string;
+    processingDurationMs?: number;
     file?: string;
     fileSize?: number;
     imagePreview?: string;
+    imageAttachment?: AttachmentRef;
     streaming?: boolean;
-    streamStartedAt?: number;
-    streamChars?: number;
     tokensPerSecond?: number;
+}
+
+function readAssistantMetadata(metadata: unknown): Pick<Message, 'thoughts' | 'processingDurationMs' | 'tokensPerSecond'> {
+    if (!metadata || typeof metadata !== 'object') return {};
+    const { thoughts, processing_duration_ms: duration, tokens_per_second: rate } = metadata as Record<string, unknown>;
+    return {
+        thoughts: typeof thoughts === 'string' && thoughts.trim() ? thoughts : undefined,
+        processingDurationMs: typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? duration : undefined,
+        tokensPerSecond: typeof rate === 'number' && Number.isFinite(rate) && rate > 0 ? rate : undefined,
+    };
+}
+
+function storedMessageToUi(item: StoredMessage): Message {
+    return {
+        storedId: item.id,
+        role: item.role,
+        text: item.metadata?.has_user_text === false ? '' : item.content,
+        ...(item.role === 'assistant' ? readAssistantMetadata(item.metadata) : {}),
+        file: typeof item.metadata?.file_name === 'string' ? item.metadata.file_name : undefined,
+        fileSize: typeof item.metadata?.file_size === 'number' ? item.metadata.file_size : undefined,
+        imagePreview: typeof item.metadata?.image_preview_data_url === 'string'
+            ? item.metadata.image_preview_data_url
+            : undefined,
+        imageAttachment: readAttachmentRef(item.session_id, item.metadata),
+    };
+}
+
+function readAttachmentRef(sessionId: string | null, metadata?: Record<string, unknown>): AttachmentRef | undefined {
+    if (sessionId && (metadata?.attachment_kind === 'image' || metadata?.is_image === true)
+        && typeof metadata.attachment_id === 'string') {
+        return { sessionId, attachmentId: metadata.attachment_id };
+    }
+}
+
+function mergeAssistantMessage(messages: Message[], message: Message): Message[] {
+    if (message.storedId != null && messages.some(item => item.storedId === message.storedId)) {
+        return messages.filter(item => !(item.streaming && item.streamKey === message.streamKey));
+    }
+    const index = messages.findIndex(item => item.streaming && item.streamKey === message.streamKey);
+    if (index < 0) return [...messages, message];
+    const next = [...messages];
+    next[index] = message;
+    return next;
 }
 
 interface LogEntry {
@@ -2193,6 +2165,9 @@ interface AgentRuntimeState {
     ready: boolean;
     mode: 'starting' | 'full' | 'text_only';
     components: Record<AgentComponentName, AgentComponentState>;
+    voiceActive?: boolean;
+    voiceBackground?: boolean;
+    voiceWaitingForName?: boolean;
 }
 
 const AGENT_COMPONENT_LABELS: Record<AgentComponentName, string> = {
@@ -2213,20 +2188,6 @@ function formatAgentRuntimeTitle(runtime: AgentRuntimeState | null): string {
         .join('\n');
 }
 
-function getVoiceFailureMessage(runtime: AgentRuntimeState): string | null {
-    if (!runtime.ready || runtime.mode !== 'text_only') return null;
-    const failed = (['tts', 'stt', 'audio'] as AgentComponentName[])
-        .filter(name => ['error', 'disabled'].includes(runtime.components[name].status))
-        // Audio is a consequence, not a second missing component, when STT failed.
-        .filter(name => name !== 'audio' || runtime.components.stt.status === 'ready')
-        .map(name => {
-            const component = runtime.components[name];
-            return `${AGENT_COMPONENT_LABELS[name]}${component.error ? `: ${component.error}` : ''}`;
-        });
-    if (failed.length === 0) return null;
-    return `Голосовой режим недоступен: ${failed.join('; ')}. Агент работает только в текстовом режиме.`;
-}
-
 interface LlamaUpdateInfo {
     status: string;
     update_available: boolean;
@@ -2237,83 +2198,115 @@ interface LlamaUpdateInfo {
     latest?: {
         tag?: string;
         build?: number | null;
+        bytes?: number;
     } | null;
+    latest_release?: {
+        tag: string;
+        build: number;
+    };
+    reason?: 'up_to_date' | 'no_compatible_update';
     installed?: boolean;
     error?: string;
 }
 
+function noLlamaUpdateMessage(data: LlamaUpdateInfo, name = 'llama.cpp'): string {
+    const build = data.current?.build != null ? `b${data.current.build}` : data.latest?.tag;
+    const version = build ? ` ${build}` : '';
+    if (data.reason === 'no_compatible_update') {
+        const upstream = data.latest_release?.tag ? ` Последний релиз GitHub — ${data.latest_release.tag}.` : '';
+        return `Установлена версия ${name}${version}. Более новой совместимой сборки пока нет.${upstream}`;
+    }
+    return `Установлена актуальная версия ${name}${version}.`;
+}
+
 function SourceChips({ sources }: { sources: string[] }) {
     if (!sources.length) return null;
-
+    const hosts = sources.map(getDomain);
+    const counts = new Map<string, number>();
     return (
-        <div className="source-chip-wrap">
-            {sources.map((url, i) => (
-                <button
-                    key={url}
-                    onClick={() => void ipcRenderer?.openExternal(url)}
-                    className="source-chip"
-                    title={url}
-                    type="button"
-                >
-                    <span className="source-chip-index">{i + 1}</span>
-                    <span className="source-chip-text">
-                        <span className="source-chip-domain">{getDomain(url)}</span>
-                        <span className="source-chip-path">{getSourcePath(url)}</span>
-                    </span>
-                    <ExternalLink size={12} className="source-chip-icon" />
-                </button>
-            ))}
+        <div className="source-chip-wrap" role="group" aria-label="Источники">
+            <Globe2 size={14} aria-hidden="true" />
+            {sources.map((url, i) => {
+                const host = hosts[i];
+                const index = (counts.get(host) ?? 0) + 1;
+                counts.set(host, index);
+                const weather = host === 'api.open-meteo.com';
+                const label = weather ? 'Open-Meteo' : host;
+                return (
+                    <button key={url} type="button" title={url}
+                        className={weather ? 'source-chip weather-source' : 'source-chip'}
+                        aria-label={`Открыть источник ${label}, ${url}`}
+                        onClick={() => void ipcRenderer?.openExternal(url)}>
+                        <span dir="auto">{label}{index > 1 ? ' · ' + index : ''}</span>
+                        <ExternalLink size={11} aria-hidden="true" />
+                    </button>
+                );
+            })}
         </div>
     );
 }
 
-function EmptyChatStage({ isLightMode }: { isLightMode: boolean }) {
-    return (
-        <div className={`chat-empty-stage ${isLightMode ? 'light' : ''}`}>
-            <div className="chat-empty-copy">
-                <h1>VERA AGENT</h1>
-                <p>Отправьте задачу, файл или идею. Vera будет работать с вашим компьютером и локальными инструментами.</p>
-            </div>
-        </div>
-    );
-}
+type MessageProps = {
+    msg: Message;
+    isLightMode: boolean;
+    onImageOpen: (src: string, alt?: string, attachment?: AttachmentRef) => void;
+    onImageContextMenu: (event: React.MouseEvent, src: string) => void;
+};
 
 const MessageBubble = memo(function MessageBubble({
     msg,
     isLightMode,
     onImageOpen,
     onImageContextMenu,
-}: {
-    msg: Message;
-    isLightMode: boolean;
-    onImageOpen: (src: string, alt?: string) => void;
-    onImageContextMenu: (event: React.MouseEvent, src: string) => void;
-}) {
+}: MessageProps) {
     const parsedMessage = useMemo(
         () => (msg.role === 'assistant' ? parseMessage(msg.text) : null),
         [msg.role, msg.text],
     );
+    const [preview, setPreview] = useState<(AttachmentRef & { src: string }) | null>(null);
+    const pictureRow = useRef<HTMLDivElement>(null);
+    const sessionId = msg.imageAttachment?.sessionId;
+    const attachmentId = msg.imageAttachment?.attachmentId;
+    useEffect(() => {
+        if (msg.imagePreview || !sessionId || !attachmentId || !pictureRow.current) return;
+        const row = pictureRow.current;
+        let current = true;
+        const observer = new IntersectionObserver(entries => {
+            if (!entries.some(entry => entry.isIntersecting)) return;
+            observer.disconnect();
+            void attachmentImage({ sessionId, attachmentId }).then(source => {
+                if (current) setPreview({ sessionId, attachmentId, src: source });
+            }).catch(() => undefined);
+        });
+        observer.observe(row);
+        return () => {
+            current = false;
+            observer.disconnect();
+        };
+    }, [attachmentId, msg.imagePreview, sessionId]);
+    const imagePreview = msg.imagePreview || (preview && preview.sessionId === sessionId
+        && preview.attachmentId === attachmentId ? preview.src : '');
 
     if (msg.role === 'user') {
         return (
-            <div className="user-message-stack">
-                {msg.imagePreview && (
+            <div className="user-message-stack" ref={pictureRow}>
+                {imagePreview && (
                     <button
                         type="button"
                         className="user-message-image-button"
-                        onClick={() => onImageOpen(msg.imagePreview as string, msg.file || 'Прикреплённое изображение')}
-                        onContextMenu={event => onImageContextMenu(event, msg.imagePreview as string)}
+                        onClick={() => onImageOpen(imagePreview, msg.file || 'Прикреплённое изображение', msg.imageAttachment)}
+                        onContextMenu={event => onImageContextMenu(event, imagePreview)}
                         title="Открыть изображение"
                     >
                         <img
-                            src={msg.imagePreview}
+                            src={imagePreview}
                             alt={msg.file || 'Прикреплённое изображение'}
                             className="user-message-image"
                         />
                     </button>
                 )}
-                {msg.file && !msg.imagePreview && (
-                    <div className={`user-message-file ${isLightMode ? 'light' : ''}`}>
+                {msg.file && !imagePreview && (
+                    <div className="user-message-file">
                         <div className="user-message-file-icon">
                             <FileText size={18} />
                         </div>
@@ -2337,12 +2330,7 @@ const MessageBubble = memo(function MessageBubble({
 
     return (
         <div
-            className={`message-bubble role-${msg.role} max-w-[85%] rounded-2xl px-4 py-3 text-[15px] leading-relaxed relative select-text cursor-text ${msg.role === 'user'
-                ? (isLightMode ? 'bg-[#e5e7eb] text-gray-900 font-medium shadow-sm border border-gray-300' : 'bg-white/10 text-white font-medium border border-white/10')
-                : msg.role === 'system'
-                    ? (isLightMode ? 'bg-black/5 text-gray-500 text-sm border border-gray-200 indent-0 italic' : 'bg-white/5 text-white/50 text-sm border border-white/5 italic')
-                    : (isLightMode ? 'bg-[#ffffff] text-gray-800 border border-gray-200 shadow-sm' : 'bg-white/5 text-gray-200 border border-white/10')
-                }`}
+            className={`message-bubble role-${msg.role} relative select-text cursor-text`}
         >
             {msg.role === 'system' ? (
                 <>
@@ -2352,19 +2340,19 @@ const MessageBubble = memo(function MessageBubble({
                 const { cleanText, sources, docPath } = parsedMessage as ParsedMessage;
                 return (
                     <>
-                        {msg.thoughts && <ThinkingBlock thoughts={msg.thoughts} isLightMode={isLightMode} />}
+                        {msg.thoughts && <ThinkingBlock
+                            thoughts={msg.thoughts}
+                            streaming={msg.streaming && !msg.text}
+                            durationMs={msg.processingDurationMs}
+                        />}
                         <AssistantMessageText text={cleanText} isLightMode={isLightMode} />
-                        {sources.length > 0 && (
-                            <div className={`mt-3 pt-2 border-t ${isLightMode ? 'border-gray-200' : 'border-white/5'}`}>
-                                <SourceChips sources={sources} />
-                            </div>
-                        )}
+                        <SourceChips sources={sources} />
                         {docPath && (
                             <div className={`flex flex-wrap gap-1.5 mt-2 pt-2 border-t ${isLightMode ? 'border-gray-200' : 'border-white/5'}`}>
                                 <button
                                     onClick={async () => {
                                         try {
-                                            if (!ipcRenderer) throw new Error('Electron IPC unavailable');
+                                            if (!ipcRenderer) throw new Error('Команда доступна в настольной Vera');
                                             await ipcRenderer.invoke('workspace-reveal-item', docPath);
                                         } catch (error) {
                                             window.alert(
@@ -2374,10 +2362,7 @@ const MessageBubble = memo(function MessageBubble({
                                             );
                                         }
                                     }}
-                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] border rounded-lg transition-all cursor-pointer font-medium ${isLightMode
-                                        ? 'bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-700 hover:text-blue-800'
-                                        : 'bg-blue-500/20 hover:bg-blue-500/30 border-blue-500/30 text-blue-200 hover:text-white'
-                                        }`}
+                                    className="message-file-action"
                                     title={docPath}
                                 >
                                     <FolderOpen size={12} />
@@ -2386,7 +2371,7 @@ const MessageBubble = memo(function MessageBubble({
                             </div>
                         )}
                         {msg.tokensPerSecond && msg.tokensPerSecond > 0 && (
-                            <div className="assistant-speed-meter">
+                            <div className="assistant-speed-meter" title="Скорость генерации по данным модели">
                                 {msg.tokensPerSecond.toFixed(1)} ток/с
                             </div>
                         )}
@@ -2399,47 +2384,20 @@ const MessageBubble = memo(function MessageBubble({
 
 const MessageRow = memo(function MessageRow({
     msg,
-    rowId,
     isLightMode,
-    reduceMotion,
     onImageOpen,
     onImageContextMenu,
-}: {
-    msg: Message;
-    rowId: string;
-    isLightMode: boolean;
-    reduceMotion: boolean;
-    onImageOpen: (src: string, alt?: string) => void;
-    onImageContextMenu: (event: React.MouseEvent, src: string) => void;
-}) {
+}: MessageProps) {
     const rowClassName = `vera-workspace-message-row flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`;
-    const bubble = (
-        <MessageBubble
-            msg={msg}
-            isLightMode={isLightMode}
-            onImageOpen={onImageOpen}
-            onImageContextMenu={onImageContextMenu}
-        />
-    );
-
-    if (reduceMotion || !msg.streaming) {
-        return (
-            <div className={rowClassName}>
-                {bubble}
-            </div>
-        );
-    }
-
     return (
-        <motion.div
-            key={rowId}
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.2 }}
-            className={rowClassName}
-        >
-            {bubble}
-        </motion.div>
+        <div className={rowClassName} data-streaming={msg.streaming || undefined}>
+            <MessageBubble
+                msg={msg}
+                isLightMode={isLightMode}
+                onImageOpen={onImageOpen}
+                onImageContextMenu={onImageContextMenu}
+            />
+        </div>
     );
 });
 
@@ -2467,34 +2425,34 @@ function ImagePreviewOverlay({
     image,
     onClose,
     onImageContextMenu,
+    children,
 }: {
-    image: { src: string; alt?: string } | null;
+    image: { src: string; alt?: string };
     onClose: () => void;
     onImageContextMenu: (event: React.MouseEvent, src: string) => void;
+    children: ReactNode;
 }) {
-    if (!image) return null;
+    const dialogRef = useRef<HTMLDialogElement>(null);
+    useLayoutEffect(() => {
+        const dialog = dialogRef.current;
+        if (!dialog) return;
+        dialog.showModal();
+        return () => dialog.close();
+    }, []);
     return (
-        <div className="image-preview-overlay no-drag-region" onClick={onClose}>
-            <button type="button" className="image-preview-close" onClick={onClose} title="Закрыть">
-                <X size={16} />
-            </button>
-            <button
-                type="button"
-                className="image-preview-copy"
-                onClick={event => {
-                    event.stopPropagation();
-                    void copyImageToClipboard(image.src);
-                }}
-            >
-                Скопировать
+        <dialog ref={dialogRef} className="image-preview-overlay no-drag-region" aria-label="Просмотр изображения"
+            onClick={event => { if (event.target === event.currentTarget) onClose(); }}
+            onCancel={event => { event.preventDefault(); onClose(); }}>
+            <button type="button" className="image-preview-close" onClick={onClose} title="Закрыть просмотр" aria-label="Закрыть просмотр">
+                <X size={20} />
             </button>
             <img
                 src={image.src}
                 alt={image.alt || 'Изображение'}
-                onClick={event => event.stopPropagation()}
                 onContextMenu={event => onImageContextMenu(event, image.src)}
             />
-        </div>
+            {children}
+        </dialog>
     );
 }
 
@@ -2536,22 +2494,32 @@ function ImageContextMenu({
     );
 }
 
+type FileMenuEvent = React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>;
+
+function isFileMenuKey(event: React.KeyboardEvent) {
+    return event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10');
+}
+
 function WorkspaceTreeRow({
     entry,
+    parentPath,
     depth,
     expandedPaths,
     directoryChildren,
     loadingPaths,
     onToggleDirectory,
     onOpenFile,
+    onFileMenu,
 }: {
     entry: WorkspaceEntry;
+    parentPath: string;
     depth: number;
     expandedPaths: Set<string>;
     directoryChildren: Record<string, WorkspaceEntry[]>;
     loadingPaths: Set<string>;
     onToggleDirectory: (entry: WorkspaceEntry) => void;
     onOpenFile: (entry: WorkspaceEntry) => void;
+    onFileMenu: (event: FileMenuEvent, directory: string) => void;
 }) {
     const isExpanded = entry.isDirectory && expandedPaths.has(entry.path);
     const isLoading = loadingPaths.has(entry.path);
@@ -2576,6 +2544,10 @@ function WorkspaceTreeRow({
                 onDragStart={handleDragStart}
                 onClick={() => entry.isDirectory && onToggleDirectory(entry)}
                 onDoubleClick={() => !entry.isDirectory && onOpenFile(entry)}
+                onContextMenu={event => onFileMenu(event, entry.isDirectory ? entry.path : parentPath)}
+                onKeyDown={event => {
+                    if (isFileMenuKey(event)) onFileMenu(event, entry.isDirectory ? entry.path : parentPath);
+                }}
                 title={entry.path}
             >
                 <span className="workspace-tree-chevron">
@@ -2594,43 +2566,94 @@ function WorkspaceTreeRow({
                 <WorkspaceTreeRow
                     key={child.path}
                     entry={child}
+                    parentPath={entry.path}
                     depth={depth + 1}
                     expandedPaths={expandedPaths}
                     directoryChildren={directoryChildren}
                     loadingPaths={loadingPaths}
                     onToggleDirectory={onToggleDirectory}
                     onOpenFile={onOpenFile}
+                    onFileMenu={onFileMenu}
                 />
             ))}
         </>
     );
 }
 
+const directoryEvent = 'vera-workspace-directory-changed';
+const currentDirectory = () => localStorage.getItem(WORKSPACE_DIRECTORY_STORAGE_KEY) || '';
+function watchDirectory(notify: () => void) {
+    window.addEventListener(directoryEvent, notify);
+    return () => window.removeEventListener(directoryEvent, notify);
+}
+function useDirectory() {
+    return useSyncExternalStore(watchDirectory, currentDirectory);
+}
+async function chooseDirectory() {
+    if (!ipcRenderer) return;
+    const selected = await ipcRenderer.invoke('workspace-select-directory') as string | null;
+    if (selected) {
+        localStorage.setItem(WORKSPACE_DIRECTORY_STORAGE_KEY, selected);
+        window.dispatchEvent(new Event(directoryEvent));
+    }
+}
+
 function WorkspacePanel({
     mode,
     onModeChange,
+    visible,
+    browserVisible,
+    session,
+    onClose,
 }: {
     mode: WorkspacePanelMode;
     onModeChange: (mode: WorkspacePanelMode) => void;
+    visible: boolean;
+    browserVisible: boolean;
+    session: string;
+    onClose: () => void;
 }) {
-    const [rootPath, setRootPath] = useState(() => localStorage.getItem(WORKSPACE_DIRECTORY_STORAGE_KEY) || '');
+    const panel = useRef<HTMLElement>(null);
+    const drag = useRef<{
+        pointer: number;
+        startX: number;
+        startWidth: number;
+        startPreference: string;
+        maxWidth: number;
+        width: number;
+    } | null>(null);
+    useLayoutEffect(() => {
+        const saved = Number(localStorage.getItem(WORKSPACE_PANEL_WIDTH_STORAGE_KEY) ?? localStorage.getItem('vera_browser_panel_width'));
+        if (Number.isFinite(saved) && saved >= WORKSPACE_MIN_PANEL_WIDTH) {
+            panel.current?.style.setProperty(WORKSPACE_PANEL_WIDTH_PROPERTY, `${saved}px`);
+        }
+    }, []);
+
+    const getMaxPanelWidth = (element: HTMLElement, width: number) => {
+        const chatWidth = element.previousElementSibling?.getBoundingClientRect().width ?? window.innerWidth - width;
+        return Math.max(WORKSPACE_MIN_PANEL_WIDTH, width + chatWidth - WORKSPACE_MIN_CHAT_WIDTH);
+    };
+    const clampPanelWidth = (width: number, maxWidth: number) =>
+        Math.round(Math.max(WORKSPACE_MIN_PANEL_WIDTH, Math.min(maxWidth, width)));
+    const rootPath = useDirectory();
     const [rootEntries, setRootEntries] = useState<WorkspaceEntry[]>([]);
     const [directoryChildren, setDirectoryChildren] = useState<Record<string, WorkspaceEntry[]>>({});
     const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
     const [loadingPaths, setLoadingPaths] = useState<Set<string>>(new Set());
     const [fileError, setFileError] = useState('');
-    const [terminalOutput, setTerminalOutput] = useState('');
-    const [terminalInput, setTerminalInput] = useState('');
-    const [terminalRunning, setTerminalRunning] = useState(false);
-    const [terminalPrompt, setTerminalPrompt] = useState('>');
-    const terminalEndRef = useRef<HTMLDivElement | null>(null);
-    const terminalInputRef = useRef<HTMLInputElement | null>(null);
-    const terminalStartedRef = useRef(false);
+    const [fileMenu, setFileMenu] = useState<WorkspaceFileMenuPosition | null>(null);
+    const [createTarget, setCreateTarget] = useState<WorkspaceFileTarget | null>(null);
+    const closeFileMenu = useCallback(() => setFileMenu(null), []);
+    const closeCreateFile = useCallback(() => setCreateTarget(null), []);
+    const [terminalOpened, setTerminalOpened] = useState(mode === 'terminal');
+    useEffect(() => {
+        if (mode === 'terminal') setTerminalOpened(true);
+    }, [mode]);
 
-    const extractTerminalPrompt = useCallback((output: string) => {
-        const normalized = output.replace(/\r\n/g, '\n');
-        return normalized.match(/(^|\n)([A-Za-z]:\\[^>\n]*>)$/)?.[2] || '';
-    }, []);
+    useEffect(() => {
+        closeFileMenu();
+        closeCreateFile();
+    }, [rootPath, mode, visible, closeFileMenu, closeCreateFile]);
 
     const loadDirectory = useCallback(async (directoryPath: string) => {
         if (!ipcRenderer || !directoryPath) return [];
@@ -2664,63 +2687,18 @@ function WorkspacePanel({
     }, [refreshRoot, rootPath]);
 
     useEffect(() => {
-        if (!ipcRenderer) return;
-        const handleOutput = (_event: unknown, chunk: string) => {
-            setTerminalOutput(previous => {
-                const next = `${previous}${chunk}`.slice(-100000);
-                const prompt = extractTerminalPrompt(next);
-                if (prompt) {
-                    setTerminalPrompt(prompt);
-                }
-                return next;
-            });
+        let current = true;
+        const refreshFiles = () => {
+            if (rootPath) void loadDirectory(rootPath).then(entries => {
+                if (current) setRootEntries(entries);
+            }).catch(() => { /* Keep the last listing until manual refresh. */ });
         };
-        const handleExit = (_event: unknown, payload: { code?: number }) => {
-            setTerminalRunning(false);
-            setTerminalOutput(previous => `${previous}\r\n[CMD завершён: ${payload?.code ?? 0}]\r\n`);
-        };
-        ipcRenderer.on('terminal-output', handleOutput);
-        ipcRenderer.on('terminal-exit', handleExit);
+        window.addEventListener('vera-workspace-files-changed', refreshFiles);
         return () => {
-            ipcRenderer.removeListener('terminal-output', handleOutput);
-            ipcRenderer.removeListener('terminal-exit', handleExit);
-            ipcRenderer.send('terminal-stop');
+            current = false;
+            window.removeEventListener('vera-workspace-files-changed', refreshFiles);
         };
-    }, [extractTerminalPrompt]);
-
-    useEffect(() => {
-        if (mode !== 'terminal' || !ipcRenderer || terminalRunning || terminalStartedRef.current) return;
-        terminalStartedRef.current = true;
-        ipcRenderer.invoke<{ cwd?: string }>('terminal-start')
-            .then(result => {
-                if (result?.cwd) {
-                    setTerminalPrompt(result.cwd.endsWith('>') ? result.cwd : `${result.cwd}>`);
-                }
-                setTerminalRunning(true);
-            })
-            .catch((error: Error) => {
-                terminalStartedRef.current = false;
-                setTerminalOutput(previous => `${previous}[Не удалось запустить CMD] ${error.message}\r\n`);
-            });
-    }, [mode, terminalRunning]);
-
-    useEffect(() => {
-        terminalEndRef.current?.scrollIntoView({ block: 'end' });
-    }, [terminalOutput]);
-
-    useEffect(() => {
-        if (mode === 'terminal') {
-            window.setTimeout(() => terminalInputRef.current?.focus(), 0);
-        }
-    }, [mode]);
-
-    const chooseDirectory = async () => {
-        if (!ipcRenderer) return;
-        const selectedPath = await ipcRenderer.invoke('workspace-select-directory') as string | null;
-        if (!selectedPath) return;
-        localStorage.setItem(WORKSPACE_DIRECTORY_STORAGE_KEY, selectedPath);
-        setRootPath(selectedPath);
-    };
+    }, [loadDirectory, rootPath]);
 
     const toggleDirectory = async (entry: WorkspaceEntry) => {
         if (expandedPaths.has(entry.path)) {
@@ -2759,31 +2737,92 @@ function WorkspacePanel({
         }
     };
 
-    const normalizedTerminalOutput = terminalOutput.replace(/\r\n/g, '\n');
-    const terminalPromptMatch = normalizedTerminalOutput.match(/(^|\n)([A-Za-z]:\\[^>\n]*>)$/);
-    const terminalVisiblePrompt = terminalPromptMatch?.[2] || terminalPrompt;
-    const terminalVisibleOutput = terminalPromptMatch
-        ? normalizedTerminalOutput.slice(0, terminalPromptMatch.index).replace(/\n{2,}$/g, '\n')
-        : normalizedTerminalOutput;
-
-    const submitTerminalCommand = () => {
-        const command = terminalInput.trim();
-        if (!command || !ipcRenderer) return;
-        setTerminalOutput(previous => {
-            const normalized = previous.replace(/\r\n/g, '\n');
-            const hasPrompt = /(^|\n)[A-Za-z]:\\[^>\n]*>$/.test(normalized);
-            return hasPrompt
-                ? `${previous}${command}\r\n`
-                : `${previous}${terminalVisiblePrompt}${command}\r\n`;
+    const showFileMenu = (event: FileMenuEvent, directory: string) => {
+        if (!rootPath || !ipcRenderer) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const anchor = event.currentTarget;
+        const rect = anchor.getBoundingClientRect();
+        setFileMenu({
+            root: rootPath, directory, anchor,
+            x: 'clientX' in event ? event.clientX : rect.left + 8,
+            y: 'clientY' in event ? event.clientY : rect.bottom,
         });
-        ipcRenderer.send('terminal-input', `${command}\r\n`);
-        setTerminalInput('');
+    };
+
+    const createFile = async (target: WorkspaceFileTarget, name: string) => {
+        if (!ipcRenderer || currentDirectory() !== target.root) throw new Error('Рабочая папка изменилась.');
+        const created = await ipcRenderer.invoke<WorkspaceEntry>('workspace-create-file', { ...target, name });
+        if (currentDirectory() !== target.root) return;
+        setFileError('');
+        let entries: WorkspaceEntry[];
+        try {
+            entries = await loadDirectory(target.directory);
+        } catch {
+            // Creation succeeded. Display the returned file even if the directory cannot be refreshed.
+            const previous = target.directory === target.root ? rootEntries : directoryChildren[target.directory] || [];
+            entries = [...previous.filter(entry => entry.path !== created.path), created];
+            setFileError('Файл создан. Не удалось обновить содержимое папки.');
+        }
+        if (currentDirectory() !== target.root) return;
+        if (target.directory === target.root) {
+            setRootEntries(entries);
+        } else {
+            setDirectoryChildren(previous => ({ ...previous, [target.directory]: entries }));
+            setExpandedPaths(previous => new Set(previous).add(target.directory));
+        }
     };
 
     const rootName = rootPath.split(/[\\/]/).filter(Boolean).pop() || rootPath;
 
     return (
-        <aside className="workspace-panel no-drag-region">
+        <aside ref={panel} className="workspace-panel no-drag-region"
+            style={{ display: visible ? undefined : 'none' }}>
+            <div className="workspace-resize-handle" role="separator" aria-label="Ширина рабочей панели" aria-orientation="vertical" tabIndex={0}
+                onPointerDown={event => {
+                    if (event.button !== 0 || !panel.current || drag.current) return;
+                    event.preventDefault();
+                    const { width } = panel.current.getBoundingClientRect();
+                    drag.current = {
+                        pointer: event.pointerId, startX: event.clientX, startWidth: width, width: Math.round(width),
+                        startPreference: panel.current.style.getPropertyValue(WORKSPACE_PANEL_WIDTH_PROPERTY),
+                        maxWidth: getMaxPanelWidth(panel.current, width),
+                    };
+                    event.currentTarget.focus({ preventScroll: true });
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    event.currentTarget.dataset.dragging = 'true';
+                }}
+                onPointerMove={event => {
+                    const active = drag.current;
+                    if (active?.pointer !== event.pointerId) return;
+                    const next = clampPanelWidth(active.startWidth + active.startX - event.clientX, active.maxWidth);
+                    if (next === active.width) return;
+                    panel.current?.style.setProperty(WORKSPACE_PANEL_WIDTH_PROPERTY, `${next}px`);
+                    active.width = next;
+                }}
+                onLostPointerCapture={event => {
+                    const active = drag.current;
+                    if (active?.pointer !== event.pointerId) return;
+                    drag.current = null;
+                    delete event.currentTarget.dataset.dragging;
+                    if (active.width === Math.round(active.startWidth)) {
+                        panel.current?.style.setProperty(WORKSPACE_PANEL_WIDTH_PROPERTY, active.startPreference);
+                        return;
+                    }
+                    localStorage.setItem(WORKSPACE_PANEL_WIDTH_STORAGE_KEY, String(active.width));
+                }}
+                onKeyDown={event => {
+                    const step = event.key === 'ArrowLeft' ? 24 : event.key === 'ArrowRight' ? -24 : 0;
+                    if (!step || !panel.current || drag.current) return;
+                    event.preventDefault();
+                    const { width } = panel.current.getBoundingClientRect();
+                    const next = clampPanelWidth(width + step, getMaxPanelWidth(panel.current, width));
+                    if (next === Math.round(width)) return;
+                    panel.current.style.setProperty(WORKSPACE_PANEL_WIDTH_PROPERTY, `${next}px`);
+                    localStorage.setItem(WORKSPACE_PANEL_WIDTH_STORAGE_KEY, String(next));
+                }}>
+                <Zap size={14} strokeWidth={1.8} aria-hidden="true" />
+            </div>
             <div className="workspace-panel-tabs">
                 <button type="button" className={mode === 'files' ? 'active' : ''} onClick={() => onModeChange('files')} title="Файлы">
                     <FolderOpen size={16} />
@@ -2791,17 +2830,24 @@ function WorkspacePanel({
                 <button type="button" className={mode === 'terminal' ? 'active' : ''} onClick={() => onModeChange('terminal')} title="CMD">
                     <TerminalSquare size={16} />
                 </button>
+                {ipcRenderer && <button type="button" className={mode === 'browser' ? 'active' : ''} onClick={() => onModeChange('browser')} title="Браузер" aria-label="Браузер">
+                    <Globe2 size={16} />
+                </button>}
             </div>
 
             {mode === 'files' ? (
-                <div className="workspace-files-view">
+                <div className="workspace-files-view" onContextMenu={event => showFileMenu(event, rootPath)}>
                     <div className="workspace-panel-heading">
                         <div>
-                            <strong>{rootName || 'ФАЙЛЫ'}</strong>
+                            <strong>{rootName || 'Файлы'}</strong>
                         </div>
                         <div className="workspace-heading-actions">
                             {rootPath && (
                                 <>
+                                    <button type="button" onClick={() => setCreateTarget({ root: rootPath, directory: rootPath })}
+                                        title="Создать файл" aria-label="Создать файл">
+                                        <FilePlus2 size={14} />
+                                    </button>
                                     <button type="button" onClick={refreshRoot} title="Обновить">
                                         <RefreshCw size={14} />
                                     </button>
@@ -2831,643 +2877,38 @@ function WorkspacePanel({
                             <WorkspaceTreeRow
                                 key={entry.path}
                                 entry={entry}
+                                parentPath={rootPath}
                                 depth={0}
                                 expandedPaths={expandedPaths}
                                 directoryChildren={directoryChildren}
                                 loadingPaths={loadingPaths}
                                 onToggleDirectory={toggleDirectory}
                                 onOpenFile={openFile}
+                                onFileMenu={showFileMenu}
                             />
                         ))}
                     </div>
                     {rootPath && <div className="workspace-files-hint">Перетащите файл в чат или откройте двойным щелчком</div>}
+                    {fileMenu && <WorkspaceFileMenu position={fileMenu} onClose={closeFileMenu}
+                        onCreate={() => {
+                            setCreateTarget({ root: fileMenu.root, directory: fileMenu.directory });
+                            closeFileMenu();
+                        }} />}
                 </div>
-            ) : (
-                <div className="workspace-terminal-view">
-                    <div className="workspace-panel-heading">
-                        <div>
-                            <strong>CMD</strong>
-                        </div>
-                        <button type="button" onClick={() => setTerminalOutput('')} title="Очистить">Очистить</button>
-                    </div>
-                    <div
-                        className="workspace-terminal-output"
-                        onClick={() => terminalInputRef.current?.focus()}
-                        role="textbox"
-                        tabIndex={0}
-                        aria-label="Терминал CMD"
-                    >
-                        <pre>{terminalVisibleOutput || (!terminalStartedRef.current ? 'Запуск CMD...' : '')}</pre>
-                        <div className="workspace-terminal-live-prompt">
-                            <span className="workspace-terminal-prompt-prefix">{terminalVisiblePrompt}</span>
-                            <span className="workspace-terminal-current-input">{terminalInput}</span>
-                            <i />
-                        </div>
-                        <input
-                            ref={terminalInputRef}
-                            className="workspace-terminal-capture"
-                            value={terminalInput}
-                            onChange={event => setTerminalInput(event.target.value)}
-                            onKeyDown={event => {
-                                if (event.key === 'Enter') {
-                                    event.preventDefault();
-                                    submitTerminalCommand();
-                                }
-                                if (event.key.toLowerCase() === 'c' && event.ctrlKey && ipcRenderer) {
-                                    event.preventDefault();
-                                    ipcRenderer.send('terminal-input', '\u0003');
-                                }
-                            }}
-                            autoComplete="off"
-                            spellCheck={false}
-                            aria-label="Ввод команды"
-                        />
-                        <div ref={terminalEndRef} />
-                    </div>
-                </div>
+            ) : null}
+            {createTarget && <WorkspaceFileNameDialog target={createTarget} onClose={closeCreateFile}
+                onCreate={name => createFile(createTarget, name)} />}
+            {terminalOpened && (
+                <Suspense fallback={<div className="workspace-panel-error">Загрузка терминала...</div>}>
+                    <WorkspaceTerminal active={visible && mode === 'terminal'} />
+                </Suspense>
+            )}
+            {mode === 'browser' && (
+                <Suspense fallback={<div className="workspace-panel-error">Загрузка панели…</div>}>
+                    <WorkspaceBrowser visible={visible && browserVisible} session={session} onClose={onClose} />
+                </Suspense>
             )}
         </aside>
-    );
-}
-
-function createNoteId(): string {
-    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function createBlankNote(): NoteEntry {
-    const now = Date.now();
-    return {
-        id: createNoteId(),
-        title: 'Новая заметка',
-        body: '',
-        tasks: [],
-        updatedAt: now,
-    };
-}
-
-function loadStoredNotes(): NoteEntry[] {
-    try {
-        const raw = localStorage.getItem(NOTES_STORAGE_KEY);
-        if (!raw) return [createBlankNote()];
-        const parsed = JSON.parse(raw);
-        if (!Array.isArray(parsed)) return [createBlankNote()];
-        const notes = parsed
-            .filter(item => item && typeof item === 'object')
-            .map((item): NoteEntry => ({
-                id: String(item.id || createNoteId()),
-                title: String(item.title || 'Без названия'),
-                body: String(item.body || ''),
-                tasks: Array.isArray(item.tasks)
-                    ? item.tasks.map((task: any): NoteTask => ({
-                        id: String(task.id || createNoteId()),
-                        text: String(task.text || ''),
-                        done: Boolean(task.done),
-                        priority: task.priority === 'low' || task.priority === 'high' ? task.priority : 'normal',
-                    })).filter((task: NoteTask) => task.text.trim())
-                    : [],
-                drawing: typeof item.drawing === 'string' ? item.drawing : undefined,
-                updatedAt: Number(item.updatedAt || Date.now()),
-            }));
-        return notes.length ? notes : [createBlankNote()];
-    } catch {
-        return [createBlankNote()];
-    }
-}
-
-function formatNoteDate(timestamp: number): string {
-    try {
-        return new Date(timestamp).toLocaleString('ru-RU', {
-            day: '2-digit',
-            month: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit',
-        });
-    } catch {
-        return '';
-    }
-}
-
-function NotesView() {
-    const [notes, setNotes] = useState<NoteEntry[]>(() => loadStoredNotes());
-    const [activeNoteId, setActiveNoteId] = useState('');
-    const [taskDraft, setTaskDraft] = useState('');
-    const [brushColor, setBrushColor] = useState(NOTE_BRUSH_COLORS[0]);
-    const [brushSize, setBrushSize] = useState(4);
-    const [drawMode, setDrawMode] = useState<'draw' | 'erase'>('draw');
-    const [canvasZoom, setCanvasZoom] = useState(1);
-    const [canvasExpanded, setCanvasExpanded] = useState(false);
-    const canvasStageRef = useRef<HTMLDivElement | null>(null);
-    const canvasRef = useRef<HTMLCanvasElement | null>(null);
-    const drawingCanvasRef = useRef<HTMLCanvasElement | null>(null);
-    const drawingRef = useRef(false);
-    const lastPointRef = useRef<{ x: number; y: number } | null>(null);
-    const notesSaveTimerRef = useRef<number | null>(null);
-    const latestNotesRef = useRef(notes);
-    const loadedDrawingNoteIdRef = useRef<string | null>(null);
-    const loadedDrawingSourceRef = useRef<string | null>(null);
-
-    const activeNote = notes.find(note => note.id === activeNoteId) || notes[0];
-
-    useEffect(() => {
-        latestNotesRef.current = notes;
-        if (notesSaveTimerRef.current != null) {
-            window.clearTimeout(notesSaveTimerRef.current);
-        }
-        notesSaveTimerRef.current = window.setTimeout(() => {
-            localStorage.setItem(NOTES_STORAGE_KEY, JSON.stringify(latestNotesRef.current));
-            notesSaveTimerRef.current = null;
-        }, NOTES_SAVE_DEBOUNCE_MS);
-    }, [notes]);
-
-    useEffect(() => () => {
-        if (notesSaveTimerRef.current != null) {
-            window.clearTimeout(notesSaveTimerRef.current);
-            notesSaveTimerRef.current = null;
-        }
-        localStorage.setItem(NOTES_STORAGE_KEY, JSON.stringify(latestNotesRef.current));
-    }, []);
-
-    useEffect(() => {
-        if ((!activeNoteId || !activeNote) && notes[0]) {
-            setActiveNoteId(notes[0].id);
-        }
-    }, [activeNote, activeNoteId, notes]);
-
-    const updateActiveNote = useCallback((patch: Partial<NoteEntry>) => {
-        if (!activeNote) return;
-        setNotes(current => current.map(note => (
-            note.id === activeNote.id
-                ? { ...note, ...patch, updatedAt: Date.now() }
-                : note
-        )));
-    }, [activeNote]);
-
-    const persistCanvas = useCallback(() => {
-        if (!activeNote || !drawingCanvasRef.current) return;
-        const dataUrl = drawingCanvasRef.current.toDataURL('image/png');
-        loadedDrawingSourceRef.current = dataUrl;
-        setNotes(current => current.map(note => (
-            note.id === activeNote.id
-                ? { ...note, drawing: dataUrl, updatedAt: Date.now() }
-                : note
-        )));
-    }, [activeNote]);
-
-    const paintCanvasBackground = useCallback((ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement) => {
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.restore();
-    }, []);
-
-    const paintDrawingBackground = useCallback((ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement) => {
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.restore();
-    }, []);
-
-    const getViewportSourceSize = useCallback(() => {
-        const canvas = canvasRef.current;
-        const drawingCanvas = drawingCanvasRef.current;
-        if (!canvas || !drawingCanvas) {
-            return { sourceWidth: 1, sourceHeight: 1 };
-        }
-        return {
-            sourceWidth: Math.min(
-                drawingCanvas.width,
-                Math.max(1, Math.floor((canvas.width / window.devicePixelRatio / canvasZoom) * NOTE_CANVAS_BACKING_SCALE)),
-            ),
-            sourceHeight: Math.min(
-                drawingCanvas.height,
-                Math.max(1, Math.floor((canvas.height / window.devicePixelRatio / canvasZoom) * NOTE_CANVAS_BACKING_SCALE)),
-            ),
-        };
-    }, [canvasZoom]);
-
-    const renderViewport = useCallback(() => {
-        const canvas = canvasRef.current;
-        const drawingCanvas = drawingCanvasRef.current;
-        if (!canvas || !drawingCanvas) return;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        paintCanvasBackground(ctx, canvas);
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        const { sourceWidth, sourceHeight } = getViewportSourceSize();
-        ctx.drawImage(
-            drawingCanvas,
-            0,
-            0,
-            sourceWidth,
-            sourceHeight,
-            0,
-            0,
-            canvas.width,
-            canvas.height,
-        );
-    }, [getViewportSourceSize, paintCanvasBackground]);
-
-    const ensureDrawingCanvas = useCallback((stageWidth: number, stageHeight: number) => {
-        const worldWidth = Math.max(320, Math.ceil(stageWidth / NOTE_CANVAS_MIN_ZOOM));
-        const worldHeight = Math.max(220, Math.ceil(stageHeight / NOTE_CANVAS_MIN_ZOOM));
-        const backingWidth = Math.ceil(worldWidth * NOTE_CANVAS_BACKING_SCALE);
-        const backingHeight = Math.ceil(worldHeight * NOTE_CANVAS_BACKING_SCALE);
-        const current = drawingCanvasRef.current;
-        if (current && current.width >= backingWidth && current.height >= backingHeight) {
-            return current;
-        }
-
-        const next = document.createElement('canvas');
-        next.width = backingWidth;
-        next.height = backingHeight;
-        const nextCtx = next.getContext('2d');
-        if (nextCtx) {
-            paintDrawingBackground(nextCtx, next);
-            if (current) {
-                nextCtx.drawImage(current, 0, 0);
-            }
-        }
-        drawingCanvasRef.current = next;
-        return next;
-    }, [paintDrawingBackground]);
-
-    const renderCanvas = useCallback(() => {
-        const canvas = canvasRef.current;
-        const stage = canvasStageRef.current;
-        if (!canvas || !activeNote) return;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        const stageRect = stage?.getBoundingClientRect();
-        const stageWidth = Math.max(320, Math.floor(stageRect?.width || canvas.clientWidth || 320));
-        const stageHeight = Math.max(220, Math.floor(stageRect?.height || canvas.clientHeight || 220));
-        const width = Math.max(320, Math.floor(stageWidth * window.devicePixelRatio));
-        const height = Math.max(220, Math.floor(stageHeight * window.devicePixelRatio));
-        if (canvas.width !== width || canvas.height !== height) {
-            canvas.width = width;
-            canvas.height = height;
-        }
-        const drawingCanvas = ensureDrawingCanvas(stageWidth, stageHeight);
-        if (loadedDrawingNoteIdRef.current !== activeNote.id) {
-            loadedDrawingNoteIdRef.current = activeNote.id;
-            loadedDrawingSourceRef.current = null;
-            const drawingCtx = drawingCanvas.getContext('2d');
-            if (drawingCtx) {
-                paintDrawingBackground(drawingCtx, drawingCanvas);
-            }
-        }
-        renderViewport();
-        if (
-            activeNote.drawing
-            && loadedDrawingSourceRef.current !== activeNote.drawing
-            && !drawingRef.current
-        ) {
-            loadedDrawingSourceRef.current = activeNote.drawing;
-            const image = new Image();
-            image.onload = () => {
-                if (loadedDrawingNoteIdRef.current !== activeNote.id) return;
-                const drawingCtx = drawingCanvas.getContext('2d');
-                if (!drawingCtx) return;
-                paintDrawingBackground(drawingCtx, drawingCanvas);
-                drawingCtx.imageSmoothingEnabled = true;
-                drawingCtx.imageSmoothingQuality = 'high';
-                drawingCtx.drawImage(image, 0, 0, drawingCanvas.width, drawingCanvas.height);
-                renderViewport();
-            };
-            image.src = activeNote.drawing;
-        }
-    }, [activeNote, canvasZoom, ensureDrawingCanvas, paintDrawingBackground, renderViewport]);
-
-    useEffect(() => {
-        loadedDrawingNoteIdRef.current = null;
-        loadedDrawingSourceRef.current = null;
-        drawingCanvasRef.current = null;
-    }, [activeNote?.id]);
-
-    useEffect(() => {
-        renderCanvas();
-        window.addEventListener('resize', renderCanvas);
-        return () => window.removeEventListener('resize', renderCanvas);
-    }, [renderCanvas]);
-
-    useEffect(() => {
-        const stage = canvasStageRef.current;
-        if (!stage || typeof ResizeObserver === 'undefined') return;
-        const observer = new ResizeObserver(() => renderCanvas());
-        observer.observe(stage);
-        return () => observer.disconnect();
-    }, [renderCanvas]);
-
-    useEffect(() => {
-        const frame = window.requestAnimationFrame(renderCanvas);
-        return () => window.cancelAnimationFrame(frame);
-    }, [canvasExpanded, renderCanvas]);
-
-    const getCanvasPoint = (event: React.PointerEvent<HTMLCanvasElement>) => {
-        const canvas = canvasRef.current;
-        if (!canvas) return { x: 0, y: 0 };
-        const rect = canvas.getBoundingClientRect();
-        const { sourceWidth, sourceHeight } = getViewportSourceSize();
-        return {
-            x: Math.max(0, Math.min(sourceWidth, ((event.clientX - rect.left) / rect.width) * sourceWidth)),
-            y: Math.max(0, Math.min(sourceHeight, ((event.clientY - rect.top) / rect.height) * sourceHeight)),
-        };
-    };
-
-    const drawToPoint = (point: { x: number; y: number }) => {
-        const canvas = drawingCanvasRef.current;
-        const previous = lastPointRef.current;
-        if (!canvas || !previous) return;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.lineWidth = brushSize * NOTE_CANVAS_BACKING_SCALE * (drawMode === 'erase' ? 2.3 : 1);
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.strokeStyle = drawMode === 'erase' ? '#ffffff' : brushColor;
-        ctx.beginPath();
-        ctx.moveTo(previous.x, previous.y);
-        ctx.lineTo(point.x, point.y);
-        ctx.stroke();
-        lastPointRef.current = point;
-        renderViewport();
-    };
-
-    const drawPoint = (point: { x: number; y: number }) => {
-        const canvas = drawingCanvasRef.current;
-        if (!canvas) return;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.fillStyle = drawMode === 'erase' ? '#ffffff' : brushColor;
-        ctx.beginPath();
-        ctx.arc(
-            point.x,
-            point.y,
-            Math.max(1, (brushSize * NOTE_CANVAS_BACKING_SCALE * (drawMode === 'erase' ? 2.3 : 1)) / 2),
-            0,
-            Math.PI * 2,
-        );
-        ctx.fill();
-        renderViewport();
-    };
-
-    const addNote = () => {
-        const note = createBlankNote();
-        setNotes(current => [note, ...current]);
-        setActiveNoteId(note.id);
-    };
-
-    const deleteNote = (noteId: string) => {
-        const next = notes.filter(note => note.id !== noteId);
-        const replacement = next[0] || createBlankNote();
-        setNotes(next.length ? next : [replacement]);
-        if (activeNoteId === noteId) {
-            setActiveNoteId(replacement.id);
-        }
-    };
-
-    const addTask = () => {
-        const text = taskDraft.trim();
-        if (!activeNote || !text) return;
-        updateActiveNote({
-            tasks: [
-                ...activeNote.tasks,
-                { id: createNoteId(), text, done: false, priority: 'normal' },
-            ],
-        });
-        setTaskDraft('');
-    };
-
-    const updateTask = (taskId: string, patch: Partial<NoteTask>) => {
-        if (!activeNote) return;
-        updateActiveNote({
-            tasks: activeNote.tasks.map(task => task.id === taskId ? { ...task, ...patch } : task),
-        });
-    };
-
-    const removeTask = (taskId: string) => {
-        if (!activeNote) return;
-        updateActiveNote({ tasks: activeNote.tasks.filter(task => task.id !== taskId) });
-    };
-
-    const clearCanvas = () => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        paintCanvasBackground(ctx, canvas);
-        if (drawingCanvasRef.current) {
-            const drawingCtx = drawingCanvasRef.current.getContext('2d');
-            if (drawingCtx) {
-                paintDrawingBackground(drawingCtx, drawingCanvasRef.current);
-            }
-        }
-        loadedDrawingSourceRef.current = null;
-        updateActiveNote({ drawing: undefined });
-    };
-
-    const completedTasks = activeNote?.tasks.filter(task => task.done).length || 0;
-
-    return (
-        <section className="notes-view no-drag-region">
-            <div className="notes-shell">
-                <aside className="notes-list">
-                    <button type="button" className="notes-list-add" onClick={addNote}>
-                        <Plus size={14} />
-                        Новая заметка
-                    </button>
-                    {notes.map(note => (
-                        <div
-                            key={note.id}
-                            className={`note-list-item ${note.id === activeNote?.id ? 'active' : ''}`}
-                        >
-                            <button type="button" onClick={() => setActiveNoteId(note.id)}>
-                                <span>{note.title || 'Без названия'}</span>
-                                <small>{note.tasks.filter(task => !task.done).length} задач · {formatNoteDate(note.updatedAt)}</small>
-                            </button>
-                            <button
-                                type="button"
-                                className="note-list-delete"
-                                onClick={() => deleteNote(note.id)}
-                                title="Удалить заметку"
-                                aria-label="Удалить заметку"
-                            >
-                                <X size={13} />
-                            </button>
-                        </div>
-                    ))}
-                </aside>
-                {activeNote && (
-                    <div className="note-editor">
-                        <div className="note-editor-main">
-                            <input
-                                className="note-title-input"
-                                value={activeNote.title}
-                                onChange={event => updateActiveNote({ title: event.target.value })}
-                                placeholder="Название"
-                            />
-                            <textarea
-                                className="note-body-input"
-                                value={activeNote.body}
-                                onChange={event => updateActiveNote({ body: event.target.value })}
-                                placeholder="Мысль, план, ссылка, кусок промпта..."
-                            />
-                        </div>
-                        <div className="note-task-panel">
-                            <div className="note-task-heading">
-                                <div>
-                                    <strong>Задачи</strong>
-                                    <span>{completedTasks}/{activeNote.tasks.length} выполнено</span>
-                                </div>
-                                <CheckSquare2 size={16} />
-                            </div>
-                            <form
-                                className="note-task-form"
-                                onSubmit={event => {
-                                    event.preventDefault();
-                                    addTask();
-                                }}
-                            >
-                                <input
-                                    value={taskDraft}
-                                    onChange={event => setTaskDraft(event.target.value)}
-                                    placeholder="Добавить задачу"
-                                />
-                                <button type="submit" title="Добавить"><Plus size={14} /></button>
-                            </form>
-                            <div className="note-task-list">
-                                {activeNote.tasks.length === 0 ? (
-                                    <div className="note-task-empty">Задач пока нет</div>
-                                ) : activeNote.tasks.map(task => (
-                                    <div className={`note-task-row ${task.done ? 'done' : ''}`} key={task.id}>
-                                        <input
-                                            type="checkbox"
-                                            checked={task.done}
-                                            onChange={event => updateTask(task.id, { done: event.target.checked })}
-                                            aria-label="Готово"
-                                        />
-                                        <input
-                                            type="text"
-                                            value={task.text}
-                                            onChange={event => updateTask(task.id, { text: event.target.value })}
-                                            aria-label="Текст задачи"
-                                        />
-                                        <select
-                                            value={task.priority}
-                                            onChange={event => updateTask(task.id, { priority: event.target.value as NoteTask['priority'] })}
-                                            aria-label="Приоритет"
-                                        >
-                                            <option value="low">Низкий</option>
-                                            <option value="normal">Обычный</option>
-                                            <option value="high">Высокий</option>
-                                        </select>
-                                        <button type="button" onClick={() => removeTask(task.id)} title="Удалить задачу">
-                                            <X size={12} />
-                                        </button>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-                        <div className={`note-canvas-panel ${canvasExpanded ? 'expanded' : ''}`}>
-                            <div className="note-canvas-toolbar">
-                                <div className="note-canvas-tools">
-                                    <button
-                                        type="button"
-                                        className={drawMode === 'draw' ? 'active' : ''}
-                                        onClick={() => setDrawMode('draw')}
-                                        title="Карандаш"
-                                    >
-                                        <Pencil size={14} />
-                                    </button>
-                                    <button
-                                        type="button"
-                                        className={drawMode === 'erase' ? 'active' : ''}
-                                        onClick={() => setDrawMode('erase')}
-                                        title="Ластик"
-                                    >
-                                        <Eraser size={14} />
-                                    </button>
-                                </div>
-                                <div className="note-color-row">
-                                    {NOTE_BRUSH_COLORS.map(color => (
-                                        <button
-                                            type="button"
-                                            key={color}
-                                            className={brushColor === color ? 'active' : ''}
-                                            style={{ background: color }}
-                                            onClick={() => setBrushColor(color)}
-                                            title={color}
-                                        />
-                                    ))}
-                                </div>
-                                <input
-                                    type="range"
-                                    min="2"
-                                    max="18"
-                                    value={brushSize}
-                                    onChange={event => setBrushSize(Number(event.target.value))}
-                                    aria-label="Размер кисти"
-                                />
-                                <span className="note-canvas-zoom">{Math.round(canvasZoom * 100)}%</span>
-                                <button type="button" className="note-clear-canvas" onClick={clearCanvas}>Очистить</button>
-                                <button
-                                    type="button"
-                                    className="note-expand-canvas"
-                                    onClick={() => setCanvasExpanded(value => !value)}
-                                    title={canvasExpanded ? 'Свернуть холст' : 'Расширить холст'}
-                                >
-                                    {canvasExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-                                </button>
-                            </div>
-                            <div
-                                ref={canvasStageRef}
-                                className="note-canvas-stage"
-                                onWheel={event => {
-                                    if (!event.ctrlKey) return;
-                                    event.preventDefault();
-                                    const direction = event.deltaY > 0 ? -0.1 : 0.1;
-                                    setCanvasZoom(value => Math.max(
-                                        NOTE_CANVAS_MIN_ZOOM,
-                                        Math.min(NOTE_CANVAS_MAX_ZOOM, Number((value + direction).toFixed(2))),
-                                    ));
-                                }}
-                            >
-                                <canvas
-                                    ref={canvasRef}
-                                    className="note-canvas"
-                                    onPointerDown={event => {
-                                        drawingRef.current = true;
-                                        event.currentTarget.setPointerCapture(event.pointerId);
-                                        const point = getCanvasPoint(event);
-                                        lastPointRef.current = point;
-                                        drawPoint(point);
-                                    }}
-                                    onPointerMove={event => {
-                                        if (!drawingRef.current) return;
-                                        drawToPoint(getCanvasPoint(event));
-                                    }}
-                                    onPointerUp={event => {
-                                        drawingRef.current = false;
-                                        lastPointRef.current = null;
-                                        event.currentTarget.releasePointerCapture(event.pointerId);
-                                        persistCanvas();
-                                    }}
-                                    onPointerCancel={() => {
-                                        drawingRef.current = false;
-                                        lastPointRef.current = null;
-                                        persistCanvas();
-                                    }}
-                                />
-                            </div>
-                        </div>
-                    </div>
-                )}
-            </div>
-        </section>
     );
 }
 
@@ -3566,12 +3007,7 @@ function SkillsView({ onClose }: { onClose: () => void }) {
         setLoading(true);
         setError('');
         try {
-            const response = await veraFetch('http://127.0.0.1:8000/api/skills');
-            const payload = await response.json();
-            if (!response.ok) {
-                throw new Error(payload?.error || `HTTP ${response.status}`);
-            }
-            setSkills(Array.isArray(payload?.skills) ? payload.skills : []);
+            setSkills(await loadSkillCatalog());
         } catch (loadError) {
             setError(loadError instanceof Error ? loadError.message : 'Не удалось загрузить skills');
         } finally {
@@ -3587,7 +3023,7 @@ function SkillsView({ onClose }: { onClose: () => void }) {
         <section className="skills-view no-drag-region">
             <div className="skills-header">
                 <div>
-                    <h2>Skills</h2>
+                    <h2>Навыки</h2>
                     <span>{loading ? 'Загрузка...' : `${skills.length} установлено`}</span>
                 </div>
                 <div className="skills-header-actions">
@@ -3600,7 +3036,7 @@ function SkillsView({ onClose }: { onClose: () => void }) {
                 <div className="skills-empty">Загрузка skills...</div>
             ) : skills.length === 0 ? (
                 <div className="skills-empty">
-                    <Boxes size={28} />
+                    <BookOpen size={28} />
                     <strong>Установленных skills пока нет</strong>
                     <span>Добавьте навык в папку Vera/skills, чтобы он появился здесь.</span>
                 </div>
@@ -3609,7 +3045,7 @@ function SkillsView({ onClose }: { onClose: () => void }) {
                     {skills.map(skill => (
                         <article className="skill-card" key={skill.name}>
                             <div className="skill-card-heading">
-                                <div className="skill-card-icon"><Boxes size={20} /></div>
+                                <div className="skill-card-icon"><SkillGlyph name={skill.name} /></div>
                                 <div className="skill-card-title">
                                     <strong>{skill.title}</strong>
                                     <code>{skill.name}</code>
@@ -3647,10 +3083,23 @@ function ChatView({
     isLightMode: boolean;
 }) {
     const [messages, setMessages] = useState<Message[]>([]);
+    const [historyCursor, setHistoryCursor] = useState<number | null>(null);
+    const [hasMoreHistory, setHasMoreHistory] = useState(false);
+    const [loadingOlder, setLoadingOlder] = useState(false);
     const [activeSessionId, setActiveSessionId] = useState<string | null>(() => readActiveSessionId());
-    const [sessionsPanelOpen, setSessionsPanelOpen] = useState(true);
+    const [sessionsPanelOpen, setSessionsPanelOpen] = useState(() => window.innerWidth > 820);
+    const [sessionTitle, setSessionTitle] = useState<{ id: string; title: string } | null>(null);
+    const hideCompactSidebar = () => {
+        if (window.innerWidth <= 820) setSessionsPanelOpen(false);
+    };
+    const workspacePath = useDirectory();
+    const workspaceName = workspacePath.split(/[\\/]/).filter(Boolean).pop() || workspacePath;
     const [workspacePanelOpen, setWorkspacePanelOpen] = useState(false);
     const [workspacePanelMode, setWorkspacePanelMode] = useState<WorkspacePanelMode>('files');
+    const [workspacePanelOpened, setWorkspacePanelOpened] = useState(false);
+    useEffect(() => {
+        if (workspacePanelOpen) setWorkspacePanelOpened(true);
+    }, [workspacePanelOpen]);
     const [projectsOpen, setProjectsOpen] = useState(false);
     const [skillsOpen, setSkillsOpen] = useState(false);
     const [notesOpen, setNotesOpen] = useState(false);
@@ -3659,19 +3108,34 @@ function ChatView({
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
     const [isConnected, setIsConnected] = useState(false);
     const [isAgentReady, setIsAgentReady] = useState(false);
+    const [isSessionHydrated, setIsSessionHydrated] = useState(!activeSessionId);
     const [agentRuntime, setAgentRuntime] = useState<AgentRuntimeState | null>(null);
-    const [, setIsBackendStarting] = useState(true);
+    const [reminderNotice, setReminderNotice] = useState<{ timer: boolean; background?: boolean; message: string } | null>(null);
+    const modelFailure = agentRuntime?.components.llm.status === 'error'
+        ? agentRuntime.components.llm.error || 'Не удалось запустить модель.'
+        : null;
+    const startupFailure = modelFailure;
+    const modelStarting = isConnected && !startupFailure && agentRuntime?.components.llm.status === 'starting';
+    const composerAvailable = isAgentReady || modelStarting;
     const [isMaximized, setIsMaximized] = useState(false);
     const [logsOpen, setLogsOpen] = useState(false);
     const [logs, setLogs] = useState<LogEntry[]>([]);
     const [settingsInitialSection, setSettingsInitialSection] = useState('appearance');
     const [runtimeInfo, setRuntimeInfo] = useState<RuntimeInfo>(() => ({
-        version: '1.1.2',
-        model_name: localStorage.getItem(RUNTIME_MODEL_STORAGE_KEY) || 'Загрузка модели...',
+        version: appVersion,
+        model_name: localStorage.getItem(RUNTIME_MODEL_STORAGE_KEY) || '',
     }));
     const [llamaUpdate, setLlamaUpdate] = useState<LlamaUpdateInfo | null>(null);
     const [llamaUpdating, setLlamaUpdating] = useState(false);
     const [isDraggingFile, setIsDraggingFile] = useState(false);
+    const [chatTasks, setChatTasks] = useState<Record<string, { sessionId: string; stopping?: boolean }>>({});
+    const stoppingTasksRef = useRef(new Set<string>());
+    const runningTaskRef = useRef<string | null>(null);
+    const activeTaskId = activeSessionId
+        ? Object.keys(chatTasks).find(id => chatTasks[id].sessionId === activeSessionId)
+        : undefined;
+    const isStopping = Boolean(activeTaskId && chatTasks[activeTaskId]?.stopping);
+    const [taskPlan, setTaskPlan] = useState<TaskPlanView | null>(null);
     const [activityLabel, setActivityLabel] = useState<string | null>(null);
     const [previewImage, setPreviewImage] = useState<{ src: string; alt?: string } | null>(null);
     const [imageContextMenu, setImageContextMenu] = useState<{ x: number; y: number; src: string } | null>(null);
@@ -3686,40 +3150,95 @@ function ChatView({
             ipcRenderer.removeListener('window-state-changed', handleWindowState);
         };
     }, []);
-    const [thinkingEnabled, setThinkingEnabled] = useState(() => {
-        const saved = localStorage.getItem('vera_thinking_enabled');
-        return saved === null ? true : saved === 'true';
-    });
-    const wsRef = useRef<WebSocket | null>(null);
-    const activeSessionIdRef = useRef<string | null>(null);
-    const sessionsInitializedRef = useRef(false);
+    const [thinkingLevel, setThinkingLevel] = useState('auto');
+    const agentRef = useRef<AgentConnection | null>(null);
+    const activeSessionIdRef = useRef(activeSessionId);
+    const sessionHydratedRef = useRef(!activeSessionId);
+    const sendInProgressRef = useRef(false);
+    const hydratedSessionIdRef = useRef<string | null>(null);
+    const sessionLoadGenerationRef = useRef(0);
+    const sessionLoadRef = useRef<{ sessionId: string; promise: Promise<void>; answers: Message[] } | null>(null);
     const messagesEndRef = useRef<HTMLDivElement | null>(null);
-    const pendingUserMsgs = useRef<Set<string>>(new Set()); // РўСЂРµРєРµСЂ РѕРїС‚РёРјРёСЃС‚РёС‡РЅС‹С… СЃРѕРѕР±С‰РµРЅРёР№
+    const messagesPaneRef = useRef<HTMLDivElement | null>(null);
+    const prependScrollRef = useRef<{ height: number; top: number } | null>(null);
+    const skipAutoScrollRef = useRef(false);
+    const pendingUserMsgs = useRef<Set<string>>(new Set());
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const composerInputRef = useRef<HTMLInputElement | null>(null);
+    const [mentionCaret, setMentionCaret] = useState<number | null>(null);
+    const [skillCatalog, setSkillCatalog] = useState<SkillEntry[] | null>(null);
+    const [skillCatalogError, setSkillCatalogError] = useState(false);
+    const [skillIndex, setSkillIndex] = useState(0);
+    const skillListId = useId();
+    const skillMention = mentionCaret === null ? null : /(?:^|\s)@([\p{L}\p{N}_-]*)$/u.exec(input.slice(0, mentionCaret));
+    const skillQuery = skillMention?.[1].toLowerCase() ?? '';
+    const skillMenuOpen = Boolean(skillMention && isSessionHydrated);
+    const skillMatches = skillMenuOpen && skillCatalog ? skillCatalog.filter(skill =>
+        skill.name.toLowerCase().includes(skillQuery) || skill.title.toLowerCase().includes(skillQuery)) : [];
+    const selectedSkillIndex = Math.min(skillIndex, Math.max(0, skillMatches.length - 1));
+    useEffect(() => {
+        if (!skillMenuOpen) return;
+        const controller = new AbortController();
+        setSkillCatalogError(false);
+        void loadSkillCatalog(controller.signal).then(result => {
+            if (!controller.signal.aborted) setSkillCatalog(result);
+        }).catch(() => {
+            if (!controller.signal.aborted) setSkillCatalogError(true);
+        });
+        return () => controller.abort();
+    }, [skillMenuOpen]);
+
+    useEffect(() => {
+        if (skillMenuOpen) document.getElementById(skillListId + '-' + selectedSkillIndex)?.scrollIntoView({ block: 'nearest' });
+    }, [skillMenuOpen, skillListId, selectedSkillIndex]);
+
+    const chooseSkill = (skill: SkillEntry) => {
+        if (!skillMention || mentionCaret === null) return;
+        const start = mentionCaret - skillMention[1].length - 1;
+        const before = input.slice(0, start).trim();
+        const after = input.slice(mentionCaret).replace(/^[\p{L}\p{N}_-]*/u, '').trim();
+        const next = '@' + skill.name + ' ' + [before, after].filter(Boolean).join(' ');
+        setInput(next);
+        setMentionCaret(null);
+        window.requestAnimationFrame(() => {
+            composerInputRef.current?.focus();
+            composerInputRef.current?.setSelectionRange(next.length, next.length);
+        });
+    };
+
     const [attachedFile, setAttachedFile] = useState<File | null>(null);
-    const attachmentPreviewUrl = useMemo(
-        () => attachedFile && isImageFile(attachedFile) ? URL.createObjectURL(attachedFile) : null,
-        [attachedFile],
-    );
-    const [isMuted, setIsMuted] = useState(false);
+    const [draftImage, setDraftImage] = useState<{ file: File; src: string } | null>(null);
+    const attachmentPreviewUrl = draftImage && draftImage.file === attachedFile ? draftImage.src : null;
+    const [voiceStarting, setVoiceStarting] = useState(false);
+    const [miniMicRequest, setMiniMicRequest] = useState<number | null>(null);
+    const voiceStartRef = useRef(false);
     const [renderWindow, setRenderWindow] = useState(120);
-    const thinkingEnabledRef = useRef(thinkingEnabled);
-    const pendingChunksRef = useRef<any[]>([]);
+    const streamDraftsRef = useRef(new Map<string, { sessionId: string | null; message: Message }>());
+    const closedStreamsRef = useRef(new Set<string>());
     const chunkFlushRafRef = useRef<number | null>(null);
     const ignoreLateChunksRef = useRef(false);
     const logSequenceRef = useRef(0);
     const logsEndRef = useRef<HTMLDivElement | null>(null);
     const dragDepthRef = useRef(0);
     const agentReadyRef = useRef(false);
-    const lastVoiceWarningRef = useRef('');
-    const llamaUpdateNotifiedRef = useRef(false);
+    const lastModelErrorRef = useRef<string | null>(null);
+    const lastVoiceWarningsRef = useRef<string[]>([]);
+    const llamaUpdateNotifiedRef = useRef<string | null>(null);
+    const llamaUpdateBusyRef = useRef(false);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
+        if (!attachedFile || !isImageFile(attachedFile) || attachedFile.size > 20 * 1024 * 1024) {
+            setDraftImage(null);
+            return;
+        }
+        const src = URL.createObjectURL(attachedFile);
+        setDraftImage({ file: attachedFile, src });
         return () => {
-            if (attachmentPreviewUrl) URL.revokeObjectURL(attachmentPreviewUrl);
+            URL.revokeObjectURL(src);
+            setPreviewImage(current => current?.src === src ? null : current);
+            setImageContextMenu(current => current?.src === src ? null : current);
         };
-    }, [attachmentPreviewUrl]);
+    }, [attachedFile]);
 
     const appendLog = useCallback((
         text: string,
@@ -3747,77 +3266,19 @@ function ChatView({
     }, [logs, logsOpen]);
 
     useEffect(() => {
-        if (!isConnected) return;
-        let cancelled = false;
-
-        const checkLlamaUpdate = async () => {
-            try {
-                const response = await veraFetch('http://127.0.0.1:8000/api/llama-update');
-                if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                const data: LlamaUpdateInfo = await response.json();
-                if (cancelled) return;
-                setLlamaUpdate(data);
-                if (data.update_available && !llamaUpdateNotifiedRef.current) {
-                    llamaUpdateNotifiedRef.current = true;
-                    const current = data.current?.build ? `b${data.current.build}` : 'текущая сборка';
-                    const latest = data.latest?.tag || (data.latest?.build ? `b${data.latest.build}` : 'новая сборка');
-                    appendLog(`Доступно обновление llama.cpp: ${current} -> ${latest}`, 'info');
-                }
-            } catch (error: any) {
-                if (!cancelled) {
-                    setLlamaUpdate({
-                        status: 'error',
-                        update_available: false,
-                        error: error?.message || String(error),
-                    });
-                }
+        if (!ipcRenderer) return;
+        const receiveUpdate = (_event: unknown, data: LlamaUpdateInfo | null) => {
+            if (!data || data.status !== 'ok' || llamaUpdateBusyRef.current) return;
+            setLlamaUpdate(previous => previous?.installed ? previous : data);
+            const tag = data.latest?.tag;
+            if (data.update_available && tag && llamaUpdateNotifiedRef.current !== tag) {
+                llamaUpdateNotifiedRef.current = tag;
+                appendLog(`Доступно обновление llama.cpp ${tag}`, 'info');
             }
         };
-
-        checkLlamaUpdate();
-        return () => {
-            cancelled = true;
-        };
-    }, [appendLog, isConnected]);
-
-    useEffect(() => {
-        if (!isConnected) return;
-        let cancelled = false;
-        let retryTimer: number | null = null;
-        let attempt = 0;
-        const retryDelays = [0, 500, 1500, 3000, 6000, 10000];
-
-        const loadRuntimeInfo = async () => {
-            try {
-                const response = await veraFetch('http://127.0.0.1:8000/api/runtime-info');
-                if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                const data = await response.json();
-                const modelName = String(data?.model_name || '').trim();
-                if (!modelName || modelName === 'Unknown model') {
-                    throw new Error('Model name is not ready');
-                }
-                if (cancelled) return;
-                localStorage.setItem(RUNTIME_MODEL_STORAGE_KEY, modelName);
-                setRuntimeInfo({
-                    version: String(data.version || '1.1.2'),
-                    model_name: modelName,
-                    model_path: typeof data.model_path === 'string' ? data.model_path : undefined,
-                    llama_cpp: data.llama_cpp,
-                });
-            } catch {
-                attempt += 1;
-                if (!cancelled && attempt < retryDelays.length) {
-                    retryTimer = window.setTimeout(loadRuntimeInfo, retryDelays[attempt]);
-                }
-            }
-        };
-
-        loadRuntimeInfo();
-        return () => {
-            cancelled = true;
-            if (retryTimer != null) window.clearTimeout(retryTimer);
-        };
-    }, [isConnected]);
+        ipcRenderer.on('runtime-update', receiveUpdate);
+        return () => { ipcRenderer.removeListener('runtime-update', receiveUpdate); };
+    }, [appendLog]);
 
     useEffect(() => {
         activeSessionIdRef.current = activeSessionId;
@@ -3845,31 +3306,16 @@ function ChatView({
     }, []);
 
     const openSettingsSection = useCallback((section: string) => {
-        if (!agentReadyRef.current) return;
+        if (!isConnected) return;
         setSettingsInitialSection(section);
         setIsSettingsOpen(true);
-    }, []);
-
-    useEffect(() => {
-        if (!isAgentReady) {
-            setIsSettingsOpen(false);
-        }
-    }, [isAgentReady]);
+    }, [isConnected]);
 
     const attachWorkspaceFile = useCallback(async (filePath: string) => {
         if (!ipcRenderer || !filePath) return;
         try {
-            const result = await ipcRenderer.invoke('workspace-read-file', filePath) as {
-                name: string;
-                size: number;
-                data: Uint8Array | { data: number[] };
-            };
-            const source = result.data instanceof Uint8Array
-                ? result.data
-                : new Uint8Array(result.data.data);
-            const bytes = new Uint8Array(source.byteLength);
-            bytes.set(source);
-            const file = new File([bytes.buffer], result.name, {
+            const result = await ipcRenderer.invoke<{ name: string; data: ArrayBuffer }>('workspace-read-file', filePath);
+            const file = new File([result.data], result.name, {
                 type: getImageMimeType(result.name) || 'application/octet-stream',
                 lastModified: Date.now(),
             });
@@ -3938,61 +3384,150 @@ function ChatView({
         }, 0);
     }, []);
 
+    const stopVoice = useCallback(() => {
+        agentRef.current?.send({ type: 'voice_stop' });
+    }, []);
+
     const resetToEmptyChat = useCallback((focusComposer = false) => {
+        stopVoice();
+        ignoreLateChunksRef.current = true;
+        if (chunkFlushRafRef.current != null) {
+            window.cancelAnimationFrame(chunkFlushRafRef.current);
+            chunkFlushRafRef.current = null;
+        }
+        setStatus('idle');
+        setActivityLabel(null);
+        runningTaskRef.current = null;
+        sessionLoadGenerationRef.current += 1;
+        sessionLoadRef.current = null;
+        hydratedSessionIdRef.current = null;
+        sessionHydratedRef.current = true;
+        setIsSessionHydrated(true);
         activeSessionIdRef.current = null;
+        setTaskPlan(null);
         setActiveSessionId(null);
         setMessages([]);
         setInput('');
         setAttachedFile(null);
         setRenderWindow(120);
+        setHistoryCursor(null);
+        setHasMoreHistory(false);
+        setLoadingOlder(false);
         if (focusComposer) {
             focusComposerSoon();
         }
-    }, [focusComposerSoon]);
+    }, [focusComposerSoon, stopVoice]);
 
     const refreshSessions = useCallback(async () => {
         const next = await listSessions(veraFetch);
         return next;
     }, []);
 
-    const selectSession = useCallback(async (sessionId: string) => {
+    const selectSession = useCallback((sessionId: string): Promise<void> => {
+        const inFlight = sessionLoadRef.current;
+        if (inFlight?.sessionId === sessionId) {
+            return inFlight.promise;
+        }
+        if (activeSessionIdRef.current !== sessionId) stopVoice();
+
         setProjectsOpen(false);
         setSkillsOpen(false);
         setNotesOpen(false);
         ignoreLateChunksRef.current = true;
-        pendingChunksRef.current = [];
         if (chunkFlushRafRef.current != null) {
             window.cancelAnimationFrame(chunkFlushRafRef.current);
             chunkFlushRafRef.current = null;
         }
-        const stored = await loadSessionMessages(veraFetch, sessionId);
+
+        setStatus('idle');
+        setActivityLabel(null);
+        runningTaskRef.current = null;
+        const loadGeneration = ++sessionLoadGenerationRef.current;
+        hydratedSessionIdRef.current = null;
+        sessionHydratedRef.current = false;
+        setIsSessionHydrated(false);
         activeSessionIdRef.current = sessionId;
+        setTaskPlan(null);
         setActiveSessionId(sessionId);
         bumpSessionsRevision();
-        setMessages(stored.map(item => ({
-            role: item.role,
-            text: item.metadata?.has_user_text === false ? '' : item.content,
-            file: typeof item.metadata?.file_name === 'string' ? item.metadata.file_name : undefined,
-            fileSize: typeof item.metadata?.file_size === 'number' ? item.metadata.file_size : undefined,
-            imagePreview: typeof item.metadata?.image_preview_data_url === 'string'
-                ? item.metadata.image_preview_data_url
-                : undefined,
-        })));
-        setRenderWindow(120);
-    }, []);
+        setMessages([]);
+        setHistoryCursor(null);
+        setHasMoreHistory(false);
+        setLoadingOlder(false);
 
-    const startNewSession = useCallback(async () => {
+        const answers: Message[] = [];
+        let loadPromise: Promise<void>;
+        loadPromise = (async () => {
+            try {
+                const page = await loadSessionMessages(veraFetch, sessionId);
+                if (
+                    loadGeneration !== sessionLoadGenerationRef.current
+                    || activeSessionIdRef.current !== sessionId
+                ) {
+                    return;
+                }
+                let history = answers.reduce(mergeAssistantMessage, page.messages.map(storedMessageToUi));
+                for (const draft of streamDraftsRef.current.values()) {
+                    if (draft.sessionId === sessionId) history = mergeAssistantMessage(history, draft.message);
+                }
+                setTaskPlan(page.plan ?? null);
+                setMessages(history);
+                setHistoryCursor(page.next_before_id);
+                setHasMoreHistory(page.has_more);
+                setRenderWindow(120);
+                hydratedSessionIdRef.current = sessionId;
+                sessionHydratedRef.current = true;
+                setIsSessionHydrated(true);
+            } catch (error) {
+                if (
+                    loadGeneration === sessionLoadGenerationRef.current
+                    && activeSessionIdRef.current === sessionId
+                ) {
+                    hydratedSessionIdRef.current = null;
+                    sessionHydratedRef.current = false;
+                    setIsSessionHydrated(false);
+                }
+                throw error;
+            } finally {
+                if (
+                    sessionLoadRef.current?.sessionId === sessionId
+                    && sessionLoadGenerationRef.current === loadGeneration
+                ) {
+                    sessionLoadRef.current = null;
+                }
+            }
+        })();
+        sessionLoadRef.current = { sessionId, promise: loadPromise, answers };
+        return loadPromise;
+    }, [stopVoice]);
+
+    const startNewSession = useCallback(async (selection: number, clearDraft = true) => {
         setProjectsOpen(false);
         setSkillsOpen(false);
         setNotesOpen(false);
         const created = await createSession(veraFetch);
+        if (selection !== sessionLoadGenerationRef.current) {
+            bumpSessionsRevision();
+            return null;
+        }
+        sessionLoadGenerationRef.current += 1;
+        sessionLoadRef.current = null;
+        hydratedSessionIdRef.current = created.id;
+        sessionHydratedRef.current = true;
+        setIsSessionHydrated(true);
         activeSessionIdRef.current = created.id;
+        setTaskPlan(null);
         setActiveSessionId(created.id);
         bumpSessionsRevision();
         setMessages([]);
-        setInput('');
-        setAttachedFile(null);
+        if (clearDraft) {
+            setInput('');
+            setAttachedFile(null);
+        }
         setRenderWindow(120);
+        setHistoryCursor(null);
+        setHasMoreHistory(false);
+        setLoadingOlder(false);
         return created;
     }, []);
 
@@ -4006,50 +3541,60 @@ function ChatView({
         });
     }, []);
 
-    const handleImageOpen = useCallback((src: string, alt?: string) => {
-        setPreviewImage({ src, alt });
+    const handleImageOpen = useCallback((src: string, alt?: string, attachment?: AttachmentRef) => {
+        setImageContextMenu(null);
+        const opened = { src, alt };
+        setPreviewImage(opened);
+        if (attachment) {
+            void attachmentImage(attachment, true).then(full => {
+                setPreviewImage(current => current === opened ? { src: full, alt } : current);
+            }).catch(() => undefined);
+        }
+    }, []);
+
+    const closeImagePreview = useCallback(() => {
+        setImageContextMenu(null);
+        setPreviewImage(null);
     }, []);
 
     const reconcileActiveSession = useCallback(async () => {
-        const items = await refreshSessions();
         const currentId = activeSessionIdRef.current;
-        if (currentId && items.some(item => item.id === currentId)) {
-            return;
-        }
-        if (currentId && await getSession(veraFetch, currentId)) {
-            return;
-        }
-
-        ignoreLateChunksRef.current = true;
-        pendingChunksRef.current = [];
-        if (chunkFlushRafRef.current != null) {
-            window.cancelAnimationFrame(chunkFlushRafRef.current);
-            chunkFlushRafRef.current = null;
-        }
-
-        if (items[0]) {
-            await selectSession(items[0].id);
-        } else {
+        if (!currentId) return;
+        const generation = sessionLoadGenerationRef.current;
+        const items = await refreshSessions();
+        const exists = items.some(item => item.id === currentId) || await getSession(veraFetch, currentId);
+        if (generation !== sessionLoadGenerationRef.current) return;
+        if (!exists) {
             resetToEmptyChat(true);
+        } else if (!sessionHydratedRef.current || hydratedSessionIdRef.current !== currentId) {
+            await selectSession(currentId);
         }
     }, [refreshSessions, resetToEmptyChat, selectSession]);
 
     useEffect(() => {
+        if (isSettingsOpen || projectsOpen || notesOpen || skillsOpen || previewImage) return;
         const onPaste = (event: ClipboardEvent) => {
+            if (event.defaultPrevented) return;
+            if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable], .xterm, [role="dialog"]')
+                && !event.target.matches('.vera-workspace-composer-input')) return;
             const clipboard = event.clipboardData;
             if (!clipboard) return;
 
-            let pastedFile: File | null = clipboard.files?.[0] || null;
-            if (!pastedFile) {
-                for (const item of Array.from(clipboard.items || [])) {
-                    if (item.kind !== 'file') continue;
-                    pastedFile = item.getAsFile();
-                    if (pastedFile) break;
+            const files = Array.from(clipboard.files);
+            if (!files.length) {
+                for (const item of Array.from(clipboard.items)) {
+                    const file = item.getAsFile();
+                    if (file) files.push(file);
                 }
             }
+            const pastedFile = files.find(isImageFile) ?? (undefined);
             if (!pastedFile) return;
 
             event.preventDefault();
+            if (pastedFile.size === 0 || pastedFile.size > 20 * 1024 * 1024) {
+                pushSystemMessage('Можно прикрепить непустой файл размером до 20 МиБ.');
+                return;
+            }
             const isClipboardImage = isImageFile(pastedFile);
             const file = isClipboardImage && (!pastedFile.name || pastedFile.name === 'image.png')
                 ? new File(
@@ -4068,32 +3613,7 @@ function ChatView({
 
         window.addEventListener('paste', onPaste);
         return () => window.removeEventListener('paste', onPaste);
-    }, [appendLog]);
-
-    useEffect(() => {
-        if (sessionsInitializedRef.current) return;
-        sessionsInitializedRef.current = true;
-        refreshSessions()
-            .then(async items => {
-                const preferredSessionId = readActiveSessionId();
-                const preferred = preferredSessionId
-                    ? items.find(item => item.id === preferredSessionId)
-                    : null;
-                if (preferred) {
-                    await selectSession(preferred.id);
-                } else if (preferredSessionId && await getSession(veraFetch, preferredSessionId)) {
-                    await selectSession(preferredSessionId);
-                } else if (items.length > 0) {
-                    await selectSession(items[0].id);
-                } else {
-                    resetToEmptyChat();
-                }
-            })
-            .catch(error => {
-                sessionsInitializedRef.current = false;
-                console.error('Не удалось загрузить сессии', error);
-            });
-    }, [refreshSessions, resetToEmptyChat, selectSession]);
+    }, [appendLog, isSettingsOpen, projectsOpen, notesOpen, skillsOpen, previewImage, pushSystemMessage]);
 
     useEffect(() => {
         const applyActiveSession = (nextId: string | null) => {
@@ -4105,12 +3625,10 @@ function ChatView({
                 return;
             }
             if (activeSessionIdRef.current) {
-                reconcileActiveSession().catch(error => {
-                    pushSystemMessage(`Ошибка обновления сессии: ${error.message}`);
-                });
-                return;
+                resetToEmptyChat(true);
+            } else {
+                focusComposerSoon();
             }
-            resetToEmptyChat(true);
         };
 
         const onStorage = (event: StorageEvent) => {
@@ -4136,15 +3654,7 @@ function ChatView({
             window.removeEventListener(ACTIVE_SESSION_EVENT, onActiveSession);
             window.removeEventListener(SESSIONS_REV_EVENT, onSessionsRevision);
         };
-    }, [pushSystemMessage, reconcileActiveSession, resetToEmptyChat, selectSession]);
-
-    const findLastStreamingAssistantIndex = useCallback((arr: Message[]): number => {
-        for (let i = arr.length - 1; i >= 0; i--) {
-            const msg = arr[i];
-            if (msg.role === 'assistant' && msg.streaming) return i;
-        }
-        return -1;
-    }, []);
+    }, [focusComposerSoon, pushSystemMessage, reconcileActiveSession, resetToEmptyChat, selectSession]);
 
     const reduceMotion = useMemo(() => {
         if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -4157,34 +3667,48 @@ function ChatView({
         if (messages.length <= renderWindow) return messages;
         return messages.slice(-renderWindow);
     }, [messages, renderWindow]);
+    const loadOlderMessages = useCallback(async () => {
+        if (!activeSessionId || !hasMoreHistory || historyCursor == null || loadingOlder) return;
+        const sessionId = activeSessionId;
+        const generation = sessionLoadGenerationRef.current;
+        setLoadingOlder(true);
+        try {
+            const page = await loadSessionMessages(veraFetch, sessionId, historyCursor);
+            if (generation !== sessionLoadGenerationRef.current || activeSessionIdRef.current !== sessionId) return;
+            const pane = messagesPaneRef.current;
+            prependScrollRef.current = pane ? { height: pane.scrollHeight, top: pane.scrollTop } : null;
+            skipAutoScrollRef.current = true;
+            setMessages(previous => [...page.messages.map(storedMessageToUi), ...previous]);
+            setRenderWindow(previous => previous + page.messages.length);
+            setHistoryCursor(page.next_before_id);
+            setHasMoreHistory(page.has_more);
+        } catch (error) {
+            appendLog(`Не удалось загрузить ранние сообщения: ${String(error)}`, 'error');
+        } finally {
+            setLoadingOlder(false);
+        }
+    }, [activeSessionId, appendLog, hasMoreHistory, historyCursor, loadingOlder]);
     const hasActiveStreamingMessage = useMemo(
         () => visibleMessages.some(message => message.role === 'assistant' && message.streaming),
         [visibleMessages],
     );
     const installLlamaUpdate = useCallback(async () => {
-        if (!llamaUpdate?.update_available || llamaUpdating) return;
+        if (!llamaUpdate?.update_available || llamaUpdateBusyRef.current) return;
         const latest = llamaUpdate.latest?.tag || (llamaUpdate.latest?.build ? `b${llamaUpdate.latest.build}` : 'новая сборка');
         const confirmed = window.confirm(
-            `Обновить llama.cpp до ${latest}? Агент перезапустится после установки.`,
+            `Установить llama.cpp ${latest}? Vera применит версию при следующем запуске.`,
         );
         if (!confirmed) return;
 
+        llamaUpdateBusyRef.current = true;
         setLlamaUpdating(true);
         appendLog(`Обновляю llama.cpp до ${latest}`, 'info');
         pushSystemMessage(`Обновляю llama.cpp до ${latest}. Это может занять пару минут.`);
         try {
-            const latestResponse = await veraFetch('http://127.0.0.1:8000/api/llama-update?force=true');
-            if (latestResponse.ok) {
-                const latestData: LlamaUpdateInfo = await latestResponse.json();
-                setLlamaUpdate(latestData);
-                if (!latestData.update_available) {
-                    appendLog('llama.cpp уже актуален', 'success');
-                    pushSystemMessage('llama.cpp уже актуален.');
-                    return;
-                }
-            }
-            const response = await veraFetch('http://127.0.0.1:8000/api/llama-update/install', {
+
+            const response = await veraFetch('/api/llama-update/install', {
                 method: 'POST',
+                body: JSON.stringify({ tag: latest }),
             });
             const data: LlamaUpdateInfo = await response.json().catch(() => ({
                 status: 'error',
@@ -4192,138 +3716,273 @@ function ChatView({
                 error: `HTTP ${response.status}`,
             }));
             if (!response.ok || data.status === 'error') {
-                const hint = response.status === 404
-                    ? 'Endpoint обновления не найден. Перезапустите Vera, чтобы backend подхватил новую версию кода.'
-                    : data.error || `HTTP ${response.status}`;
-                throw new Error(hint);
+                throw new Error(data.error || 'Не удалось установить обновление.');
             }
             if (data.status === 'busy') {
                 throw new Error(data.error || 'Обновление уже выполняется.');
             }
-            if (!data.installed && data.update_available === false) {
-                appendLog('llama.cpp уже актуален', 'success');
+            if (!data.installed && data.update_available) {
                 setLlamaUpdate(data);
+                pushSystemMessage(`Доступна другая сборка llama.cpp ${data.latest?.tag || ''}. Подтвердите установку ещё раз.`);
+                return;
+            }
+            if (!data.installed && data.update_available === false) {
+                appendLog(noLlamaUpdateMessage(data), 'success');
+                setLlamaUpdate(data);
+                pushSystemMessage(noLlamaUpdateMessage(data));
                 return;
             }
             setLlamaUpdate(data);
-            appendLog('llama.cpp обновлён, перезапускаю агента', 'success');
-            pushSystemMessage('llama.cpp обновлён. Перезапускаю агента...');
-            window.setTimeout(() => {
-                if (ipcRenderer) {
-                    ipcRenderer.send('restart-app');
-                } else {
-                    window.location.reload();
-                }
-            }, 700);
+            {
+                appendLog(`llama.cpp ${latest} подготовлен к следующему запуску`, 'success');
+                pushSystemMessage(`llama.cpp ${latest} установлен. Перезапустите Vera, чтобы применить новую версию.`);
+                return;
+            }
         } catch (error: any) {
             const message = error?.message || String(error);
             appendLog('Не удалось обновить llama.cpp', 'error', message);
             pushSystemMessage(`Не удалось обновить llama.cpp: ${message}`);
             window.alert(`Не удалось обновить llama.cpp:\n${message}`);
         } finally {
+            llamaUpdateBusyRef.current = false;
             setLlamaUpdating(false);
         }
     }, [appendLog, llamaUpdate, llamaUpdating, pushSystemMessage]);
-    const flushChunkBatch = useCallback(() => {
-        chunkFlushRafRef.current = null;
-        const batch = pendingChunksRef.current;
-        pendingChunksRef.current = [];
-        if (batch.length === 0) return;
-
-        setMessages(prev => {
-            let next = [...prev];
-            for (const chunk of batch) {
-                const streamIdx = findLastStreamingAssistantIndex(next);
-                if (streamIdx !== -1) {
-                    const updated = { ...next[streamIdx] };
-                    if (chunk.type === 'thought_chunk') {
-                        updated.thoughts = (updated.thoughts || '') + String(chunk.text || '');
-                    } else {
-                        const textChunk = String(chunk.text || '');
-                        updated.text += textChunk;
-                        updated.streamChars = (updated.streamChars || 0) + textChunk.length;
-                        const startedAt = updated.streamStartedAt || Date.now();
-                        updated.streamStartedAt = startedAt;
-                        const elapsedSec = Math.max(0.2, (Date.now() - startedAt) / 1000);
-                        updated.tokensPerSecond = Math.max(0.1, (updated.streamChars / 4) / elapsedSec);
-                    }
-                    next = [...next.slice(0, streamIdx), updated, ...next.slice(streamIdx + 1)];
-                } else {
-                    next = [
-                        ...next,
-                        {
-                            role: 'assistant',
-                            text: chunk.type === 'thought_chunk' ? '' : String(chunk.text || ''),
-                            thoughts: chunk.type === 'thought_chunk' ? String(chunk.text || '') : '',
-                            streaming: true,
-                            streamStartedAt: Date.now(),
-                            streamChars: chunk.type === 'thought_chunk' ? 0 : String(chunk.text || '').length,
-                            tokensPerSecond: chunk.type === 'thought_chunk'
-                                ? undefined
-                                : Math.max(0.1, (String(chunk.text || '').length / 4) / 0.2),
-                        },
-                    ];
-                }
+    const checkRustRuntimeRelease = useCallback(async () => {
+        if (llamaUpdateBusyRef.current) return;
+        if (llamaUpdate?.installed) {
+            if (activeTaskId) {
+                pushSystemMessage('Дождитесь завершения ответа перед перезапуском Vera.');
+            } else if (ipcRenderer && window.confirm('Перезапустить Vera и применить обновление llama.cpp? Работающие терминалы будут закрыты.')) {
+                ipcRenderer.send('restart-app');
             }
-            return next;
-        });
-    }, [findLastStreamingAssistantIndex]);
-
-    const enqueueChunk = useCallback((chunk: any) => {
-        if (ignoreLateChunksRef.current) {
             return;
         }
-        pendingChunksRef.current.push(chunk);
-        if (chunkFlushRafRef.current == null) {
+        llamaUpdateBusyRef.current = true;
+        setLlamaUpdating(true);
+        try {
+            const response = await veraFetch('/api/llama-update');
+            const data: LlamaUpdateInfo = await response.json();
+            if (!response.ok || data.status === 'error') throw new Error(data.error || `HTTP ${response.status}`);
+            setLlamaUpdate(data);
+            if (!data.update_available) {
+                pushSystemMessage(noLlamaUpdateMessage(data));
+            }
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            setLlamaUpdate(null);
+            pushSystemMessage(`Не удалось проверить релиз llama.cpp. ${message}`);
+        } finally {
+            llamaUpdateBusyRef.current = false;
+            setLlamaUpdating(false);
+        }
+    }, [activeTaskId, llamaUpdate?.installed, llamaUpdating, pushSystemMessage]);
+    const closeStream = useCallback((key: string, taskId: string) => {
+        streamDraftsRef.current.delete(key);
+        if (!taskId) return;
+        const closed = closedStreamsRef.current;
+        closed.add(taskId);
+        if (closed.size > 256) closed.delete(closed.values().next().value!);
+    }, []);
+
+    const flushChunkBatch = useCallback(() => {
+        chunkFlushRafRef.current = null;
+        if (!sessionHydratedRef.current) return;
+        const sessionId = activeSessionIdRef.current;
+        const drafts = [...streamDraftsRef.current.values()].filter(draft => draft.sessionId === sessionId);
+        if (drafts.length) setMessages(previous => drafts.reduce((next, draft) =>
+            mergeAssistantMessage(next, draft.message), previous));
+    }, []);
+
+    const clearStreamingResponse = useCallback(() => {
+        ignoreLateChunksRef.current = true;
+        if (chunkFlushRafRef.current != null) {
+            window.cancelAnimationFrame(chunkFlushRafRef.current);
+            chunkFlushRafRef.current = null;
+        }
+        setMessages(prev => prev.map(message => message.streaming ? { ...message, streaming: false } : message));
+    }, []);
+
+    const handleStop = useCallback(() => {
+        const connection = agentRef.current;
+        if (!activeTaskId || stoppingTasksRef.current.has(activeTaskId) || !connection?.connected) return;
+        connection.send({ type: 'cancel', task_id: activeTaskId });
+        stoppingTasksRef.current.add(activeTaskId);
+        setChatTasks(prev => ({ ...prev, [activeTaskId]: { ...prev[activeTaskId], stopping: true } }));
+        clearStreamingResponse();
+        setActivityLabel(null);
+    }, [activeTaskId, clearStreamingResponse]);
+
+    const enqueueChunk = useCallback((chunk: any, taskId: string) => {
+        if (taskId ? closedStreamsRef.current.has(taskId) || stoppingTasksRef.current.has(taskId) : ignoreLateChunksRef.current) return;
+        const sessionId = chunk.session_id ?? activeSessionIdRef.current;
+        const key = (sessionId ?? '') + '/' + taskId;
+        const previous = streamDraftsRef.current.get(key)?.message;
+        const text = String(chunk.text || '');
+        const message: Message = {
+            role: 'assistant',
+            streamKey: key,
+            streaming: true,
+            text: (previous?.text || '') + (chunk.type === 'chat_chunk' ? text : ''),
+            thoughts: (previous?.thoughts || '') + (chunk.type === 'thought_chunk' ? text : ''),
+        };
+        streamDraftsRef.current.set(key, { sessionId, message });
+        if (sessionId === activeSessionIdRef.current && chunkFlushRafRef.current == null) {
             chunkFlushRafRef.current = window.requestAnimationFrame(flushChunkBatch);
         }
     }, [flushChunkBatch]);
 
     useEffect(() => {
-        const wsUrl = apiToken ? `ws://127.0.0.1:8000/ws?token=${encodeURIComponent(apiToken)}` : 'ws://127.0.0.1:8000/ws';
-        return connectSocketWithReconnect(
-            wsUrl,
+        const browserRequests = new Map<string, AbortController>();
+        return connectAgent(
             {
-                onOpen: (ws) => {
-                    wsRef.current = ws;
+                onOpen: (connection) => {
+                    agentRef.current = connection;
+                    setAgentRuntime(null);
                     setIsConnected(prev => (prev ? prev : true));
-                    setIsBackendStarting(true);
                     agentReadyRef.current = false;
                     setIsAgentReady(false);
                     appendLog('Соединение с Vera установлено', 'success');
-                    ws.send(JSON.stringify({
-                        type: 'set_thinking_mode',
-                        enabled: thinkingEnabledRef.current,
-                    }));
-                    ws.send(JSON.stringify({ type: 'get_thinking_mode' }));
-                    ws.send(JSON.stringify({ type: 'get_runtime_info' }));
-                    ws.send(JSON.stringify({ type: 'get_agent_status' }));
+                    const selectedSession = activeSessionIdRef.current;
+                    if (selectedSession) {
+                        sessionLoadRef.current = null;
+                        void selectSession(selectedSession).catch(error => {
+                            appendLog('Не удалось восстановить историю после переподключения', 'error', String(error));
+                        });
+                    }
                 },
                 onError: () => {
                     setIsConnected(prev => (prev ? false : prev));
-                    setIsBackendStarting(true);
                     agentReadyRef.current = false;
                     setIsAgentReady(false);
                     appendLog('Ошибка соединения с сервером', 'error');
                 },
                 onClose: () => {
+                    voiceStartRef.current = false;
+                    setVoiceStarting(false);
+                    for (const request of browserRequests.values()) request.abort();
+                    browserRequests.clear();
                     setIsConnected(prev => (prev ? false : prev));
-                    setIsBackendStarting(true);
                     agentReadyRef.current = false;
                     setIsAgentReady(false);
+                    setChatTasks({});
+                    streamDraftsRef.current.clear();
+                    closedStreamsRef.current.clear();
+                    stoppingTasksRef.current.clear();
+                    runningTaskRef.current = null;
+                    setStatus('idle');
+                    clearStreamingResponse();
                     appendLog('Соединение потеряно. Переподключаюсь...', 'error');
                 },
-                onMessage: (event) => {
+                onMessage: (data) => {
                     try {
-                        const data = JSON.parse(event.data);
-                        if (data.type === 'task_status' && data.session_id) {
-                            if (data.state === 'completed' || data.state === 'failed') {
-                                refreshSessions().then(() => bumpSessionsRevision()).catch(() => undefined);
-                            }
-                        }
-                        if (data.session_id && data.session_id !== activeSessionIdRef.current) {
+
+                        const taskId = typeof data.task_id === 'string' ? data.task_id : '';
+                        if (data.type === 'voice_session' && typeof data.session_id === 'string') {
+                            if (!activeSessionIdRef.current) void selectSession(data.session_id).catch(error => {
+                                appendLog('Не удалось открыть сессию голосового запроса', 'error', String(error));
+                            });
                             return;
                         }
+                        if (data.type === 'reminder_due' && typeof data.message === 'string') {
+                            setReminderNotice({ timer: data.timer === true, background: String(data.reminder_id).startsWith('background-'), message: data.message });
+                            return;
+                        }
+                        if (data.type === 'browser_cancel') {
+                            browserRequests.get(data.request_id)?.abort();
+                            return;
+                        }
+                        if (data.type === 'browser_request' && ipcRenderer) {
+                            const request = data as BrowserRequest;
+                            const connection = agentRef.current;
+                            if (!connection || browserRequests.has(request.request_id)) return;
+                            const signal = new AbortController();
+                            browserRequests.set(request.request_id, signal);
+                            const current = () => connection === agentRef.current && connection.connected
+                                && request.session_id === activeSessionIdRef.current && !stoppingTasksRef.current.has(taskId);
+                            void (async () => {
+                                let reply: { code: string; error?: string } = { code: 'unavailable', error: 'Переключитесь на чат, который использует браузер.' };
+                                try {
+                                    if (current()) {
+                                        const { executeBrowserRequest } = await import('./services/browser');
+                                        if (current()) {
+                                            reply = await executeBrowserRequest(request, signal.signal, () => {
+                                                setWorkspacePanelMode('browser');
+                                                setWorkspacePanelOpen(true);
+                                            });
+                                        }
+                                    }
+                                } catch (error) {
+                                    reply = { code: 'error', error: String(error).slice(0, 200) };
+                                } finally {
+                                    browserRequests.delete(request.request_id);
+                                }
+                                if (connection === agentRef.current && connection.connected) {
+                                    connection.send({ type: 'browser_reply', request_id: request.request_id, reply });
+                                }
+                            })();
+                            return;
+                        }
+                        const cancellationRejected = data.type === 'cancel_rejected';
+                        if (taskId && (cancellationRejected || (data.type === 'task_status' && data.session_id))) {
+                            const taskFinished = cancellationRejected || ['completed', 'failed', 'cancelled'].includes(data.state);
+                            if (taskFinished) {
+                                stoppingTasksRef.current.delete(taskId);
+                                setChatTasks(prev => {
+                                    if (!prev[taskId]) return prev;
+                                    const next = { ...prev };
+                                    delete next[taskId];
+                                    return next;
+                                });
+                                if (!cancellationRejected) bumpSessionsRevision();
+                            } else if (data.state === 'queued' || data.state === 'running') {
+                                setChatTasks(prev => prev[taskId] ? prev : {
+                                    ...prev, [taskId]: { sessionId: data.session_id },
+                                });
+                            }
+                        }
+                        if (data.type === 'chat_chunk' || data.type === 'thought_chunk') {
+                            enqueueChunk(data, taskId);
+                            return;
+                        }
+                        const sessionId = data.session_id ?? activeSessionIdRef.current;
+                        const streamKey = (sessionId ?? '') + '/' + taskId;
+                        if (data.type === 'chat' && data.role === 'assistant') {
+                            if (stoppingTasksRef.current.has(taskId) || (taskId && closedStreamsRef.current.has(taskId))) return;
+                            const draft = streamDraftsRef.current.get(streamKey)?.message;
+                            closeStream(streamKey, taskId);
+                            if (sessionId !== activeSessionIdRef.current) return;
+                            ignoreLateChunksRef.current = true;
+                            const metadata = readAssistantMetadata(data.metadata);
+                            const answer: Message = {
+                                role: 'assistant',
+                                ...metadata,
+                                text: data.text,
+                                storedId: data.message_id,
+                                streamKey,
+                                thoughts: metadata.thoughts ?? draft?.thoughts,
+                            };
+                            const load = sessionLoadRef.current;
+                            if (!sessionHydratedRef.current && load && load.sessionId === sessionId) load.answers.push(answer);
+                            else setMessages(previous => mergeAssistantMessage(previous, answer));
+                            if (sessionId && Number.isSafeInteger(data.message_id)) {
+                                agentRef.current?.send({
+                                    type: 'voice_play', session_id: sessionId, message_id: data.message_id,
+                                });
+                            }
+                            return;
+                        }
+                        if (data.type === 'task_status' && ['completed', 'cancelled', 'failed'].includes(data.state)) {
+                            closeStream(streamKey, taskId);
+                            if (sessionId === activeSessionIdRef.current) {
+                                setMessages(previous => previous.map(message => message.streaming && message.streamKey === streamKey
+                                    ? { ...message, streaming: false } : message));
+                            }
+                        }
+                        if (cancellationRejected || (data.session_id && data.session_id !== activeSessionIdRef.current)) return;
+                        if (data.type !== 'task_status' && stoppingTasksRef.current.has(taskId)
+                            && (data.type === 'chat_chunk' || data.type === 'thought_chunk'
+                                || (data.type === 'chat' && data.role === 'assistant'))) return;
                         if (data.type === 'state') {
                             setStatus(prev => (prev === data.value ? prev : data.value));
                             if (data.value !== 'thinking') {
@@ -4345,31 +4004,46 @@ function ChatView({
                                 ready,
                                 mode: data.mode === 'full' || data.mode === 'text_only' ? data.mode : 'starting',
                                 components,
+                                voiceActive: data.voice_active === true,
+                                voiceBackground: data.voice_background === true,
+                                voiceWaitingForName: data.voice_waiting_for_name === true,
                             } : null;
+                            if ((data.voice_active || components?.audio.status === 'error'
+                                || components?.stt.status === 'error')) {
+                                voiceStartRef.current = false;
+                                setVoiceStarting(false);
+                            }
                             const becameReady = ready && !agentReadyRef.current;
                             agentReadyRef.current = ready;
                             setIsAgentReady(ready);
-                            setIsBackendStarting(!ready);
                             setAgentRuntime(runtime);
+                            const modelError = components?.llm.status === 'error'
+                                ? components.llm.error || 'Не удалось запустить модель.'
+                                : null;
+                            if (modelError && modelError !== lastModelErrorRef.current) {
+                                appendLog('Ошибка запуска модели', 'error', modelError);
+                            }
+                            lastModelErrorRef.current = modelError;
                             if (becameReady) {
                                 appendLog('Vera готова принимать текстовые запросы', 'success');
                             }
                             if (runtime) {
-                                const warning = getVoiceFailureMessage(runtime);
-                                if (warning && warning !== lastVoiceWarningRef.current) {
-                                    lastVoiceWarningRef.current = warning;
-                                    appendLog('Голосовой режим недоступен', 'error', warning);
-                                    pushSystemMessage(warning);
-                                } else if (!warning && runtime.mode === 'full') {
-                                    lastVoiceWarningRef.current = '';
+                                const warnings = ([runtime.components.stt.error, runtime.components.audio.error, runtime.components.tts.error])
+                                    .filter((warning): warning is string => Boolean(warning));
+                                for (const warning of new Set(warnings)) {
+                                    if (!lastVoiceWarningsRef.current.includes(warning)) {
+                                        appendLog('Ошибка голосового компонента', 'error', warning);
+                                        pushSystemMessage(warning);
+                                    }
                                 }
+                                lastVoiceWarningsRef.current = warnings;
                             }
                             return;
                         }
-                        if (data.type === 'thinking_mode') {
-                            if (typeof data.enabled === 'boolean') {
-                                setThinkingEnabled(prev => (prev === data.enabled ? prev : data.enabled));
-                            }
+                        if (data.type === 'voice_notice') {
+                            voiceStartRef.current = false;
+                            setVoiceStarting(false);
+                            if (typeof data.text === 'string') pushSystemMessage(data.text);
                             return;
                         }
                         if (data.type === 'runtime_info') {
@@ -4377,7 +4051,7 @@ function ChatView({
                             if (modelName && modelName !== 'Unknown model') {
                                 localStorage.setItem(RUNTIME_MODEL_STORAGE_KEY, modelName);
                                 setRuntimeInfo({
-                                    version: String(data.version || '1.1.2'),
+                                    version: String(data.version || appVersion),
                                     model_name: modelName,
                                     model_path: typeof data.model_path === 'string' ? data.model_path : undefined,
                                     llama_cpp: data.llama_cpp,
@@ -4386,21 +4060,27 @@ function ChatView({
                             return;
                         }
                         if (data.type === 'task_status') {
-                            if (data.state === 'queued' || data.state === 'running') {
-                                ignoreLateChunksRef.current = false;
+                            if (data.state === 'running') {
+                                runningTaskRef.current = taskId || null;
+                                if (!stoppingTasksRef.current.has(taskId)) ignoreLateChunksRef.current = false;
                             }
                             const taskLabels: Record<string, string> = {
                                 queued: 'Задача добавлена в очередь',
                                 running: 'Задача запущена',
                                 completed: 'Задача завершена',
                                 failed: 'Задача завершилась с ошибкой',
+                                cancelled: 'Задача остановлена',
                             };
                             appendLog(
                                 taskLabels[data.state] || `Задача: ${data.state}`,
                                 data.state === 'failed' ? 'error' : data.state === 'completed' ? 'success' : 'info',
                                 data.reason ? String(data.reason) : undefined,
                             );
-                            if (data.state === 'completed' || data.state === 'failed') {
+                            if (['completed', 'failed', 'cancelled'].includes(data.state)
+                                && (!runningTaskRef.current || runningTaskRef.current === taskId)) {
+                                if (data.state === 'cancelled') clearStreamingResponse();
+                                if (data.state !== 'completed') setStatus('idle');
+                                runningTaskRef.current = null;
                                 setActivityLabel(null);
                             }
                             if (data.state === 'failed' && data.reason) {
@@ -4412,60 +4092,68 @@ function ChatView({
                             appendLog(String(data.text || data.message || 'Выполняется действие'));
                             return;
                         }
+                        if (data.type === 'attachment_notice') {
+                            appendLog('Обработка изображения', 'info', String(data.message || ''));
+                            return;
+                        }
+                        if (data.type === 'workspace_created') {
+                            if (typeof data.path === 'string' && data.session_id === activeSessionIdRef.current
+                                && localStorage.getItem(WORKSPACE_DIRECTORY_STORAGE_KEY) === (data.previous || null)) {
+                                localStorage.setItem(WORKSPACE_DIRECTORY_STORAGE_KEY, data.path);
+                                window.dispatchEvent(new Event('vera-workspace-directory-changed'));
+                            }
+                            return;
+                        }
+                        if (data.type === 'task_plan') {
+                            setTaskPlan(data.plan ?? null);
+                            return;
+                        }
                         if (data.type === 'tool_result') {
-                            setActivityLabel(null);
+                            setActivityLabel(data.name === 'bash' && Number.isInteger(data.step)
+                                ? `Анализирует результат · шаг ${data.step}`
+                                : null);
+                            const outcome = data.outcome || data.status;
+                            if (outcome === 'ok' && ['project_write', 'project_mkdir'].includes(data.name)) {
+                                window.dispatchEvent(new Event('vera-workspace-files-changed'));
+                            }
+                            const labels: Record<string, string> = {
+                                ok: 'готово', error: 'ошибка', partial: 'выполнено частично',
+                                needs_input: 'нужно уточнение', cancelled: 'отменено',
+                            };
                             appendLog(
-                                `${data.name}: ${data.status === 'ok' ? 'готово' : 'ошибка'}`,
-                                data.status === 'ok' ? 'success' : 'error',
+                                `${data.name}: ${labels[outcome] || 'ошибка'}`,
+                                outcome === 'ok' ? 'success' : outcome === 'error' ? 'error' : 'info',
                                 data.result ? String(data.result) : undefined,
                             );
                             return;
                         }
 
                         if (data.type === 'chat') {
-                            if (data.role === 'user' && pendingUserMsgs.current.has(data.text)) {
-                                pendingUserMsgs.current.delete(data.text);
+                            const pendingText = data.text || (data.metadata?.file_name) || '';
+                            if (data.role === 'user' && !(taskId.startsWith('voice-'))
+                                && pendingUserMsgs.current.has(pendingText)) {
+                                pendingUserMsgs.current.delete(pendingText);
                                 return;
                             }
-                            if (data.role === 'assistant') {
-                                ignoreLateChunksRef.current = true;
-                                pendingChunksRef.current = [];
-                                if (chunkFlushRafRef.current != null) {
-                                    window.cancelAnimationFrame(chunkFlushRafRef.current);
-                                    chunkFlushRafRef.current = null;
-                                }
-                                setMessages(prev => {
-                                    const streamIdx = findLastStreamingAssistantIndex(prev);
-                                    if (streamIdx !== -1) {
-                                        const streamMsg = prev[streamIdx];
-                                        const elapsedSec = streamMsg.streamStartedAt
-                                            ? Math.max(0.2, (Date.now() - streamMsg.streamStartedAt) / 1000)
-                                            : 0;
-                                        const chars = String(data.text || streamMsg.text || '').length;
-                                        const speed = elapsedSec > 0 ? Math.max(0.1, (chars / 4) / elapsedSec) : streamMsg.tokensPerSecond;
-                                        const finalized = {
-                                            ...streamMsg,
-                                            text: data.text,
-                                            streaming: false,
-                                            streamChars: chars,
-                                            tokensPerSecond: speed,
-                                        };
-                                        const withoutStream = [...prev.slice(0, streamIdx), ...prev.slice(streamIdx + 1)];
-                                        return [...withoutStream, finalized];
-                                    }
-                                    return [...prev, { role: data.role, text: data.text }];
-                                });
-                            } else {
-                                setMessages(prev => [...prev, { role: data.role, text: data.text }]);
-                            }
+                            setMessages(prev => [...prev, {
+                                role: data.role, text: data.text,
+                                file: typeof data.metadata?.file_name === 'string' ? data.metadata.file_name : undefined,
+                                fileSize: typeof data.metadata?.file_size === 'number' ? data.metadata.file_size : undefined,
+                                imageAttachment: readAttachmentRef(sessionId, data.metadata),
+                            }]);
                             return;
                         }
-                        if (data.type === 'chat_chunk' || data.type === 'thought_chunk') {
-                            enqueueChunk(data);
+                        if (data.type === 'skill_loaded') {
+                            const label = 'Навык подключён · ' + String(data.title || data.name);
+                            setActivityLabel(label);
+                            appendLog(label, 'info');
                             return;
                         }
                         if (data.type === 'tool_call') {
-                            setActivityLabel(getToolActivityLabel(String(data.name || 'tool')));
+                            const label = data.name === 'bash' && Number.isInteger(data.step)
+                                ? `Bash · шаг ${data.step}`
+                                : getToolActivityLabel(String(data.name || 'tool'));
+                            setActivityLabel(label);
                             const args = data.args && Object.keys(data.args).length
                                 ? JSON.stringify(data.args, null, 2)
                                 : undefined;
@@ -4476,74 +4164,34 @@ function ChatView({
             },
             2000,
         );
-    }, [appendLog, enqueueChunk, findLastStreamingAssistantIndex, pushSystemMessage, refreshSessions]);
+    }, [appendLog, clearStreamingResponse, closeStream, enqueueChunk, pushSystemMessage, selectSession]);
 
     useEffect(() => {
-        if (!ipcRenderer) {
+        if (!isConnected || !isSessionHydrated) return;
+        const syncVoiceTarget = () => {
+            agentRef.current?.send({ type: 'voice_target', session_id: activeSessionIdRef.current });
+        };
+        syncVoiceTarget();
+        window.addEventListener('vera-workspace-directory-changed', syncVoiceTarget);
+        return () => window.removeEventListener('vera-workspace-directory-changed', syncVoiceTarget);
+    }, [activeSessionId, isConnected, isSessionHydrated]);
+
+    useLayoutEffect(() => {
+        const pane = messagesPaneRef.current;
+        const previous = prependScrollRef.current;
+        if (pane && previous) {
+            pane.scrollTop = previous.top + pane.scrollHeight - previous.height;
+            prependScrollRef.current = null;
+        }
+    }, [messages, renderWindow]);
+
+    useEffect(() => {
+        if (skipAutoScrollRef.current) {
+            skipAutoScrollRef.current = false;
             return;
         }
-
-        const onBackendStatus = (_event: unknown, payload: any) => {
-            if (!payload || typeof payload !== 'object') {
-                return;
-            }
-
-            if (payload.type === 'restarting') {
-                setIsBackendStarting(true);
-                agentReadyRef.current = false;
-                setIsAgentReady(false);
-                const delayMs = Number(payload.delayMs) || 1000;
-                const seconds = Math.max(1, Math.round(delayMs / 1000));
-                const attempt = Number(payload.attempt) || 1;
-                const maxAttempts = Number(payload.maxAttempts) || 5;
-                setMessages(prev => [...prev, {
-                    role: 'system',
-                    text: `Проблема с сервером, перезапуск через ${seconds} сек (попытка ${attempt}/${maxAttempts}).`,
-                }]);
-                return;
-            }
-
-            if (payload.type === 'restart_failed') {
-                setIsBackendStarting(true);
-                agentReadyRef.current = false;
-                setIsAgentReady(false);
-                const maxAttempts = Number(payload.maxAttempts) || 5;
-                setMessages(prev => [...prev, {
-                    role: 'system',
-                    text: `Не удалось восстановить сервер после ${maxAttempts} попыток перезапуска.`,
-                }]);
-                return;
-            }
-
-            if (payload.type === 'network_issue') {
-                setMessages(prev => [...prev, {
-                    role: 'system',
-                    text: 'Обнаружены неполадки сети. Некоторые функции могут временно не работать.',
-                }]);
-                return;
-            }
-
-            if (payload.type === 'starting') {
-                setIsBackendStarting(true);
-                agentReadyRef.current = false;
-                setIsAgentReady(false);
-            }
-        };
-
-        ipcRenderer.on('backend-status', onBackendStatus);
-        return () => {
-            ipcRenderer.removeListener('backend-status', onBackendStatus);
-        };
-    }, []);
-
-    useEffect(() => {
         messagesEndRef.current?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth' });
     }, [messages, reduceMotion]);
-
-    useEffect(() => {
-        localStorage.setItem('vera_thinking_enabled', thinkingEnabled.toString());
-        thinkingEnabledRef.current = thinkingEnabled;
-    }, [thinkingEnabled]);
 
     useEffect(() => {
         setRenderWindow(120);
@@ -4555,89 +4203,110 @@ function ChatView({
                 window.cancelAnimationFrame(chunkFlushRafRef.current);
                 chunkFlushRafRef.current = null;
             }
-            pendingChunksRef.current = [];
+            streamDraftsRef.current.clear();
         };
     }, []);
 
-    const handleSend = useCallback(async (e: React.FormEvent) => {
+    const handleSend = useCallback(async (e: React.FormEvent, planCommand?: '/продолжить' | '/забыть-план') => {
         e.preventDefault();
-        if (!isAgentReady || (!input.trim() && !attachedFile) || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-        setActivityLabel(null);
-        await reconcileActiveSession();
-        let targetSessionId = activeSessionIdRef.current;
-        if (!targetSessionId) {
-            const created = await startNewSession();
-            targetSessionId = created.id;
-        }
-        ignoreLateChunksRef.current = false;
-        pendingChunksRef.current = [];
-        if (chunkFlushRafRef.current != null) {
-            window.cancelAnimationFrame(chunkFlushRafRef.current);
-            chunkFlushRafRef.current = null;
-        }
-        // Р—Р°РєСЂС‹РІР°РµРј РІРѕР·РјРѕР¶РЅС‹Р№ РЅРµР·Р°РІРµСЂС€С‘РЅРЅС‹Р№ СЃС‚СЂРёРј РѕС‚ РїСЂРѕС€Р»РѕРіРѕ Р·Р°РїСЂРѕСЃР°
-        setMessages(prev => prev.map(msg => (msg.streaming ? { ...msg, streaming: false } : msg)));
-
-        let fullText = input.trim();
-        let fileContextStr = '';
-        let imageDataUrl = '';
-        let imagePreviewDataUrl = '';
-        const selectedFile = attachedFile;
-
-        // РћРїС‚РёРјРёСЃС‚РёС‡РЅРѕРµ РѕС‚РѕР±СЂР°Р¶РµРЅРёРµ СЃРѕРѕР±С‰РµРЅРёСЏ
-        // Р•СЃР»Рё РµСЃС‚СЊ С„Р°Р№Р» вЂ” Р·Р°РіСЂСѓР¶Р°РµРј Рё РёР·РІР»РµРєР°РµРј С‚РµРєСЃС‚
-        if (selectedFile) {
+        const connection = agentRef.current;
+        if (planCommand && (input || attachedFile || activeTaskId)) return;
+        if (sendInProgressRef.current || !composerAvailable || (!planCommand && !input.trim() && !attachedFile) || !connection?.connected) return;
+        sendInProgressRef.current = true;
+        const selection = sessionLoadGenerationRef.current;
+        try {
+            setActivityLabel(null);
             try {
-                const formData = new FormData();
-                formData.append('file', selectedFile);
-                const res = await veraFetch('http://127.0.0.1:8000/api/upload', {
-                    method: 'POST',
-                    body: formData
-                });
-                if (!res.ok) {
-                    throw new Error(`HTTP ${res.status}`);
+                if (activeSessionIdRef.current && !sessionHydratedRef.current) await reconcileActiveSession();
+            } catch (error) {
+                const detail = error instanceof Error ? error.message : String(error);
+                appendLog('Не удалось загрузить историю сессии', 'error', detail);
+                pushSystemMessage('Не удалось загрузить предыдущий диалог. Сообщение не отправлено.');
+                return;
+            }
+            let fullText = planCommand || input.trim();
+            let attachmentId = '';
+            let imagePreviewDataUrl = '';
+            const selectedFile = attachedFile;
+
+            if (selectedFile) {
+                try {
+                    const formData = new FormData();
+                    formData.append('file', selectedFile);
+                    const res = await veraFetch('/api/upload', {
+                        method: 'POST',
+                        body: formData
+                    });
+                    const data = await res.json();
+                    if (!res.ok) {
+                        throw new Error(String(data.message || data.error || `HTTP ${res.status}`));
+                    }
+                    attachmentId = String(data.attachment_id || '');
+                    if (data.kind === 'image') {
+                        imagePreviewDataUrl = String(data.image_preview_data_url || '');
+                    }
+                } catch (err) {
+                    const detail = err instanceof Error ? err.message : String(err);
+                    appendLog('Не удалось прочитать вложение', 'error', detail);
+                    pushSystemMessage(`Не удалось прочитать «${selectedFile.name}»: ${detail}`);
+                    return;
                 }
-                const data = await res.json();
-                if (data.kind === 'image' && data.image_data_url) {
-                    imageDataUrl = String(data.image_data_url);
-                    imagePreviewDataUrl = String(data.image_preview_data_url || data.image_data_url);
-                } else {
-                    fileContextStr = data.text || '';
-                }
-            } catch (err) {
-                fileContextStr = `[Ошибка загрузки файла: ${selectedFile.name}]`;
-            } finally {
-                setAttachedFile(null);
+            }
+
+            if (selection !== sessionLoadGenerationRef.current || connection !== agentRef.current || !connection.connected) return;
+            let targetSessionId = activeSessionIdRef.current;
+            if (!targetSessionId) {
+                const created = await startNewSession(selection, false);
+                if (!created) return;
+                targetSessionId = created.id;
+            }
+            if (!sessionHydratedRef.current || hydratedSessionIdRef.current !== targetSessionId) {
+                pushSystemMessage('История диалога ещё загружается. Повторите отправку через несколько секунд.');
+                return;
+            }
+            if (connection !== agentRef.current || !connection.connected) return;
+
+            if (!runningTaskRef.current) ignoreLateChunksRef.current = false;
+
+            const userMsg: Message = {
+                role: 'user',
+                text: fullText,
+                file: selectedFile?.name,
+                fileSize: selectedFile?.size,
+                imagePreview: imagePreviewDataUrl || undefined,
+                imageAttachment: imagePreviewDataUrl && attachmentId
+                    ? { sessionId: targetSessionId, attachmentId } : undefined,
+            };
+            setMessages(prev => [...prev, userMsg]);
+            pendingUserMsgs.current.add(fullText || (selectedFile ? selectedFile.name : ''));
+
+            const payload = {
+                type: 'command',
+                session_id: targetSessionId,
+                text: fullText,
+                attachment_id: attachmentId || null,
+                thinking_level: thinkingLevel,
+                task_id: `ui-${Date.now()}-${Math.floor(Math.random() * 100000)}`,
+            };
+
+            connection.send(payload);
+            if (selectedFile) {
+                setAttachedFile(current => current === selectedFile ? null : current);
                 if (fileInputRef.current) fileInputRef.current.value = '';
             }
+            {
+                setChatTasks(prev => ({ ...prev, [payload.task_id]: { sessionId: targetSessionId } }));
+            }
+            appendLog('Запрос отправлен', 'info', fullText || selectedFile?.name);
+            setInput('');
+        } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            appendLog('Не удалось отправить сообщение', 'error', detail);
+            pushSystemMessage('Не удалось отправить сообщение. Попробуйте ещё раз.');
+        } finally {
+            sendInProgressRef.current = false;
         }
-
-        const userMsg: Message = {
-            role: 'user',
-            text: fullText,
-            file: selectedFile?.name,
-            fileSize: selectedFile?.size,
-            imagePreview: imagePreviewDataUrl || undefined,
-        };
-        setMessages(prev => [...prev, userMsg]);
-        pendingUserMsgs.current.add(fullText || (selectedFile ? selectedFile.name : ''));
-
-        const payload = {
-            type: 'command',
-            session_id: targetSessionId,
-            text: fullText,
-            file_name: selectedFile ? selectedFile.name : null,
-            file_context: fileContextStr,
-            image_preview_data_url: imagePreviewDataUrl || null,
-            file_size: selectedFile?.size || null,
-            image_data_url: imageDataUrl || null,
-            task_id: `ui-${Date.now()}-${Math.floor(Math.random() * 100000)}`,
-        };
-
-        wsRef.current.send(JSON.stringify(payload));
-        appendLog('Запрос отправлен', 'info', fullText || selectedFile?.name);
-        setInput('');
-    }, [appendLog, input, attachedFile, isAgentReady, reconcileActiveSession, startNewSession]);
+    }, [appendLog, input, activeTaskId, attachedFile, thinkingLevel, composerAvailable, pushSystemMessage, reconcileActiveSession, startNewSession]);
 
     const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
@@ -4647,32 +4316,90 @@ function ChatView({
     const handleRemoveFile = useCallback(() => {
         setAttachedFile(null);
         if (fileInputRef.current) fileInputRef.current.value = '';
+        composerInputRef.current?.focus({ preventScroll: true });
     }, []);
 
-    const toggleMute = useCallback(() => {
-        if (!wsRef.current) return;
-        const newMutedState = !isMuted;
-        setIsMuted(newMutedState);
-        const command = newMutedState ? '/mute' : '/unmute';
-        const payload = {
-            type: 'command',
-            session_id: activeSessionIdRef.current,
-            text: command,
-            file_name: null,
-            file_context: ''
-        };
-        wsRef.current.send(JSON.stringify(payload));
-    }, [isMuted]);
+    const toggleVoice = useCallback(async () => {
+        const connection = agentRef.current;
+        if (voiceStartRef.current || !connection || !connection.connected) return;
+        if (agentRuntime?.voiceBackground) {
+            try {
+                const response = await veraFetch('/api/config', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ model: {}, audio: { wake_enabled: false } }),
+                });
+                if (!response.ok) throw new Error((await response.json()).error);
+            } catch (error) {
+                pushSystemMessage(error instanceof Error ? error.message : String(error));
+            }
+            return;
+        }
+        if (agentRuntime?.voiceActive) {
+            stopVoice();
+            return;
+        }
+        if (!agentReadyRef.current || !sessionHydratedRef.current) return;
+        voiceStartRef.current = true;
+        setVoiceStarting(true);
+        let sent = false;
+        try {
+            const existing = activeSessionIdRef.current;
+            const session = existing ?? (await startNewSession(sessionLoadGenerationRef.current, false))?.id;
+            if (session && session === activeSessionIdRef.current
+                && connection === agentRef.current && connection.connected) {
+                connection.send({ type: 'voice_start', session_id: session });
+                sent = true;
+            }
+        } catch (error) {
+            pushSystemMessage(error instanceof Error ? error.message : String(error));
+        } finally {
+            if (!sent) {
+                voiceStartRef.current = false;
+                setVoiceStarting(false);
+            }
+        }
+    }, [agentRuntime?.voiceActive, agentRuntime?.voiceBackground, pushSystemMessage, startNewSession, stopVoice]);
 
-    const toggleThinking = useCallback(() => {
-        const next = !thinkingEnabled;
-        setThinkingEnabled(next);
-        if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-        wsRef.current.send(JSON.stringify({
-            type: 'set_thinking_mode',
-            enabled: next,
-        }));
-    }, [thinkingEnabled]);
+    const micActive = agentRuntime?.voiceActive === true;
+    useEffect(() => {
+        if (!ipcRenderer) return;
+        let active = true;
+        const apply = (actions: string[]) => {
+            if (!active) return;
+            for (const action of actions) {
+                if (action === 'new-chat') resetToEmptyChat(true);
+                if (action === 'microphone') setMiniMicRequest(Date.now());
+            }
+        };
+        const onActions = (_: unknown, snapshot: string[] | null) => {
+            if (Array.isArray(snapshot)) apply(snapshot);
+            else void ipcRenderer.invoke<string[]>('take-widget-actions').then(apply).catch(console.error);
+        };
+        ipcRenderer.on('mini-actions-ready', onActions);
+        return () => {
+            active = false;
+            ipcRenderer.removeListener('mini-actions-ready', onActions);
+        };
+    }, [ipcRenderer, resetToEmptyChat]);
+
+    useEffect(() => {
+        if (miniMicRequest === null) return;
+        if (Date.now() - miniMicRequest > 5000) {
+            setMiniMicRequest(null);
+        } else if ((micActive || (isAgentReady && isSessionHydrated)) && agentRef.current?.connected) {
+            setMiniMicRequest(null);
+            void toggleVoice();
+        } else {
+            const timer = window.setTimeout(() => setMiniMicRequest(null), 5000 - (Date.now() - miniMicRequest));
+            return () => clearTimeout(timer);
+        }
+    }, [miniMicRequest, micActive, isAgentReady, isSessionHydrated, toggleVoice]);
+
+    const speechActive = (agentRuntime?.components.tts.status === 'starting'
+        || agentRuntime?.components.tts.status === 'ready');
+    const micLabel = (agentRuntime?.voiceBackground ? 'Выключить фоновую активацию' : micActive ? 'Остановить голосовой ввод' : 'Включить голосовой ввод');
+
+    const imageMenu = <ImageContextMenu menu={imageContextMenu} onClose={() => setImageContextMenu(null)} />;
 
     return (
         <div
@@ -4680,43 +4407,48 @@ function ChatView({
         >
             <AnimatePresence>
                 <SettingsModal
-                    isOpen={isAgentReady && isSettingsOpen}
+                    pendingLlama={llamaUpdate?.installed ? llamaUpdate.latest?.tag : undefined}
+                    isOpen={isSettingsOpen}
                     onClose={() => setIsSettingsOpen(false)}
                     currentThemeId={currentThemeId}
                     onThemeChange={onThemeChange}
                     initialSection={settingsInitialSection}
                 />
             </AnimatePresence>
-            <ImagePreviewOverlay
-                image={previewImage}
-                onClose={() => setPreviewImage(null)}
-                onImageContextMenu={openImageContextMenu}
-            />
-            <ImageContextMenu
-                menu={imageContextMenu}
-                onClose={() => setImageContextMenu(null)}
-            />
+            {previewImage ? (
+                <ImagePreviewOverlay image={previewImage} onClose={closeImagePreview} onImageContextMenu={openImageContextMenu}>
+                    {imageMenu}
+                </ImagePreviewOverlay>
+            ) : imageMenu}
 
             <div className="vera-workspace-layout">
             {sessionsPanelOpen && (
                 <SessionPanelWindow
+                    onHide={() => setSessionsPanelOpen(false)}
+                    onTitle={setSessionTitle}
+                    onSettings={() => openSettingsSection('voice')}
+                    settingsDisabled={!isConnected}
                     veraFetch={veraFetch}
                     onSkills={() => {
+                        hideCompactSidebar();
                         setProjectsOpen(false);
                         setNotesOpen(false);
                         setSkillsOpen(true);
                     }}
                     onProjects={() => {
+                        hideCompactSidebar();
                         setSkillsOpen(false);
                         setNotesOpen(false);
                         setProjectsOpen(true);
                     }}
                     onNotes={() => {
+                        hideCompactSidebar();
                         setSkillsOpen(false);
                         setProjectsOpen(false);
                         setNotesOpen(true);
                     }}
                     onSessionOpen={() => {
+                        hideCompactSidebar();
                         setProjectsOpen(false);
                         setSkillsOpen(false);
                         setNotesOpen(false);
@@ -4725,7 +4457,7 @@ function ChatView({
                 />
             )}
             <main
-                className="vera-workspace-main"
+                className={`vera-workspace-main${messages.length === 0 && isSessionHydrated && composerAvailable && !logsOpen && !activeTaskId && !attachedFile ? ' is-welcome' : ''}`}
                 onDragEnter={handleDragEnter}
                 onDragOver={handleDragOver}
                 onDragLeave={handleDragLeave}
@@ -4749,15 +4481,16 @@ function ChatView({
                 )}
             </AnimatePresence>
             <div className="vera-workspace-topbar drag-region">
-                <button
-                    onClick={() => setSessionsPanelOpen(value => !value)}
-                    className="vera-workspace-icon-button no-drag-region"
-                    title={sessionsPanelOpen ? 'Скрыть сессии' : 'Показать сессии'}
-                >
-                    <PanelRight size={18} />
-                </button>
-                <div className="vera-workspace-brand">
-                    <strong>Vera</strong>
+                {!sessionsPanelOpen && (
+                    <button className="vera-workspace-icon-button no-drag-region" title="Показать сессии"
+                        aria-label="Показать сессии" onClick={() => setSessionsPanelOpen(true)}>
+                        <PanelLeft size={17} />
+                    </button>
+                )}
+                <div className="conversation-title">
+                    {workspaceName && messages.length > 0 && <small>{workspaceName}</small>}
+                    <strong>{notesOpen ? 'Заметки' : skillsOpen ? 'Навыки' : projectsOpen ? 'Проекты'
+                        : activeSessionId && messages.length ? (sessionTitle?.id === activeSessionId ? sessionTitle.title : messages[0]?.role === 'user' && messages[0].text.slice(0, 100)) || 'Диалог' : 'Новая сессия'}</strong>
                 </div>
                 <div className="vera-workspace-window-actions no-drag-region">
                     <button
@@ -4766,25 +4499,25 @@ function ChatView({
                         title={workspacePanelOpen ? 'Скрыть рабочую панель' : 'Показать рабочую панель'}
                         aria-expanded={workspacePanelOpen}
                     >
-                        <PanelLeft size={18} />
+                        <PanelRight size={17} />
                     </button>
-                    <button
-                        onClick={() => openSettingsSection('appearance')}
-                        title={isAgentReady ? 'Настройки' : 'Настройки будут доступны после подключения'}
-                        disabled={!isAgentReady}
-                        aria-disabled={!isAgentReady}
+                    {!sessionsPanelOpen && <button
+                        onClick={() => openSettingsSection('voice')}
+                        title="Настройки"
+                        aria-label="Настройки"
+                        disabled={!isConnected}
                     >
-                        <Settings size={18} />
-                    </button>
-                    <button onClick={handleMinimize} title="Minimize"><Minus size={18} /></button>
-                    <button onClick={handleToggleFullscreen} title={isMaximized ? "Restore" : "Fullscreen"}>
+                        <Settings size={17} />
+                    </button>}
+                    <button onClick={handleMinimize} title="Свернуть" aria-label="Свернуть"><Minus size={18} /></button>
+                    <button onClick={handleToggleFullscreen} title={isMaximized ? "Восстановить" : "Развернуть"} aria-label={isMaximized ? "Восстановить" : "Развернуть"}>
                         {isMaximized ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
                     </button>
-                    <button onClick={handleQuitApp} title="Close app"><X size={18} /></button>
+                    <button onClick={handleQuitApp} title="Закрыть приложение" aria-label="Закрыть приложение"><X size={18} /></button>
                 </div>
             </div>
             <AnimatePresence>
-                {!isAgentReady && (
+                {!composerAvailable && (
                     <motion.div
                         key="agent-connection"
                         className="agent-connection-overlay no-drag-region"
@@ -4792,35 +4525,51 @@ function ChatView({
                         animate={{ opacity: 1 }}
                         exit={{ opacity: 0 }}
                         transition={{ duration: reduceMotion ? 0 : 0.18 }}
-                        aria-live="polite"
-                        aria-busy="true"
+                        aria-busy={!startupFailure}
                     >
-                        <div className="agent-connection-label">
-                            <span>Соединение</span>
-                            <span className="agent-connection-dots" aria-hidden="true" />
-                        </div>
+                        {startupFailure ? (
+                            <div className="agent-connection-error">
+                                <p role="alert">{startupFailure}</p>
+                                {isConnected && (
+                                    <button type="button" onClick={() => openSettingsSection('model')}>Настройки модели</button>
+                                )}
+                            </div>
+                        ) : (
+                            <div className="agent-connection-label" role="status">
+                                <span>Соединение</span>
+                                <span className="agent-connection-dots" aria-hidden="true" />
+                            </div>
+                        )}
                     </motion.div>
                 )}
             </AnimatePresence>
             {projectsOpen && <ProjectsView onClose={() => setProjectsOpen(false)} />}
             {skillsOpen && <SkillsView onClose={() => setSkillsOpen(false)} />}
-            {notesOpen && <NotesView />}
-            {/* РЎРѕРѕР±С‰РµРЅРёСЏ */}
-            <div className="vera-workspace-messages no-drag-region">
-                {messages.length === 0 && (
-                    <EmptyChatStage isLightMode={isLightMode} />
+            {notesOpen && <Suspense fallback={<div className="workspace-panel-error">Загрузка заметок...</div>}><NotesView /></Suspense>}
+            <div ref={messagesPaneRef} className="vera-workspace-messages no-drag-region">
+                {!isSessionHydrated && (
+                    <div className="vera-workspace-message-row flex justify-start" aria-live="polite" aria-busy="true">
+                        <div className={`thinking-status ${reduceMotion ? '' : 'is-animated'}`}>Загружаю диалог</div>
+                    </div>
                 )}
 
-                {messages.length > visibleMessages.length && (
+                {(messages.length > visibleMessages.length || hasMoreHistory) && (
                     <div className="flex justify-center">
                         <button
-                            onClick={() => setRenderWindow(prev => Math.min(messages.length, prev + 120))}
+                            onClick={() => {
+                                if (messages.length > visibleMessages.length) {
+                                    setRenderWindow(prev => Math.min(messages.length, prev + 120));
+                                } else {
+                                    void loadOlderMessages();
+                                }
+                            }}
+                            disabled={loadingOlder}
                             className={`text-[12px] px-3 py-1 rounded-md border ${isLightMode
                                 ? 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'
                                 : 'bg-white/5 border-white/15 text-white/70 hover:bg-white/10'
                                 }`}
                         >
-                            Показать ещё ({messages.length - visibleMessages.length})
+                            {loadingOlder ? 'Загружаю...' : 'Показать ранние сообщения'}
                         </button>
                     </div>
                 )}
@@ -4832,16 +4581,17 @@ function ChatView({
                         return (
                             <MessageRow
                                 key={rowId}
-                                rowId={rowId}
                                 msg={msg}
                                 isLightMode={isLightMode}
-                                reduceMotion={reduceMotion}
                                 onImageOpen={handleImageOpen}
                                 onImageContextMenu={openImageContextMenu}
                             />
                         );
                     })}
-                    {status === 'thinking' && (!hasActiveStreamingMessage || activityLabel) && (
+                    {isStopping && (
+                        <div className="vera-workspace-message-row thinking-status" role="status">Останавливаю ответ…</div>
+                    )}
+                    {!isStopping && (status === 'thinking' || (activeTaskId && activityLabel)) && (!hasActiveStreamingMessage || activityLabel) && (
                         <motion.div initial={reduceMotion ? false : { opacity: 0 }} animate={{ opacity: 1 }} className="vera-workspace-message-row flex justify-start">
                             <div className={`thinking-status ${reduceMotion ? '' : 'is-animated'}`}>
                                 {activityLabel || 'Думает'}
@@ -4852,9 +4602,8 @@ function ChatView({
                 <div ref={messagesEndRef} />
             </div>
 
-            {/* РџР°РЅРµР»СЊ РІРІРѕРґР° */}
-            {isAgentReady && (
-            <div className="vera-workspace-composer-wrap">
+            {(composerAvailable || logsOpen) && (
+            <div className={`vera-workspace-composer-wrap${composerAvailable ? '' : ' logs-before-ready'}`}>
                 <AnimatePresence initial={false}>
                     {logsOpen && (
                         <motion.div
@@ -4883,21 +4632,35 @@ function ChatView({
                         </motion.div>
                     )}
                 </AnimatePresence>
-                {/* Р§РёРї РїСЂРёРєСЂРµРїР»С‘РЅРЅРѕРіРѕ С„Р°Р№Р»Р° */}
-                {attachedFile && (
+                {composerAvailable && taskPlan && (
+                    <div className="vera-task-plan">
+                        <details onKeyDown={e => {
+                            if (e.key === 'Escape' && e.currentTarget.open) {
+                                e.stopPropagation();
+                                e.currentTarget.open = false;
+                                e.currentTarget.querySelector('summary')?.focus();
+                            }
+                        }}>
+                            <summary>План задачи · {taskPlan.steps.filter(s => s.done).length} из {taskPlan.steps.length}</summary>
+                            <div className="vera-task-plan-body">
+                                <p>{taskPlan.goal}</p>
+                                {taskPlan.steps.map((s, i) => <div key={i}>{s.done ? '✓' : '○'} {s.title}</div>)}
+                                {!activeTaskId && !taskPlan.resume && <p>Проверьте результат команды вручную. Автоповтор отключён.</p>}
+                                {!activeTaskId && <button type="button" disabled={!!input || !!attachedFile}
+                                    onClick={e => void handleSend(e, '/забыть-план')}>Удалить план</button>}
+                            </div>
+                        </details>
+                        {!activeTaskId && taskPlan.resume && <button type="button" className="vera-plan-resume"
+                            disabled={!!input || !!attachedFile} onClick={e => void handleSend(e, '/продолжить')}>Продолжить</button>}
+                    </div>
+                )}
+                {composerAvailable && <>
+                {attachedFile && !attachmentPreviewUrl && (
                     <div className="attachment-preview-wrap">
-                        <div className={`attachment-card ${isLightMode ? 'light' : ''}`}>
-                            {attachmentPreviewUrl ? (
-                                <img
-                                    src={attachmentPreviewUrl}
-                                    alt=""
-                                    className="attachment-image-preview"
-                                />
-                            ) : (
-                                <div className="attachment-icon">
-                                    <FileText size={18} />
-                                </div>
-                            )}
+                        <div className="attachment-card">
+                            <div className="attachment-icon">
+                                <FileText size={18} />
+                            </div>
                             <div className="attachment-body">
                                 <div className="attachment-name" title={attachedFile.name}>{attachedFile.name}</div>
                                 <div className="attachment-meta-line">
@@ -4910,6 +4673,7 @@ function ChatView({
                                 onClick={handleRemoveFile}
                                 className="attachment-remove"
                                 title="Убрать файл"
+                                aria-label="Убрать файл"
                             >
                                 <X size={14} />
                             </button>
@@ -4921,90 +4685,197 @@ function ChatView({
                 <input
                     ref={fileInputRef}
                     type="file"
-                    accept=".png,.jpg,.jpeg,.webp,.bmp,.docx,.doc,.txt,.md,.py,.pdf,.xlsx,.xls,.pptx,.json,.csv,.xml,.html,.css,.js,.log"
+                    accept={'.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff,.docx,.doc,.txt,.md,.py,.pdf,.xlsx,.pptx,.json,.csv,.xml,.html,.css,.js,.log'}
                     onChange={handleFileSelect}
                     className="hidden"
                 />
 
+                {messages.length === 0 && (
+                    <div className="conversation-welcome">
+                        <h1><VeraWordmark welcome /></h1>
+                        {ipcRenderer && <button type="button" className="welcome-directory"
+                            onClick={chooseDirectory} title={workspacePath || 'Выбрать рабочую папку'}>
+                            <Folder size={15} />
+                            {workspacePath ? <>Работа в <strong>{workspaceName}</strong></> : 'Выбрать рабочую папку'}
+                            <ChevronDown size={14} />
+                        </button>}
+                    </div>
+                )}
                 <form onSubmit={handleSend} className="vera-workspace-composer">
-                    <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className={`vera-workspace-composer-tool ${attachedFile ? 'active' : ''}`}
-                        title="Прикрепить файл"
-                    >
-                        <Paperclip size={18} />
-                    </button>
-                    <button
-                        type="button"
-                        onClick={toggleThinking}
-                        className={`vera-workspace-composer-tool ${thinkingEnabled ? 'active' : ''}`}
-                        title={thinkingEnabled ? "Режим размышления включен" : "Режим размышления выключен"}
-                    >
-                        <Brain size={18} />
-                    </button>
-                    <input
-                        ref={composerInputRef}
-                        type="text"
-                        value={input}
-                        onChange={(e) => setInput(e.target.value)}
-                        placeholder={attachedFile ? "Спросите о прикреплённом файле..." : "Написать сообщение..."}
-                        className="vera-workspace-composer-input"
-                    />
-                    <button
-                        type="button"
-                        onClick={toggleMute}
-                        className="vera-workspace-mic-button"
-                        disabled={agentRuntime?.components.audio.status !== 'ready'}
-                        title={agentRuntime?.components.audio.status !== 'ready'
-                            ? 'Голосовой ввод недоступен — используйте текстовый чат'
-                            : (isMuted ? "Включить микрофон" : "Выключить микрофон")}
-                        aria-label={isMuted ? "Включить микрофон" : "Выключить микрофон"}
-                    >
-                        {isMuted ? <MicOff size={18} /> : <Mic size={18} />}
-                    </button>
+                    {skillMenuOpen && (
+                        <div className="composer-skill-menu" id={skillListId} role="listbox" aria-label="Навыки Vera">
+                            {skillMatches.map((skill, index) => (
+                                <button key={skill.name} id={skillListId + '-' + index} type="button"
+                                    role="option" aria-selected={index === selectedSkillIndex} tabIndex={-1}
+                                    onMouseDown={event => event.preventDefault()} onClick={() => chooseSkill(skill)}>
+                                    <SkillGlyph name={skill.name} size={16} />
+                                    <span>
+                                        <span className="composer-skill-heading">
+                                            <strong>{skill.title}</strong><small>@{skill.name}</small>
+                                        </span>
+                                        {skill.description && <span className="composer-skill-description" title={skill.description}>{skill.description}</span>}
+                                    </span>
+                                </button>
+                            ))}
+                            {!skillMatches.length && <div role="status" className="composer-skill-empty">
+                                {skillCatalogError ? 'Не удалось загрузить навыки' : skillCatalog ? 'Навыки не найдены' : 'Загружаем навыки…'}
+                            </div>}
+                        </div>
+                    )}
+                    {attachedFile && attachmentPreviewUrl && (
+                        <div className="composer-image-attachment">
+                            <button type="button" className="composer-image-open" title={attachedFile.name}
+                                aria-label="Открыть прикреплённое изображение" onClick={() => handleImageOpen(attachmentPreviewUrl, attachedFile.name)}>
+                                <img src={attachmentPreviewUrl} alt="" onError={() => setDraftImage(null)} />
+                            </button>
+                            <button type="button" className="composer-image-remove" onClick={handleRemoveFile}
+                                title="Убрать изображение" aria-label="Убрать изображение">
+                                <X size={12} />
+                            </button>
+                        </div>
+                    )}
+                    <div className="vera-workspace-composer-row">
+                        <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className={`vera-workspace-composer-tool ${attachedFile ? 'active' : ''}`}
+                            disabled={!isSessionHydrated}
+                            title="Прикрепить файл"
+                            aria-label="Прикрепить файл"
+                        >
+                            <Plus size={18} />
+                        </button>
+
+                        <input
+                            ref={composerInputRef}
+                            type="text"
+                            value={input}
+                            onChange={(event) => {
+                                setInput(event.currentTarget.value);
+                                setMentionCaret(event.currentTarget.selectionStart);
+                                setSkillIndex(0);
+                            }}
+                            onClick={event => setMentionCaret(event.currentTarget.selectionStart)}
+                            onBlur={() => setMentionCaret(null)}
+                            onKeyUp={event => {
+                                if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+                                    setMentionCaret(event.currentTarget.selectionStart);
+                                }
+                            }}
+                            onKeyDown={event => {
+                                if (!skillMenuOpen || event.nativeEvent.isComposing) return;
+                                if (event.key === 'Escape') {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    setMentionCaret(null);
+                                } else if (skillMatches.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+                                    event.preventDefault();
+                                    const step = event.key === 'ArrowDown' ? 1 : -1;
+                                    setSkillIndex((selectedSkillIndex + step + skillMatches.length) % skillMatches.length);
+                                } else if (skillMatches.length && (event.key === 'Enter' || event.key === 'Tab')) {
+                                    event.preventDefault();
+                                    chooseSkill(skillMatches[selectedSkillIndex]);
+                                }
+                            }}
+                            role="combobox"
+                            aria-label="Сообщение"
+                            aria-autocomplete="list"
+                            aria-expanded={skillMenuOpen}
+                            aria-controls={skillMenuOpen ? skillListId : undefined}
+                            aria-activedescendant={skillMatches.length ? skillListId + '-' + selectedSkillIndex : undefined}
+                            disabled={!isSessionHydrated}
+                            placeholder={!isSessionHydrated
+                                ? "Загрузка предыдущего диалога..."
+                                : modelStarting ? "Сообщение отправится после загрузки модели"
+                                : (attachmentPreviewUrl ? "Спросите об изображении…" : attachedFile ? "Спросите о прикреплённом файле..." : "Написать сообщение...")}
+                            className="vera-workspace-composer-input"
+                        />
+                        {(activeTaskId || speechActive) && (
+                            <button
+                                type="button"
+                                disabled={isStopping}
+                                onClick={activeTaskId ? handleStop : () => {
+                                    agentRef.current?.send({ type: 'voice_stop_speech' });
+                                }}
+                                className="vera-workspace-stop-button"
+                                title={activeTaskId ? 'Остановить ответ' : 'Остановить озвучивание'}
+                                aria-label={activeTaskId ? 'Остановить ответ' : 'Остановить озвучивание'}
+                            >
+                                <Square size={14} fill="currentColor" />
+                            </button>
+                        )}
+                        {isAgentReady && runtimeInfo.model_name && (
+                            <button type="button" className="vera-workspace-runtime-model" title={runtimeInfo.model_path || runtimeInfo.model_name}
+                                onClick={() => openSettingsSection('model')}>{runtimeInfo.model_name.replace(/\.gguf$/i, '')}</button>
+                        )}
+                        {(
+                            <div className="composer-thinking">
+                                <SettingsChoiceMenu
+                                    value={thinkingLevel}
+                                    options={THINKING_LEVELS}
+                                    ariaLabel="Уровень мышления"
+                                    onChange={setThinkingLevel}
+                                />
+                            </div>
+                        )}
+                        <button
+                            type="button"
+                            onClick={toggleVoice}
+                            className="vera-workspace-mic-button"
+                            disabled={voiceStarting || (!agentRuntime?.voiceBackground && !micActive && (!isAgentReady || !isSessionHydrated))}
+                            title={micLabel}
+                            aria-label={micLabel}
+                            aria-pressed={micActive}
+                        >
+                            {micActive ? <Mic size={17} /> : <MicOff size={17} />}
+                        </button>
+                        {!activeTaskId && !speechActive && (
+                            <button type="submit" className="composer-send" title="Отправить" aria-label="Отправить"
+                                disabled={!isSessionHydrated || (!input.trim() && !attachedFile)}>
+                                <ArrowUp size={17} />
+                            </button>
+                        )}
+                    </div>
                 </form>
+                <div className="composer-hints">Enter — отправить <span>·</span> Ctrl + V — вставить <span>·</span> @ — навыки</div>
+                </>}
             </div>
             )}
             <div className="vera-workspace-statusbar no-drag-region">
-                <button
-                    type="button"
-                    className="vera-workspace-status-action"
-                    onClick={() => openSettingsSection('automation')}
-                    title={isAgentReady ? 'Периодические задачи' : 'Доступно после подключения'}
-                    disabled={!isAgentReady}
-                    aria-disabled={!isAgentReady}
-                >
-                    <Clock3 size={11} />
-                    <span>Cron</span>
-                </button>
+
                 <div className="vera-workspace-status-spacer" />
                 <span
                     className="vera-workspace-runtime-version"
                     title={formatAgentRuntimeTitle(agentRuntime)}
                 >
-                    {agentRuntime?.mode === 'full'
+                    {speechActive
+                            ? (agentRuntime?.components.tts.status === 'ready' ? 'Озвучиваю ответ' : 'Готовлю озвучивание…')
+                        : micActive
+                        ? (agentRuntime?.voiceWaitingForName ? 'Жду обращения по имени'
+                            : agentRuntime?.components.audio.status === 'ready' ? 'Слушаю' : 'Запуск микрофона…')
+                        : agentRuntime?.mode === 'full'
                         ? 'Голос + текст'
-                        : (isAgentReady ? 'Текстовый режим' : 'Запуск')}
+                        : modelStarting ? (activeTaskId ? 'Сообщение в очереди · загрузка модели…' : 'Загрузка модели…')
+                        : (isAgentReady ? 'Чат готов' : 'Запуск')}
                 </span>
-                <span className="vera-workspace-runtime-model" title={runtimeInfo.model_path}>
-                    {runtimeInfo.model_name}
-                </span>
-                {llamaUpdate?.update_available && (
-                    <button
+                <button
                         type="button"
                         className={`vera-workspace-update-badge ${llamaUpdating ? 'is-updating' : ''}`}
-                        onClick={installLlamaUpdate}
+                        onClick={llamaUpdate?.update_available ? installLlamaUpdate : checkRustRuntimeRelease}
                         disabled={llamaUpdating}
                         title={llamaUpdating
-                            ? 'Обновление llama.cpp устанавливается'
-                            : `Обновить llama.cpp: b${llamaUpdate.current?.build ?? '?'} -> ${llamaUpdate.latest?.tag || `b${llamaUpdate.latest?.build ?? '?'}`}`}
+                            ? 'Операция обновления llama.cpp выполняется'
+                            : llamaUpdate?.update_available
+                                ? `Установить llama.cpp ${llamaUpdate.latest?.tag || `b${llamaUpdate.latest?.build ?? '?'}`}`
+                                : llamaUpdate?.installed ? 'Перезапустите Vera для применения llama.cpp' : 'Проверить обновления llama.cpp'}
                     >
                         <RefreshCw size={11} />
-                        <span>{llamaUpdating ? 'Обновляю' : (llamaUpdate.latest?.tag || 'llama.cpp')}</span>
+                        <span>{llamaUpdating ? 'Подождите' : llamaUpdate?.installed
+                            ? `Перезапустить · ${llamaUpdate.latest?.tag || 'llama.cpp'}`
+                            : llamaUpdate?.update_available ? `Установить ${llamaUpdate.latest?.tag || 'llama.cpp'}`
+                            : llamaUpdate?.current?.build ? `llama.cpp b${llamaUpdate.current.build}` : 'llama.cpp'}</span>
                     </button>
-                )}
-                <span className="vera-workspace-runtime-version">v{runtimeInfo.version}</span>
+                <span className="vera-workspace-runtime-version">Vera v{runtimeInfo.version}</span>
                 <button
                     type="button"
                     className={`vera-workspace-log-toggle ${logsOpen ? 'active' : ''}`}
@@ -5016,11 +4887,22 @@ function ChatView({
                     <TerminalSquare size={11} />
                 </button>
             </div>
+            {reminderNotice && (
+                <div className="flex items-center justify-between gap-3 border-t px-4 py-2 text-sm" role="status">
+                    <span className="whitespace-pre-line break-words"><strong>{reminderNotice.background ? 'Фоновые задачи' : reminderNotice.timer ? 'Таймер' : 'Напоминание'}</strong> {reminderNotice.message}</span>
+                    <button className="rounded px-2 py-1 hover:opacity-70" aria-label="Закрыть напоминание"
+                        onClick={() => setReminderNotice(null)}>×</button>
+                </div>
+            )}
             </main>
-            {workspacePanelOpen && (
+            {(workspacePanelOpen || workspacePanelOpened) && (
                 <WorkspacePanel
                     mode={workspacePanelMode}
+                    visible={workspacePanelOpen}
                     onModeChange={setWorkspacePanelMode}
+                    session={activeSessionId || ''}
+                    browserVisible={!isSettingsOpen && !projectsOpen && !skillsOpen && !notesOpen && !previewImage}
+                    onClose={() => setWorkspacePanelOpen(false)}
                 />
             )}
             </div>

@@ -1,0 +1,33 @@
+[package]
+name = "vera-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+web-fixtures = []
+
+[dependencies]
+base64 = "0.22"
+cfb = "0.14"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "webp", "tiff"] }
+dom_query = { version = "0.29", default-features = false, features = ["markdown"] }
+encoding_rs = "0.8"
+lopdf = { version = "0.48", default-features = false }
+quick-xml = "0.42"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls-no-alpn"] }
+rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tempfile = "3"
+tokio = { version = "1", features = ["net", "sync", "time", "rt"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper", "Win32_Storage_FileSystem", "Win32_Globalization", "Win32_Media_Multimedia", "Win32_Security", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_JobObjects", "Win32_System_Diagnostics_Debug"] }
+windows = { version = "0.62", features = ["Data_Pdf", "Data_Xml_Dom", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "UI_Notifications", "Win32_Foundation", "Win32_Media_Audio_Endpoints", "Win32_Storage_FileSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Registry", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell"] }

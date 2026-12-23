@@ -1,8 +1,12 @@
 import { useMemo, useState } from 'react';
-import { Archive, Bot, Boxes, FileStack, MoreHorizontal, Pin, Search, StickyNote, Trash2 } from 'lucide-react';
+import { VeraWordmark } from './VeraWordmark';
+import { Archive, Settings, PanelLeft, Plus, BookOpen, FileStack, MoreHorizontal, Pin, Search, StickyNote, Trash2 } from 'lucide-react';
 import type { SessionRecord } from '../services/sessionService';
 
 interface SessionSidebarProps {
+  onHide: () => void;
+  onSettings: () => void;
+  settingsDisabled: boolean;
   sessions: SessionRecord[];
   activeSessionId: string | null;
   workingSessionIds: Set<string>;
@@ -14,7 +18,7 @@ interface SessionSidebarProps {
   onDelete: (session: SessionRecord) => void;
   archiveMode: boolean;
   onArchiveModeChange: (archiveMode: boolean) => void;
-  onSkills: () => void;
+  onSkills?: () => void;
   onProjects: () => void;
   onNotes: () => void;
   activeSection: 'skills' | 'projects' | 'notes' | null;
@@ -29,6 +33,7 @@ function formatAge(timestamp: number): string {
 }
 
 export function SessionSidebar({
+  onHide, onSettings, settingsDisabled,
   sessions,
   activeSessionId,
   workingSessionIds,
@@ -66,7 +71,7 @@ export function SessionSidebar({
   );
 
   const renderRows = (items: SessionRecord[]) => items.map(session => {
-    const active = session.id === activeSessionId;
+    const active = !activeSection && session.id === activeSessionId;
     const working = workingSessionIds.has(session.id) || Boolean(session.active_task_id);
     return (
       <div
@@ -78,7 +83,7 @@ export function SessionSidebar({
           <span className="session-row-copy">
             <span className="session-row-title">
               {session.pinned && <Pin size={11} />}
-              {session.title}
+              <span title={session.title}>{session.title}</span>
             </span>
             <span className="session-row-preview">{session.preview || 'Пустая сессия'}</span>
           </span>
@@ -111,16 +116,25 @@ export function SessionSidebar({
 
   return (
     <aside className="session-sidebar no-drag-region">
-      <div className="session-sidebar-top">
-        <button className="session-icon-button" onClick={() => setSearchOpen(value => !value)} title="Поиск сессий">
-          <Search size={16} />
+      <div className="session-sidebar-top drag-region">
+        <VeraWordmark />
+        <button className="session-icon-button no-drag-region" onClick={onHide} title="Скрыть сессии" aria-label="Скрыть сессии">
+          <PanelLeft size={15} />
         </button>
       </div>
-
-      <button className="session-nav-item session-new-button" onClick={onNew}>
-        <Bot size={17} />
-        Новая сессия
+      <button className={`session-nav-item session-new-button ${!activeSessionId && !archiveMode && !activeSection ? 'active' : ''}`} onClick={onNew}>
+        <Plus size={16} /> Новая сессия
       </button>
+      <button className="session-nav-item" onClick={() => {setSearchOpen(!searchOpen); setQuery('');}}
+        aria-expanded={searchOpen} title="Поиск сессий">
+        <Search size={15} /> Поиск
+      </button>
+      {searchOpen && (
+        <label className="session-search">
+          <input autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="Поиск сессий"
+            onKeyDown={event => { if (event.key === 'Escape') {event.stopPropagation(); setSearchOpen(false); setQuery('');} }} />
+        </label>
+      )}
       <button
         className={`session-nav-item ${archiveMode ? 'active' : ''}`}
         type="button"
@@ -129,13 +143,13 @@ export function SessionSidebar({
         <Archive size={17} /> {archiveMode ? 'Активные' : 'Архив'}
       </button>
 
-      <button
+      {onSkills && <button
         className={`session-nav-item ${activeSection === 'skills' ? 'active' : ''}`}
         type="button"
         onClick={onSkills}
       >
-        <Boxes size={17} /> Skills
-      </button>
+        <BookOpen size={17} /> Навыки
+      </button>}
       <button
         className={`session-nav-item ${activeSection === 'projects' ? 'active' : ''}`}
         type="button"
@@ -152,28 +166,24 @@ export function SessionSidebar({
       </button>
 
       <div className="session-list">
-        {!archiveMode && (
+        {!archiveMode && pinnedSessions.length > 0 && (
           <>
-            <div className="session-section-label">Закрепленные</div>
-            {pinnedSessions.length > 0
-              ? renderRows(pinnedSessions)
-              : <div className="session-pin-hint"><Pin size={12} /> Закрепляйте важные сессии</div>}
+            <div className="session-section-label">Закреплённые</div>
+            {renderRows(pinnedSessions)}
           </>
         )}
         <div className="session-section-label">
           {archiveMode ? 'Архив' : 'Сессии'} <span>{archiveMode ? visibleSessions.length : regularSessions.length}</span>
         </div>
-        {searchOpen && (
-          <label className="session-search">
-            <Search size={13} />
-            <input autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="Поиск сессий" />
-          </label>
-        )}
         {renderRows(archiveMode ? visibleSessions : regularSessions)}
         {visibleSessions.length === 0 && (
-          <div className="session-empty">Сессии не найдены</div>
+          <div className="session-empty">{query ? 'Сессии не найдены' : archiveMode ? 'Архив пуст' : 'Здесь появятся ваши диалоги'}</div>
         )}
       </div>
+      <button className="session-nav-item sidebar-settings" onClick={onSettings} disabled={settingsDisabled}
+        title="Настройки" aria-label="Настройки">
+        <Settings size={16} /> Настройки
+      </button>
     </aside>
   );
 }

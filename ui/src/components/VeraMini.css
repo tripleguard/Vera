@@ -1,0 +1,291 @@
+.vera-widget {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    user-select: none;
+    color: var(--vera-text);
+}
+
+.mini-button {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 144px;
+    cursor: pointer;
+    touch-action: none;
+    background: transparent;
+}
+
+.mini-button:active { cursor: grabbing }
+.mini-button:focus-visible { outline: 2px dashed var(--vera-accent); outline-offset: -3px; border-radius: 40% }
+
+
+/* The source atlas is 6 × 9, each cell 144 × 192. Always preserve its aspect ratio. */
+.mini-art {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+.mini-cell {
+    position: absolute;
+    width: min(100%, 108px);
+    aspect-ratio: 3 / 4;
+    top: 50%;
+    left: 50%;
+    translate: -50% -50%;
+}
+.mini-sprite, .mini-yawn, .mini-sleep-z {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+.mini-sprite {
+    background: url('../assets/vera-mini-v2.webp') no-repeat 0% var(--row, 0%) / 600% 900%;
+}
+.mini-sprite {
+    --row: 0%;
+    --duration: 4.8s;
+    --iterations: infinite;
+    --sequence: vera-mini-idle;
+}
+.mini-shadow {
+    position: absolute;
+    inset: auto 26% 5px;
+    height: 9px;
+    background: #0002;
+    border-radius: 50%;
+}
+.mini-yawn, .mini-sleep-z { display: none }
+/* Music is a self-contained, approved frame animation (144 x 192). No head overlay
+   or CSS deformation; background switches away entirely for work, drag and pause. */
+.vera-widget[data-motion="music"] .mini-sprite {
+    animation: none;
+    background: url('../assets/vera-mini-music.webp') no-repeat center / 100% 100%;
+}
+/* Ephemeral emotions use independent, one-shot approved animated WebP.
+   No gaze overlay, CSS transforms or duplicate raster sprite. */
+.vera-widget[data-motion="puzzled"] .mini-sprite,
+.vera-widget[data-motion="shy"] .mini-sprite {
+    animation: none;
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 100% 100%;
+}
+.vera-widget[data-motion="greet"] .mini-sprite {
+    --duration: 1.44s; --iterations: 1; --sequence: vera-mini-frames;
+    background-image: url('../assets/vera-mini-greet.webp');
+    background-size: 600% 100%;
+}
+/* Select the atlas on the SAME sprite element. Never stack gaze with a pose. */
+.mini-cell[data-look="nw"] { --look-x: 0%; --look-y: 0% }
+.mini-cell[data-look="n"] { --look-x: 50%; --look-y: 0% }
+.mini-cell[data-look="ne"] { --look-x: 100%; --look-y: 0% }
+.mini-cell[data-look="w"] { --look-x: 0%; --look-y: 50% }
+.mini-cell[data-look="e"] { --look-x: 100%; --look-y: 50% }
+.mini-cell[data-look="sw"] { --look-x: 0%; --look-y: 100% }
+.mini-cell[data-look="s"] { --look-x: 50%; --look-y: 100% }
+.mini-cell[data-look="se"] { --look-x: 100%; --look-y: 100% }
+.vera-widget[data-motion="yawn"] .mini-sprite { background-position-x: 60% }
+.vera-widget[data-motion="yawn"] .mini-yawn { display: block }
+.mini-yawn-hand { transform-origin: 55px 110px; visibility: hidden }
+.mini-yawn-mouth {
+    transform-origin: 71.7px 92px;
+    visibility: hidden;
+}
+.vera-widget[data-motion="still"][data-pose="thinking"] .mini-sprite {
+    --row: 75%; --duration: .84s; --sequence: vera-mini-frames;
+}
+.vera-widget[data-motion="still"][data-pose="thinking"] .mini-sprite::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: url('../assets/vera-mini-glasses.svg?no-inline') no-repeat center / 100% 100%;
+}
+.vera-widget[data-motion="still"][data-pose="listening"] .mini-sprite {
+    --row: 87.5%; --duration: 1.85s; --sequence: vera-mini-frames;
+}
+.vera-widget[data-motion="still"][data-pose="speaking"] .mini-sprite {
+    --row: 100%; --duration: .76s; --sequence: vera-mini-frames;
+}
+.vera-widget[data-motion="right"] .mini-sprite {
+    --row: 25%; --duration: .57s; --sequence: vera-mini-frames;
+}
+.vera-widget[data-motion="left"] .mini-sprite {
+    --row: 37.5%; --duration: .57s; --sequence: vera-mini-frames;
+}
+.vera-widget[data-motion="jump"] .mini-sprite {
+    --row: 50%; --duration: .64s; --iterations: 1; --sequence: vera-mini-frames;
+}
+.vera-widget[data-motion="rest"] .mini-sprite {
+    --row: 62.5%; --duration: 2.2s; --sequence: vera-mini-frames;
+}
+
+.vera-widget[data-motion="rest"] .mini-sleep-z { display: block }
+.mini-sleep-z {
+    fill: none;
+    stroke: #f0cfff;
+    stroke-width: 2.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+.mini-sleep-z g:nth-child(1) { --z-delay: -1s }
+.mini-sleep-z g:nth-child(2) { --z-delay: -1.7s }
+.mini-sleep-z g:nth-child(3) { --z-delay: -.3s }
+
+@media (prefers-reduced-motion: no-preference) {
+    .mini-sprite { animation: var(--sequence) var(--duration) step-end var(--iterations) both }
+    .vera-widget[data-motion="music"] .mini-sprite,
+    .vera-widget[data-motion="puzzled"] .mini-sprite,
+    .vera-widget[data-motion="shy"] .mini-sprite { animation: none }
+    .vera-widget[data-motion="jump"] .mini-shadow { animation: vera-mini-lift .64s ease both }
+    .vera-widget[data-motion="rest"] .mini-sleep-z g {
+        animation: vera-mini-sleep-rise 2.1s ease-out var(--z-delay) infinite both;
+    }
+    .vera-widget[data-motion="still"][data-pose="idle"] .mini-cell[data-look] .mini-sprite {
+        animation: none;
+        background: url('../assets/vera-mini-look.webp') no-repeat
+            var(--look-x, 50%) var(--look-y, 50%) / 300% 300%;
+    }
+    .vera-widget[data-motion="yawn"] .mini-sprite {
+        animation: vera-mini-yawn-face 1.8s step-end both, vera-mini-yawn-arm-cut 1.8s step-end both;
+    }
+    .vera-widget[data-motion="yawn"] .mini-yawn-hand { animation: vera-mini-yawn-hand 1.8s step-end both }
+    .vera-widget[data-motion="yawn"] .mini-yawn-mouth { animation: vera-mini-yawn-mouth 1.8s ease-in-out both }
+}
+.vera-widget[data-paused="true"] * { animation-play-state: paused !important }
+@media (prefers-reduced-motion: reduce) {
+    .widget-hide-button, .mini-dock, .mini-dock::before, .mini-dock-buttons { transition: none }
+}
+@keyframes vera-mini-idle {
+    0% { background-position-x: 0% }
+    23% { background-position-x: 20% }
+    49% { background-position-x: 40% }
+    51% { background-position-x: 60% }
+    54% { background-position-x: 80% }
+    67%, 100% { background-position-x: 100% }
+}
+@keyframes vera-mini-frames {
+    0% { background-position-x: 0% }
+    16.666667% { background-position-x: 20% }
+    33.333333% { background-position-x: 40% }
+    50% { background-position-x: 60% }
+    66.666667% { background-position-x: 80% }
+    83.333333%, 100% { background-position-x: 100% }
+}
+@keyframes vera-mini-sleep-rise {
+    0% { opacity: 0; transform: translate(-3px, 6px) }
+    23%, 62% { opacity: 1 }
+    100% { opacity: 0; transform: translate(4px, -10px) }
+}
+@keyframes vera-mini-yawn-arm-cut {
+    0%, 88%, 100% { clip-path: none }
+    16% { clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 69.8%, 33.3% 69.8%, 35.6% 66.3%, 39.9% 60.4%, 38.8% 59%, 0 59%) }
+}
+@keyframes vera-mini-yawn-hand {
+    0%, 88%, 100% { visibility: hidden; transform: rotate(86deg) }
+    16% { visibility: visible; transform: rotate(66deg) }
+    23% { visibility: visible; transform: rotate(40deg) }
+    30% { visibility: visible; transform: rotate(16deg) }
+    37%, 66% { visibility: visible; transform: none }
+    73% { visibility: visible; transform: rotate(18deg) }
+    80% { visibility: visible; transform: rotate(48deg) }
+}
+@keyframes vera-mini-yawn-face {
+    0%, 88%, 100% { background-position-x: 0% }
+    14%, 78% { background-position-x: 40% }
+    24% { background-position-x: 60% }
+}
+@keyframes vera-mini-yawn-mouth {
+    0%, 100% { visibility: hidden; transform: scale(.5, .2) }
+    17% { visibility: visible }
+    47%, 65% { visibility: visible; transform: scale(1) }
+    82% { visibility: visible; transform: scale(.55, .3) }
+}
+@keyframes vera-mini-lift { 48% { transform: scaleX(.57); opacity: .42 } }
+
+.mini-dock {
+    position: absolute;
+    z-index: 2;
+    left: 50%;
+    bottom: 2px;
+    width: 38px;
+    height: 31px;
+    translate: -50% 0;
+    border-radius: 999px;
+    transition: width 180ms ease;
+}
+
+.mini-dock::before {
+    content: '';
+    position: absolute;
+    inset: 10px 5px 12px;
+    border-radius: inherit;
+    background: var(--vera-widget-surface);
+    transition: inset 180ms ease, background 180ms ease;
+}
+
+.mini-dock:is(:hover, :focus-within) { width: 84px }
+.mini-dock:is(:hover, :focus-within)::before {
+    inset: 0;
+    background: color-mix(in srgb, var(--vera-panel-strong) 97%, var(--vera-text));
+    border: 1px solid var(--vera-border-strong);
+}
+
+.mini-dock-buttons {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    opacity: 0;
+    pointer-events: none;
+    transform: scale(.76);
+    transition: opacity 120ms ease, transform 160ms ease;
+}
+
+.mini-dock:is(:hover, :focus-within) .mini-dock-buttons {
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+}
+
+.mini-dock button {
+    display: grid;
+    width: 30px;
+    height: 25px;
+    place-items: center;
+    border-radius: 999px;
+    color: var(--vera-text);
+}
+
+.mini-dock button:is(:hover, :focus-visible) {
+    background: color-mix(in srgb, var(--vera-text) 15%, transparent);
+}
+
+.mini-dock button[aria-pressed="true"] { color: var(--vera-accent) }
+.mini-dock button:disabled { opacity: .45 }
+
+.mini-quick-error {
+    position: absolute;
+    inset: auto 5px 35px;
+    border-radius: 8px;
+    padding: 4px;
+    background: var(--vera-widget-surface);
+    font-size: 10px;
+    text-align: center;
+}
+
+.mini-timer {
+    position: absolute;
+    top: 1px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: var(--vera-widget-surface);
+    border: 1px solid var(--vera-border-strong);
+    border-radius: 12px;
+    padding: 1px 6px;
+    font: bold 12px/15px Consolas, monospace;
+}
+

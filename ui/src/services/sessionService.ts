@@ -39,7 +39,7 @@ export async function listSessions(fetcher: AuthFetch, archived = false, query =
   });
   if (query.trim()) params.set('q', query.trim());
   const data = await expectJson<{ sessions: SessionRecord[] }>(
-    fetcher(`http://127.0.0.1:8000/api/sessions?${params.toString()}`),
+    fetcher(`/api/sessions?${params.toString()}`),
   );
   return data.sessions || [];
 }
@@ -47,7 +47,7 @@ export async function listSessions(fetcher: AuthFetch, archived = false, query =
 export async function getSession(fetcher: AuthFetch, sessionId: string): Promise<SessionRecord | null> {
   try {
     const data = await expectJson<{ session: SessionRecord }>(
-      fetcher(`http://127.0.0.1:8000/api/sessions/${encodeURIComponent(sessionId)}`),
+      fetcher(`/api/sessions/${encodeURIComponent(sessionId)}`),
     );
     return data.session || null;
   } catch {
@@ -57,7 +57,7 @@ export async function getSession(fetcher: AuthFetch, sessionId: string): Promise
 
 export async function createSession(fetcher: AuthFetch): Promise<SessionRecord> {
   const data = await expectJson<{ session: SessionRecord }>(
-    fetcher('http://127.0.0.1:8000/api/sessions', {
+    fetcher('/api/sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ source: 'chat' }),
@@ -66,11 +66,32 @@ export async function createSession(fetcher: AuthFetch): Promise<SessionRecord> 
   return data.session;
 }
 
-export async function loadSessionMessages(fetcher: AuthFetch, sessionId: string): Promise<StoredMessage[]> {
-  const data = await expectJson<{ messages: StoredMessage[] }>(
-    fetcher(`http://127.0.0.1:8000/api/sessions/${encodeURIComponent(sessionId)}/messages`),
+export interface TaskPlanView {
+  goal: string;
+  steps: { title: string; done: boolean }[];
+  resume: boolean;
+  actions: number;
+}
+
+export interface MessagePage {
+  plan?: TaskPlanView | null;
+  messages: StoredMessage[];
+  has_more: boolean;
+  next_before_id: number | null;
+}
+
+export async function loadSessionMessages(fetcher: AuthFetch, sessionId: string, beforeId?: number): Promise<MessagePage> {
+  const params = new URLSearchParams({ limit: '120' });
+  if (beforeId != null) params.set('before_id', String(beforeId));
+  const data = await expectJson<MessagePage>(
+    fetcher(`/api/sessions/${encodeURIComponent(sessionId)}/messages?${params.toString()}`),
   );
-  return data.messages || [];
+  return {
+    ...(data.plan ? { plan: data.plan } : {}),
+    messages: data.messages || [],
+    has_more: Boolean(data.has_more),
+    next_before_id: data.next_before_id ?? null,
+  };
 }
 
 export async function updateSession(
@@ -79,7 +100,7 @@ export async function updateSession(
   patch: Partial<Pick<SessionRecord, 'title' | 'archived' | 'pinned'>>,
 ): Promise<SessionRecord> {
   const data = await expectJson<{ session: SessionRecord }>(
-    fetcher(`http://127.0.0.1:8000/api/sessions/${encodeURIComponent(sessionId)}`, {
+    fetcher(`/api/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
@@ -90,7 +111,7 @@ export async function updateSession(
 
 export async function deleteSession(fetcher: AuthFetch, sessionId: string): Promise<void> {
   await expectJson(
-    fetcher(`http://127.0.0.1:8000/api/sessions/${encodeURIComponent(sessionId)}`, {
+    fetcher(`/api/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
     }),
   );

@@ -1,0 +1,5 @@
+{
+  "identifier": "desktop",
+  "webviews": ["chat", "widget"],
+  "permissions": ["allow-desktop-init", "allow-desktop-window", "core:event:allow-listen", "core:event:allow-unlisten"]
+}

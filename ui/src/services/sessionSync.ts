@@ -2,6 +2,7 @@ export const ACTIVE_SESSION_STORAGE_KEY = 'vera_active_session_id';
 export const SESSIONS_REV_STORAGE_KEY = 'vera_sessions_revision';
 export const ACTIVE_SESSION_EVENT = 'vera-active-session-change';
 export const SESSIONS_REV_EVENT = 'vera-sessions-revision';
+export const SESSION_DELETED_EVENT = 'vera-session-deleted';
 
 export function readActiveSessionId(): string | null {
   const value = localStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SessionSidebar } from './SessionSidebar';
 import {
-  createSession,
   deleteSession,
   listSessions,
   updateSession,
@@ -10,6 +9,7 @@ import {
 import {
   ACTIVE_SESSION_EVENT,
   SESSIONS_REV_EVENT,
+  SESSION_DELETED_EVENT,
   bumpSessionsRevision,
   readActiveSessionId,
   writeActiveSessionId,
@@ -20,8 +20,12 @@ type AuthFetch = (url: RequestInfo, options?: RequestInit) => Promise<Response>;
 const EMPTY_WORKING_SESSION_IDS = new Set<string>();
 
 interface SessionPanelWindowProps {
+  onHide: () => void;
+  onSettings: () => void;
+  settingsDisabled: boolean;
+  onTitle: (value: { id: string; title: string }) => void;
   veraFetch: AuthFetch;
-  onSkills: () => void;
+  onSkills?: () => void;
   onProjects: () => void;
   onNotes: () => void;
   onSessionOpen: () => void;
@@ -30,6 +34,7 @@ interface SessionPanelWindowProps {
 
 export function SessionPanelWindow({
   veraFetch,
+  onHide, onSettings, settingsDisabled, onTitle,
   onSkills,
   onProjects,
   onNotes,
@@ -98,6 +103,11 @@ export function SessionPanelWindow({
     };
   }, [refresh, scheduleRefresh]);
 
+  useEffect(() => {
+    const current = sessions.find(item => item.id === activeSessionId);
+    if (!archiveMode && current) onTitle({ id: current.id, title: current.title });
+  }, [activeSessionId, archiveMode, sessions, onTitle]);
+
   const syncSessions = async () => {
     const next = await listSessions(veraFetch, archiveMode);
     setSessions(next);
@@ -106,20 +116,19 @@ export function SessionPanelWindow({
   };
 
   const handleSelect = async (sessionId: string) => {
+    const selected = sessions.find(item => item.id === sessionId);
+    if (selected) onTitle({ id: sessionId, title: selected.title });
     onSessionOpen();
     setActiveSessionId(sessionId);
     writeActiveSessionId(sessionId);
     bumpSessionsRevision();
   };
 
-  const handleNew = async () => {
+  const handleNew = () => {
     onSessionOpen();
     setArchiveMode(false);
-    const created = await createSession(veraFetch);
-    setActiveSessionId(created.id);
-    writeActiveSessionId(created.id);
-    setSessions(await listSessions(veraFetch, false));
-    bumpSessionsRevision();
+    setActiveSessionId(null);
+    writeActiveSessionId(null);
   };
 
   const handlePatch = async (
@@ -145,6 +154,7 @@ export function SessionPanelWindow({
     setDeletePending(true);
     try {
       await deleteSession(veraFetch, session.id);
+      window.dispatchEvent(new CustomEvent(SESSION_DELETED_EVENT, { detail: session.id }));
       const next = await syncSessions();
       if (activeSessionId === session.id) {
         const nextId = next[0]?.id || null;
@@ -159,13 +169,16 @@ export function SessionPanelWindow({
   };
 
   return (
-    <div className="session-window-shell">
+    <div className="session-window-shell" onKeyDown={event => {
+      if (event.key === 'Escape' && window.innerWidth <= 820 && !event.defaultPrevented) onHide();
+    }}>
       <SessionSidebar
+        onHide={onHide} onSettings={onSettings} settingsDisabled={settingsDisabled}
         sessions={sessions}
         activeSessionId={activeSessionId}
         workingSessionIds={EMPTY_WORKING_SESSION_IDS}
         onSelect={sessionId => { void handleSelect(sessionId); }}
-        onNew={() => { void handleNew(); }}
+        onNew={handleNew}
         onRename={session => {
           const next = window.prompt('Название сессии', session.title)?.trim();
           if (next && next !== session.title) {

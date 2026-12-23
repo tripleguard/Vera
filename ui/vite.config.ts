@@ -18,5 +18,5 @@ export default defineConfig({
         port: 5173,
         strictPort: true,
     },
-    base: './', // Для корректной работы путей в Electron
+    base: './',
 })

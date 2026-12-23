@@ -1,0 +1,305 @@
+//! Task-local working set for project tools. Never promote file contents to instructions.
+use crate::{ModelSettings, Role, ToolGroup, ToolResult};
+use std::time::{Duration, Instant};
+
+pub(crate) struct Budget {
+    pub steps: usize,
+    bytes: usize,
+    start: Instant,
+    stalls: usize,
+}
+
+impl Budget {
+    pub fn new(settings: &ModelSettings, system: &str, context: &[(Role, String)]) -> Self {
+        let ctx = settings.ctx_size;
+        let reply = if settings.max_tokens == 0 {
+            1024
+        } else {
+            settings.max_tokens.min(4096)
+        };
+        // Estimate a byte envelope, reserving room for generation, tool schemas and history.
+        let available = ctx.saturating_sub(reply + settings.thinking_level.tokens() + 384);
+        let prefix = system.len() + context.iter().map(|(_, s)| s.len() + 32).sum::<usize>();
+        let bytes = (available * 2).saturating_sub(prefix).clamp(1500, 24576);
+        let steps = match bytes {
+            0..=2999 => 8,
+            3000..=7999 => 12,
+            8000..=15999 => 20,
+            _ => 32,
+        };
+        Self {
+            steps,
+            bytes,
+            start: Instant::now(),
+            stalls: 0,
+        }
+    }
+
+    // Reserve room for the compact task record and the largest coding schema.
+    pub fn reserve_project(&mut self, ctx: usize) {
+        self.bytes = self.bytes.saturating_sub(1800).max(1200);
+        if ctx < 4096 {
+            self.steps = self.steps.min(8)
+        }
+    }
+    pub fn evidence_bytes(&self) -> usize {
+        self.bytes.saturating_sub(1500)
+    }
+
+    pub fn expired(&self) -> bool {
+        self.start.elapsed() >= Duration::from_secs(30 * 60)
+    }
+
+    pub fn observe(&mut self, result: &ToolResult, used: usize) -> String {
+        self.stalls = if result.outcome == "ok" {
+            0
+        } else {
+            self.stalls + 1
+        };
+        let left = self.steps.saturating_sub(used);
+        let status = result.error_code.unwrap_or(result.outcome);
+        let mut text = format!(
+            "[{status}, шаг {used}/{limit}]\n{}",
+            result.message,
+            limit = self.steps
+        );
+        if left == 0 || self.expired() || self.stalls >= 3 {
+            text.push_str("\nЛимит работы. Подведи итог по фактам и укажи, что осталось.");
+        }
+        text
+    }
+
+    pub fn stop_notice(&self) -> &'static str {
+        if self.stalls >= 3 {
+            "Остановилась после трёх ошибок подряд."
+        } else if self.expired() {
+            "Время на выполнение действий закончилось."
+        } else {
+            "Достигнут предел действий для этой задачи."
+        }
+    }
+
+    pub fn finish(&self, used: usize) -> bool {
+        used >= self.steps || self.expired() || self.stalls >= 3
+    }
+
+    // Account for template framing without serializing every past turn on each iteration.
+    pub fn remind(&self, result: &mut String, note: &str) {
+        let mut note = note.to_owned();
+        shorten(&mut note, (self.bytes / 8).clamp(144, 720));
+        result.push_str("\n");
+        result.push_str(&note);
+    }
+    pub fn fit(&self, groups: &mut Vec<ToolGroup>) {
+        let cost = |g: &ToolGroup| {
+            g.calls
+                .iter()
+                .zip(&g.results)
+                .map(|(call, r)| call.function.arguments.len() + call.id.len() * 2 + 128 + r.len())
+                .sum::<usize>()
+        };
+        let mut total = groups.iter().map(cost).sum::<usize>();
+        if total <= self.bytes {
+            return;
+        }
+        // Keep the tool ID, path and receipt. Large source bodies are available via cat/sed.
+        for group in groups.iter_mut() {
+            for call in &mut group.calls {
+                if call.function.name != "project_write" || call.function.arguments.len() < 768 {
+                    continue;
+                }
+                let Ok(args) = serde_json::from_str::<serde_json::Value>(&call.function.arguments)
+                else {
+                    continue;
+                };
+                let compact=serde_json::json!({"path":args["path"],"content":"[Код сокращён. При необходимости прочитай файл.]" }).to_string();
+                if compact.len() < call.function.arguments.len() {
+                    total -= call.function.arguments.len() - compact.len();
+                    call.function.arguments = compact;
+                }
+                if total <= self.bytes {
+                    return;
+                }
+            }
+        }
+        let older = groups.len().saturating_sub(1);
+        for group in &mut groups[..older] {
+            for result in &mut group.results {
+                let before = result.len();
+                shorten(result, 240);
+                total -= before - result.len();
+            }
+            if total <= self.bytes {
+                return;
+            }
+        }
+        // Remove only complete exchanges. Keep the latest response and the original user goal.
+        let mut discard = 0;
+        while total > self.bytes && discard + 1 < groups.len() {
+            total -= cost(&groups[discard]);
+            discard += 1
+        }
+        groups.drain(..discard);
+        if total > self.bytes {
+            let recent = groups.last_mut().unwrap();
+            let payload = recent.results.iter().map(String::len).sum::<usize>();
+            let per = self.bytes.saturating_sub(total - payload) / recent.results.len().max(1);
+            for result in &mut recent.results {
+                shorten(result, per.max(120))
+            }
+        }
+    }
+}
+
+fn shorten(s: &mut String, n: usize) {
+    if s.len() <= n {
+        return;
+    }
+    let mut head = n * 2 / 3 - 8;
+    let mut tail = s.len() - n / 3 + 8;
+    while !s.is_char_boundary(head) {
+        head -= 1
+    }
+    while !s.is_char_boundary(tail) {
+        tail += 1
+    }
+    s.replace_range(head..tail, "\n[…]\n");
+}
+
+pub fn recoverable(result: &ToolResult, coding: bool) -> bool {
+    retryable(result)
+        || coding
+            && matches!(
+                result.error_code,
+                Some(
+                    "bash_failed"
+                        | "powershell_failed"
+                        | "project_input"
+                        | "project_ambiguous"
+                        | "project_conflict"
+                        | "preview_resource"
+                        | "preview_failed"
+                        | "preview_empty"
+                        | "browser_load_failed"
+                )
+            )
+}
+fn retryable(result: &ToolResult) -> bool {
+    matches!(
+        result.error_code,
+        Some("file_missing" | "invalid_command" | "file_limit" | "repeated_call" | "no_match")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{FunctionCall, ToolCall};
+    #[test]
+    fn bounded_evidence_preserves_complete_exchanges() {
+        let mut b = Budget::new(&ModelSettings::default(), "", &[]);
+        b.bytes = 2200;
+        let mut groups = Vec::new();
+        for n in 0..30 {
+            let call = ToolCall {
+                id: n.to_string(),
+                kind: "function",
+                function: FunctionCall {
+                    name: "bash".into(),
+                    arguments: "{}".into(),
+                },
+            };
+            groups.push(ToolGroup {
+                calls: vec![call],
+                results: vec![format!("начало{}конец{n}", "я".repeat(700))],
+            });
+            b.fit(&mut groups);
+            assert!(groups.len() <= 3);
+            assert!(groups.iter().all(|g| g.calls.len() == g.results.len()
+                && g.results[0].ends_with(&g.calls[0].id)
+                && g.results[0].starts_with("начало")));
+            assert_eq!(
+                groups.last().unwrap().results[0].len(),
+                1400 + 22 + n.to_string().len()
+            );
+        }
+    }
+    #[test]
+    fn small_context_keeps_verified_paths_after_eviction() {
+        let settings = ModelSettings {
+            ctx_size: 2048,
+            max_tokens: 700,
+            ..Default::default()
+        };
+        let mut budget = Budget::new(&settings, "", &[]);
+        budget.reserve_project(settings.ctx_size);
+        let mut log = crate::autonomy::Journal::default();
+        let mut groups = Vec::new();
+        for n in 0..budget.steps {
+            let args = serde_json::json!({"path":format!("page{n}.js"),"content":"x".repeat(9000)});
+            log.record(crate::Tool::Write, &args, &ToolResult::ok("saved".into()));
+            let call = ToolCall {
+                id: n.to_string(),
+                kind: "function",
+                function: FunctionCall {
+                    name: "project_write".into(),
+                    arguments: args.to_string(),
+                },
+            };
+            groups.push(ToolGroup {
+                calls: vec![call],
+                results: vec!["saved".into()],
+            });
+            budget.fit(&mut groups);
+        }
+        assert!(groups.len() < budget.steps);
+        let last = groups.last_mut().unwrap();
+        assert_eq!(last.calls[0].id, "7");
+        budget.remind(
+            &mut last.results[0],
+            &log.summary(Some(&crate::plan::Stage::Site)),
+        );
+        assert!(last.results[0].contains("page0.js"));
+        assert!(last.results[0].contains("браузер"));
+        assert!(groups
+            .iter()
+            .all(|g| g.calls[0].function.arguments.len() < 768));
+    }
+
+    #[test]
+    fn step_budget_scales_with_room_for_observations() {
+        for (ctx_size, expected) in [(2048, 8), (4096, 12), (8192, 20), (32768, 32)] {
+            let settings = ModelSettings {
+                ctx_size,
+                max_tokens: 1024,
+                ..Default::default()
+            };
+            let budget = Budget::new(&settings, &"s".repeat(900), &[]);
+            assert_eq!(budget.steps, expected);
+            assert!(budget.finish(expected));
+            assert!(!budget.finish(expected - 1));
+        }
+    }
+
+    #[test]
+    fn consecutive_failures_and_time_are_independent_limits() {
+        let mut b = Budget::new(&ModelSettings::default(), "", &[]);
+        let err = ToolResult::error("file_missing", "x");
+        for i in 1..=2 {
+            b.observe(&err, i);
+        }
+        b.observe(&ToolResult::ok("ok".into()), 3);
+        b.observe(&err, 4);
+        assert!(!b.finish(4));
+        b.observe(&err, 5);
+        b.observe(&err, 6);
+        assert!(b.finish(6));
+        b.start -= Duration::from_secs(1801);
+        assert!(b.expired());
+        assert!(!retryable(&ToolResult::error("denied", "x")));
+        assert!(!retryable(&ToolResult::partial(
+            "runner_unknown",
+            "x".into()
+        )));
+    }
+}

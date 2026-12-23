@@ -3,201 +3,120 @@
 @tailwind utilities;
 
 :root {
-    --vera-bg: #101114;
-    --vera-bg-soft: #151922;
-    --vera-panel: rgba(20, 24, 32, 0.92);
-    --vera-panel-strong: rgba(24, 30, 40, 0.96);
-    --vera-widget-surface: #181e28;
-    --vera-panel-muted: rgba(255, 255, 255, 0.055);
-    --vera-border: rgba(255, 255, 255, 0.12);
-    --vera-border-strong: rgba(255, 255, 255, 0.2);
-    --vera-text: #f4f7fb;
-    --vera-muted: rgba(244, 247, 251, 0.62);
-    --vera-faint: rgba(244, 247, 251, 0.34);
-    --vera-accent: #67d4ff;
-    --vera-accent-2: #f6c76e;
-    --vera-user: rgba(103, 212, 255, 0.16);
-    --vera-assistant: rgba(255, 255, 255, 0.065);
-    --vera-shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
-    --vera-workspace-shell-bg: #171b22;
-    --vera-workspace-main-bg: #1c212a;
-    --vera-workspace-sidebar-bg: #151a22;
-    --vera-workspace-panel-soft: #1f2630;
-    --vera-workspace-line: #2a3240;
-    --vera-workspace-title: #e8edf7;
-    --vera-workspace-text: #b8c2d4;
-    --vera-workspace-subtle: #8f9bb0;
-    --vera-workspace-accent: #8cb7ff;
-    --vera-workspace-hover: #222a36;
-    --vera-workspace-active: #253752;
-    --vera-workspace-input-bg: #1a2028;
-    --vera-workspace-input-line: #31445f;
-    --vera-workspace-shadow: 0 18px 55px rgba(0, 0, 0, 0.34);
+    color-scheme: dark;
+    --vera-workspace-main-bg: #181818;
+    --vera-workspace-sidebar-bg: #141414;
+    --vera-workspace-panel-soft: #202020;
+    --vera-workspace-line: #313131;
+    --vera-workspace-title: #f2f1ee;
+    --vera-workspace-text: #d5d4d1;
+    --vera-workspace-subtle: #a3a29f;
+    --vera-workspace-accent: #e4e2dc;
+    --vera-workspace-hover: #252525;
+    --vera-workspace-active: #30302f;
+    --vera-workspace-input-bg: #222222;
+    --vera-workspace-input-line: #41413f;
 }
 
 :root[data-vera-theme="daylight"] {
-    --vera-bg: #eef2f7;
-    --vera-bg-soft: #f7f8fb;
-    --vera-panel: rgba(255, 255, 255, 0.92);
-    --vera-panel-strong: rgba(255, 255, 255, 0.98);
-    --vera-widget-surface: #ffffff;
-    --vera-panel-muted: rgba(15, 23, 42, 0.045);
-    --vera-border: rgba(15, 23, 42, 0.12);
-    --vera-border-strong: rgba(37, 99, 235, 0.28);
-    --vera-text: #172033;
-    --vera-muted: rgba(23, 32, 51, 0.62);
-    --vera-faint: rgba(23, 32, 51, 0.36);
-    --vera-accent: #2563eb;
-    --vera-accent-2: #10b981;
-    --vera-user: rgba(37, 99, 235, 0.12);
-    --vera-assistant: rgba(255, 255, 255, 0.88);
-    --vera-shadow: 0 24px 80px rgba(31, 41, 55, 0.16);
-    --vera-workspace-shell-bg: #f5f5f7;
-    --vera-workspace-main-bg: #fbfbfc;
-    --vera-workspace-sidebar-bg: #f2f3f6;
-    --vera-workspace-panel-soft: #ffffff;
-    --vera-workspace-line: #d7dce6;
-    --vera-workspace-title: #1f2937;
-    --vera-workspace-text: #566178;
-    --vera-workspace-subtle: #8d98aa;
-    --vera-workspace-accent: #0963ed;
-    --vera-workspace-hover: #edf2f9;
-    --vera-workspace-active: #dbe8ff;
-    --vera-workspace-input-bg: #ffffff;
-    --vera-workspace-input-line: #cfe0ff;
-    --vera-workspace-shadow: 0 18px 55px rgba(53, 76, 112, 0.16);
+    color-scheme: light;
+    --vera-workspace-main-bg: #ffffff;
+    --vera-workspace-sidebar-bg: #f6f6f5;
+    --vera-workspace-panel-soft: #fafaf9;
+    --vera-workspace-line: #e5e5e3;
+    --vera-workspace-title: #20201f;
+    --vera-workspace-text: #393938;
+    --vera-workspace-subtle: #6b6b68;
+    --vera-workspace-accent: #292927;
+    --vera-workspace-hover: #eeeeed;
+    --vera-workspace-active: #e6e6e3;
+    --vera-workspace-input-bg: #fdfdfc;
+    --vera-workspace-input-line: #d5d5d2;
 }
 
 :root[data-vera-theme="terminal"] {
-    --vera-bg: #020403;
-    --vera-bg-soft: #07110c;
-    --vera-panel: rgba(4, 14, 9, 0.94);
-    --vera-panel-strong: rgba(7, 20, 13, 0.98);
-    --vera-widget-surface: #07140d;
-    --vera-panel-muted: rgba(68, 255, 138, 0.055);
-    --vera-border: rgba(68, 255, 138, 0.18);
-    --vera-border-strong: rgba(68, 255, 138, 0.35);
-    --vera-text: #d9ffe8;
-    --vera-muted: rgba(217, 255, 232, 0.58);
-    --vera-faint: rgba(217, 255, 232, 0.32);
-    --vera-accent: #44ff8a;
-    --vera-accent-2: #f5d06f;
-    --vera-user: rgba(68, 255, 138, 0.13);
-    --vera-assistant: rgba(217, 255, 232, 0.055);
-    --vera-shadow: 0 24px 80px rgba(0, 0, 0, 0.6);
-    --vera-workspace-shell-bg: #07100b;
-    --vera-workspace-main-bg: #09140e;
-    --vera-workspace-sidebar-bg: #040b07;
-    --vera-workspace-panel-soft: #0d1711;
-    --vera-workspace-line: #1e3e2d;
-    --vera-workspace-title: #d9ffe8;
-    --vera-workspace-text: #9fd5b3;
-    --vera-workspace-subtle: #77a68b;
-    --vera-workspace-accent: #44ff8a;
-    --vera-workspace-hover: #112118;
-    --vera-workspace-active: #173122;
-    --vera-workspace-input-bg: #0a130e;
-    --vera-workspace-input-line: #2c6f48;
-    --vera-workspace-shadow: 0 18px 55px rgba(0, 0, 0, 0.45);
+    color-scheme: dark;
+    --vera-workspace-main-bg: #121614;
+    --vera-workspace-sidebar-bg: #0e110f;
+    --vera-workspace-panel-soft: #1b211e;
+    --vera-workspace-line: #2d3831;
+    --vera-workspace-title: #e5ece6;
+    --vera-workspace-text: #cad5cd;
+    --vera-workspace-subtle: #96a89c;
+    --vera-workspace-accent: #abc7ac;
+    --vera-workspace-hover: #222a25;
+    --vera-workspace-active: #29362d;
+    --vera-workspace-input-bg: #1a201d;
+    --vera-workspace-input-line: #3e4c42;
 }
 
 :root[data-vera-theme="sakura"] {
-    --vera-bg: #fff1f6;
-    --vera-bg-soft: #fff7fa;
-    --vera-panel: rgba(255, 255, 255, 0.92);
-    --vera-panel-strong: rgba(255, 255, 255, 0.98);
-    --vera-widget-surface: #ffffff;
-    --vera-panel-muted: rgba(217, 70, 127, 0.06);
-    --vera-border: rgba(102, 43, 68, 0.13);
-    --vera-border-strong: rgba(217, 70, 127, 0.26);
-    --vera-text: #352632;
-    --vera-muted: rgba(53, 38, 50, 0.62);
-    --vera-faint: rgba(53, 38, 50, 0.36);
-    --vera-accent: #d9467f;
-    --vera-accent-2: #2aa6a1;
-    --vera-user: rgba(217, 70, 127, 0.12);
-    --vera-assistant: rgba(255, 255, 255, 0.86);
-    --vera-shadow: 0 24px 80px rgba(91, 37, 61, 0.15);
-    --vera-workspace-shell-bg: #fff5f8;
-    --vera-workspace-main-bg: #fffbfd;
-    --vera-workspace-sidebar-bg: #fff1f6;
-    --vera-workspace-panel-soft: #ffffff;
-    --vera-workspace-line: #eccedb;
-    --vera-workspace-title: #3f2a36;
-    --vera-workspace-text: #705565;
-    --vera-workspace-subtle: #9b7a8b;
-    --vera-workspace-accent: #d9467f;
-    --vera-workspace-hover: #fdebf3;
-    --vera-workspace-active: #ffdbe8;
-    --vera-workspace-input-bg: #ffffff;
-    --vera-workspace-input-line: #f1b7cc;
-    --vera-workspace-shadow: 0 18px 55px rgba(91, 37, 61, 0.14);
+    color-scheme: light;
+    --vera-workspace-main-bg: #fffaf8;
+    --vera-workspace-sidebar-bg: #f8efee;
+    --vera-workspace-panel-soft: #fdf4f3;
+    --vera-workspace-line: #eadeda;
+    --vera-workspace-title: #342b2c;
+    --vera-workspace-text: #4e4143;
+    --vera-workspace-subtle: #796568;
+    --vera-workspace-accent: #8f4e60;
+    --vera-workspace-hover: #f6e9e9;
+    --vera-workspace-active: #f1e0e1;
+    --vera-workspace-input-bg: #fffdfb;
+    --vera-workspace-input-line: #e2cece;
 }
 
 :root[data-vera-theme="graphite"] {
-    --vera-bg: #17191d;
-    --vera-bg-soft: #1e2329;
-    --vera-panel: rgba(31, 36, 43, 0.92);
-    --vera-panel-strong: rgba(35, 41, 49, 0.96);
-    --vera-widget-surface: #232931;
-    --vera-panel-muted: rgba(245, 159, 90, 0.07);
-    --vera-border: rgba(226, 232, 240, 0.13);
-    --vera-border-strong: rgba(245, 159, 90, 0.32);
-    --vera-text: #f3f4f6;
-    --vera-muted: rgba(243, 244, 246, 0.6);
-    --vera-faint: rgba(243, 244, 246, 0.34);
-    --vera-accent: #f59f5a;
-    --vera-accent-2: #8ecae6;
-    --vera-user: rgba(245, 159, 90, 0.15);
-    --vera-assistant: rgba(255, 255, 255, 0.06);
-    --vera-shadow: 0 24px 80px rgba(0, 0, 0, 0.5);
-    --vera-workspace-shell-bg: #1c2027;
-    --vera-workspace-main-bg: #232831;
-    --vera-workspace-sidebar-bg: #171b21;
-    --vera-workspace-panel-soft: #262d38;
-    --vera-workspace-line: #343d4b;
-    --vera-workspace-title: #f3f4f6;
-    --vera-workspace-text: #bac0cb;
-    --vera-workspace-subtle: #949da9;
-    --vera-workspace-accent: #f59f5a;
-    --vera-workspace-hover: #2a313d;
-    --vera-workspace-active: #3b3530;
-    --vera-workspace-input-bg: #20252d;
-    --vera-workspace-input-line: #81593c;
-    --vera-workspace-shadow: 0 18px 55px rgba(0, 0, 0, 0.34);
+    color-scheme: dark;
+    --vera-workspace-main-bg: #242526;
+    --vera-workspace-sidebar-bg: #1e1f20;
+    --vera-workspace-panel-soft: #2b2c2d;
+    --vera-workspace-line: #3d3e40;
+    --vera-workspace-title: #f1efeb;
+    --vera-workspace-text: #d9d8d6;
+    --vera-workspace-subtle: #aca9a4;
+    --vera-workspace-accent: #e1be91;
+    --vera-workspace-hover: #303132;
+    --vera-workspace-active: #3b3b3b;
+    --vera-workspace-input-bg: #2d2e30;
+    --vera-workspace-input-line: #505052;
 }
 
 :root[data-vera-theme="aurora"] {
-    --vera-bg: #08151a;
-    --vera-bg-soft: #0b1d23;
-    --vera-panel: rgba(10, 29, 35, 0.93);
-    --vera-panel-strong: rgba(13, 35, 42, 0.97);
-    --vera-widget-surface: #102a31;
-    --vera-panel-muted: rgba(94, 234, 212, 0.07);
-    --vera-border: rgba(148, 225, 219, 0.15);
-    --vera-border-strong: rgba(167, 139, 250, 0.34);
-    --vera-text: #edfffb;
-    --vera-muted: rgba(237, 255, 251, 0.62);
-    --vera-faint: rgba(237, 255, 251, 0.34);
-    --vera-accent: #5eead4;
-    --vera-accent-2: #a78bfa;
-    --vera-user: rgba(94, 234, 212, 0.14);
-    --vera-assistant: rgba(167, 139, 250, 0.07);
-    --vera-shadow: 0 24px 80px rgba(0, 0, 0, 0.52);
-    --vera-workspace-shell-bg: #08151a;
-    --vera-workspace-main-bg: #0c1d23;
-    --vera-workspace-sidebar-bg: #071217;
-    --vera-workspace-panel-soft: #10262d;
-    --vera-workspace-line: #24434a;
-    --vera-workspace-title: #edfffb;
-    --vera-workspace-text: #b9d9d5;
-    --vera-workspace-subtle: #83aaa7;
-    --vera-workspace-accent: #5eead4;
-    --vera-workspace-hover: #153139;
-    --vera-workspace-active: #193a42;
-    --vera-workspace-input-bg: #0d2228;
-    --vera-workspace-input-line: #376c6a;
-    --vera-workspace-shadow: 0 18px 55px rgba(0, 0, 0, 0.4);
+    color-scheme: dark;
+    --vera-workspace-main-bg: #192027;
+    --vera-workspace-sidebar-bg: #151b21;
+    --vera-workspace-panel-soft: #212a33;
+    --vera-workspace-line: #323e49;
+    --vera-workspace-title: #ecf1f5;
+    --vera-workspace-text: #cbd5de;
+    --vera-workspace-subtle: #99a9b7;
+    --vera-workspace-accent: #abc6da;
+    --vera-workspace-hover: #26313a;
+    --vera-workspace-active: #303f4b;
+    --vera-workspace-input-bg: #202932;
+    --vera-workspace-input-line: #43525e;
+}
+
+:root {
+    --vera-bg: var(--vera-workspace-main-bg);
+    --setting-accent: #568aeb;
+    --vera-bg-soft: var(--vera-workspace-sidebar-bg);
+    --vera-panel: var(--vera-workspace-main-bg);
+    --vera-panel-strong: var(--vera-workspace-panel-soft);
+    --vera-panel-muted: var(--vera-workspace-hover);
+    --vera-widget-surface: var(--vera-panel-strong);
+    --vera-border: var(--vera-workspace-line);
+    --vera-border-strong: var(--vera-workspace-input-line);
+    --vera-text: var(--vera-workspace-title);
+    --vera-muted: var(--vera-workspace-subtle);
+    --vera-faint: var(--vera-muted);
+    --vera-accent: var(--vera-workspace-accent);
+    --vera-accent-2: var(--vera-accent);
+    --vera-user: var(--vera-workspace-hover);
+    --vera-assistant: transparent;
+    --vera-workspace-shell-bg: var(--vera-bg);
+    --conversation-width: 716px;
 }
 
 html,
@@ -208,11 +127,18 @@ body,
     height: 100%;
     margin: 0;
     overflow: hidden;
-    border-radius: 20px;
+    border-radius: 0;
+}
+
+html.vera-chat-root,
+html.vera-chat-root body,
+html.vera-chat-root #root {
+    background: var(--vera-workspace-shell-bg);
 }
 
 body {
     color: var(--vera-text);
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 }
 
 .vera-shell {
@@ -220,23 +146,12 @@ body {
     border-color: var(--vera-border);
     border-radius: 18px;
     color: var(--vera-text);
-    box-shadow: var(--vera-shadow);
 }
 
 .settings-overlay {
     border-radius: inherit;
     overflow: hidden;
-}
-
-.vera-widget {
-    background: var(--vera-widget-surface);
-    border-radius: 20px;
-    color: var(--vera-text);
-    box-shadow: none;
-}
-
-.vera-widget:hover {
-    background: var(--vera-widget-surface);
+    z-index: 80;
 }
 
 .widget-hide-button {
@@ -286,15 +201,11 @@ body {
 
 .vera-shell form:focus-within {
     border-color: var(--vera-border-strong);
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--vera-accent) 42%, transparent);
 }
 
 .session-window-shell {
     height: 100vh;
-    padding: 12px 12px 12px 0;
-    background:
-        radial-gradient(circle at 18% 18%, color-mix(in srgb, var(--vera-accent) 18%, transparent), transparent 24%),
-        linear-gradient(180deg, color-mix(in srgb, var(--vera-panel-strong) 94%, transparent), color-mix(in srgb, var(--vera-panel) 96%, transparent));
+    background: var(--vera-bg-soft);
 }
 
 .session-window-shell .session-sidebar {
@@ -306,7 +217,6 @@ body {
     border-right: 1px solid var(--vera-border);
     border-radius: 0 20px 20px 0;
     overflow: hidden;
-    box-shadow: var(--vera-shadow);
 }
 
 .session-sidebar {
@@ -319,57 +229,6 @@ body {
     border-left: 1px solid var(--vera-border);
     background: color-mix(in srgb, var(--vera-bg-soft) 82%, var(--vera-panel));
     color: var(--vera-text);
-}
-
-.chat-empty-stage {
-    position: relative;
-    display: flex;
-    min-height: 100%;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
-    border-radius: 22px;
-    background:
-        radial-gradient(circle at 50% 36%, rgba(255, 255, 255, 0.1), transparent 30%),
-        radial-gradient(circle at 18% 48%, color-mix(in srgb, var(--vera-accent) 14%, transparent), transparent 18%),
-        linear-gradient(180deg, color-mix(in srgb, var(--vera-panel-strong) 84%, transparent), color-mix(in srgb, var(--vera-panel) 96%, transparent));
-}
-
-.chat-empty-stage.light {
-    background:
-        radial-gradient(circle at 50% 36%, rgba(255, 255, 255, 0.92), transparent 30%),
-        radial-gradient(circle at 18% 48%, rgba(37, 99, 235, 0.16), transparent 16%),
-        linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(247, 248, 251, 0.98));
-}
-
-.chat-empty-copy {
-    position: relative;
-    z-index: 1;
-    max-width: 680px;
-    padding: 2rem;
-    text-align: center;
-}
-
-.chat-empty-copy h1 {
-    margin: 1rem 0 0.75rem;
-    color: color-mix(in srgb, var(--vera-text) 88%, #0f172a);
-    font-family: Georgia, "Times New Roman", serif;
-    font-size: clamp(3.6rem, 8vw, 5.6rem);
-    font-weight: 700;
-    letter-spacing: 0.02em;
-    line-height: 0.95;
-}
-
-.chat-empty-stage.light .chat-empty-copy h1 {
-    color: #163a88;
-}
-
-.chat-empty-copy p {
-    margin: 0 auto;
-    max-width: 540px;
-    color: var(--vera-muted);
-    font-size: 1.02rem;
-    line-height: 1.7;
 }
 
 .session-section-label {
@@ -399,35 +258,6 @@ body {
 .session-row-menu:hover {
     background: color-mix(in srgb, var(--vera-text) 7%, transparent);
     color: var(--vera-text);
-}
-
-.session-new-button {
-    display: flex;
-    align-items: center;
-    gap: 0.55rem;
-    margin: 0 0.75rem 0.7rem;
-    border: 1px solid var(--vera-border);
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--vera-accent) 9%, transparent);
-    padding: 0.58rem 0.68rem;
-    color: var(--vera-text);
-    font-size: 0.78rem;
-    font-weight: 600;
-    text-align: left;
-    transition: background 100ms ease, border-color 100ms ease;
-}
-
-.session-new-button:hover {
-    border-color: var(--vera-border-strong);
-    background: color-mix(in srgb, var(--vera-accent) 14%, transparent);
-}
-
-.session-new-button kbd {
-    margin-left: auto;
-    color: var(--vera-faint);
-    font-family: inherit;
-    font-size: 0.58rem;
-    font-weight: 500;
 }
 
 .session-search {
@@ -504,24 +334,20 @@ body {
     width: 0.28rem;
     height: 0.28rem;
     border-radius: 999px;
-    background: var(--vera-faint);
+    background: transparent;
 }
 
 .session-status-dot.working {
     width: 0.38rem;
     height: 0.38rem;
     background: var(--vera-accent);
-    box-shadow: 0 0 0.6rem color-mix(in srgb, var(--vera-accent) 58%, transparent);
-    animation: session-pulse 1.4s ease-in-out infinite;
 }
 
 .session-status-dot.error {
     background: #ef4444;
 }
 
-@keyframes session-pulse {
-    50% { opacity: 0.4; transform: scale(0.78); }
-}
+.session-row-title > span { overflow: hidden; text-overflow: ellipsis; }
 
 .session-row-copy,
 .session-row-title,
@@ -587,7 +413,6 @@ body {
     border-radius: 8px;
     background: var(--vera-panel-strong);
     padding: 0.3rem;
-    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.3);
 }
 
 .session-context-menu button {
@@ -628,7 +453,6 @@ body {
     background: var(--vera-workspace-panel-soft);
     padding: 18px;
     color: var(--vera-workspace-text);
-    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.38);
 }
 
 .session-delete-confirm strong {
@@ -676,27 +500,30 @@ body {
 }
 
 .session-empty {
-    margin: 0.5rem;
-    border: 1px dashed var(--vera-border);
-    border-radius: 8px;
-    padding: 0.85rem;
-    color: var(--vera-faint);
-    font-size: 0.72rem;
-    text-align: center;
+    padding: 4px 8px;
+    font-size: 12px;
+    color: var(--vera-muted);
 }
 
 .message-bubble {
-    border-color: var(--vera-border) !important;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    font-size: 15px;
+    line-height: 1.65;
 }
 
 .message-bubble.role-user {
-    background: var(--vera-user) !important;
-    color: var(--vera-text) !important;
+    max-width: 85%;
+    border-radius: 14px;
+    background: var(--vera-user);
+    padding: 9px 14px;
 }
 
 .user-message-stack {
     display: flex;
-    max-width: min(78vw, 620px);
+    width: 100%;
+    min-width: 0;
     align-items: flex-end;
     flex-direction: column;
     gap: 10px;
@@ -718,125 +545,93 @@ body {
     border-radius: 14px;
     background: var(--vera-workspace-panel-soft);
     object-fit: cover;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
-}
-
-.user-message-file {
-    display: flex;
-    width: min(420px, 68vw);
-    min-width: 250px;
-    align-items: center;
-    gap: 11px;
-    border: 1px solid var(--vera-workspace-line);
-    border-radius: 18px;
-    background: color-mix(in srgb, var(--vera-workspace-panel-soft) 96%, transparent);
-    padding: 11px 13px;
-}
-
-.user-message-file.light {
-    background: #ffffff;
-}
-
-.user-message-file-icon {
-    display: inline-flex;
-    width: 42px;
-    height: 42px;
-    flex: 0 0 42px;
-    align-items: center;
-    justify-content: center;
-    border-radius: 10px;
-    background: color-mix(in srgb, var(--vera-workspace-accent) 17%, transparent);
-    color: var(--vera-workspace-accent);
 }
 
 .user-message-text {
-    max-width: min(580px, 74vw);
-    border: 1px solid color-mix(in srgb, var(--vera-workspace-line) 80%, transparent);
-    border-radius: 22px;
-    background: color-mix(in srgb, var(--vera-workspace-text) 9%, var(--vera-workspace-panel-soft));
-    padding: 12px 18px;
-    color: var(--vera-workspace-title);
-    font-size: 14px;
-    font-weight: 600;
-    line-height: 1.45;
+    width: fit-content;
+    min-width: 0;
+    max-width: min(100%, max(50%, 260px));
+    user-select: text;
+    cursor: text;
+    white-space: pre-wrap;
+    padding: 11px 15px;
+    border-radius: 13px;
+    border: 1px solid var(--vera-border);
+    background: var(--vera-bg-soft);
+    color: var(--vera-text);
+    font-size: 15px;
+    line-height: 1.55;
     overflow-wrap: anywhere;
 }
-
-.user-message-text.light {
-    background: #e8edf4;
-    color: #172033;
-}
-
 .message-bubble.role-assistant {
-    background: var(--vera-assistant) !important;
-    color: color-mix(in srgb, var(--vera-text) 92%, transparent) !important;
+    width: 100%;
+    color: var(--vera-text);
 }
-
 .message-bubble.role-system {
-    background: color-mix(in srgb, var(--vera-accent) 8%, transparent) !important;
-    color: var(--vera-muted) !important;
+    padding: 3px 12px;
+    border-inline-start: 2px solid var(--vera-border-strong);
+    color: var(--vera-muted);
+    font-size: 13px;
 }
 
 .assistant-speed-meter {
     margin-top: 8px;
     color: var(--vera-workspace-subtle);
-    font-size: 10px;
+    font-size: 11px;
     line-height: 1;
     text-align: right;
     user-select: none;
 }
 
 .image-preview-overlay {
-    position: absolute;
-    z-index: 60;
+    position: fixed;
     inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: rgba(4, 8, 14, 0.82);
-    backdrop-filter: blur(10px);
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 48px 20px 20px;
+    border: 0;
+    overflow: hidden;
+    background: rgba(4, 8, 14, 0.88);
+}
+
+.image-preview-overlay[open] {
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    place-items: center;
+}
+
+.image-preview-overlay::backdrop {
+    background: transparent;
 }
 
 .image-preview-overlay img {
-    max-width: min(92vw, 1180px);
-    max-height: 86vh;
-    border: 1px solid color-mix(in srgb, var(--vera-workspace-line) 80%, transparent);
-    border-radius: 10px;
+    display: block;
+    max-width: 100%;
+    max-height: 100%;
+    min-width: 0;
+    min-height: 0;
     object-fit: contain;
-    box-shadow: 0 26px 80px rgba(0, 0, 0, 0.45);
-}
-
-.image-preview-close,
-.image-preview-copy {
-    position: absolute;
-    z-index: 61;
-    border: 1px solid color-mix(in srgb, var(--vera-workspace-line) 80%, transparent);
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--vera-workspace-panel-soft) 92%, transparent);
-    color: var(--vera-workspace-text);
 }
 
 .image-preview-close {
-    top: 16px;
-    right: 16px;
-    display: inline-flex;
-    width: 34px;
-    height: 34px;
-    align-items: center;
-    justify-content: center;
-}
-
-.image-preview-copy {
-    right: 58px;
-    bottom: 18px;
-    padding: 8px 12px;
-    font-size: 12px;
+    position: absolute;
+    top: 10px;
+    right: 12px;
+    display: grid;
+    width: 36px;
+    height: 36px;
+    place-items: center;
+    border-radius: 8px;
+    color: #fff;
 }
 
 .image-preview-close:hover,
-.image-preview-copy:hover {
-    border-color: var(--vera-workspace-accent);
-    color: var(--vera-workspace-accent);
+.image-preview-close:focus-visible {
+    background: rgba(255, 255, 255, 0.16);
 }
 
 .image-context-menu {
@@ -847,7 +642,6 @@ body {
     border-radius: 8px;
     background: color-mix(in srgb, var(--vera-workspace-panel-soft) 96%, #05070a);
     padding: 6px;
-    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.34);
 }
 
 .image-context-menu button {
@@ -866,81 +660,35 @@ body {
 }
 
 .source-chip-wrap {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-    gap: 0.4rem;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    margin-top: 8px;
+    color: var(--vera-workspace-subtle);
 }
-
 .source-chip {
-    display: flex;
-    min-width: 0;
-    align-items: center;
-    gap: 0.5rem;
-    border: 1px solid var(--vera-border);
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--vera-panel-muted) 80%, transparent);
-    padding: 0.45rem 0.55rem;
-    text-align: left;
-    transition: border-color 120ms ease, background 120ms ease;
-}
-
-.source-chip:hover {
-    border-color: var(--vera-border-strong);
-    background: color-mix(in srgb, var(--vera-accent) 10%, var(--vera-panel-muted));
-}
-
-.source-chip-index {
     display: inline-flex;
-    width: 1.25rem;
-    height: 1.25rem;
-    flex: 0 0 auto;
     align-items: center;
-    justify-content: center;
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--vera-accent) 18%, transparent);
-    color: var(--vera-accent);
-    font-size: 0.68rem;
-    font-weight: 700;
+    gap: 5px;
+    max-width: calc(100% - 22px);
+    padding: 3px 8px;
+    border-radius: 12px;
+    background: color-mix(in srgb, currentColor 8%, transparent);
+    font: 500 12px/18px system-ui, sans-serif;
+    color: inherit;
 }
-
-.source-chip-text {
-    min-width: 0;
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    line-height: 1.15;
-}
-
-.source-chip-domain,
-.source-chip-path {
+.source-chip span {
     overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
+    text-overflow: ellipsis;
 }
-
-.source-chip-domain {
-    color: var(--vera-text);
-    font-size: 0.74rem;
-    font-weight: 650;
+.source-chip svg { flex: none; }
+.source-chip:hover, .source-chip:focus-visible {
+    color: var(--vera-accent);
+    background: color-mix(in srgb, currentColor 12%, transparent);
 }
-
-.source-chip-path {
-    color: var(--vera-muted);
-    font-size: 0.66rem;
-}
-
-.source-chip-icon {
-    flex: 0 0 auto;
-    color: var(--vera-muted);
-}
-
-.vera-settings {
-    background:
-        linear-gradient(145deg, color-mix(in srgb, var(--vera-panel-strong) 96%, var(--vera-accent) 4%), var(--vera-panel-strong));
-    border-color: color-mix(in srgb, var(--vera-border) 82%, var(--vera-accent) 18%);
-    border-radius: 24px !important;
-    box-shadow: 0 28px 90px rgba(0, 0, 0, 0.5);
-}
+.source-chip:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 
 .settings-header,
 .vera-settings > .border-t {
@@ -949,11 +697,10 @@ body {
 }
 
 .settings-header {
-    min-height: 68px;
-    padding: 1rem 1.25rem !important;
+    padding: 0 16px 0 22px !important;
 }
 
-.settings-header h2 {
+.settings-header > div {
     font-size: 1rem;
     font-weight: 720;
     letter-spacing: -0.015em;
@@ -969,38 +716,7 @@ body {
 }
 
 .vera-settings section {
-    border: 1px solid var(--vera-border);
-    border-radius: 16px;
-    background:
-        linear-gradient(145deg, color-mix(in srgb, var(--vera-panel-muted) 72%, transparent), color-mix(in srgb, var(--vera-bg) 30%, transparent));
-    padding: 1.15rem;
-    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--vera-text) 4%, transparent);
-}
-
-.settings-intro {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 0.75rem;
-}
-
-.settings-intro-card {
-    border: 1px solid var(--vera-border);
-    border-radius: 14px;
-    background: color-mix(in srgb, var(--vera-bg) 48%, transparent);
-    padding: 0.95rem 1.05rem;
-}
-
-.settings-intro-card strong {
-    display: block;
-    margin-top: 0.25rem;
-    color: var(--vera-text);
-    font-size: 0.95rem;
-}
-
-.settings-intro-label {
-    color: var(--vera-muted);
-    font-size: 0.68rem;
-    font-weight: 650;
+    min-width: 0;
 }
 
 .settings-separator {
@@ -1045,7 +761,7 @@ body {
     padding: 0.35rem 0.65rem 0.65rem;
     color: var(--vera-muted);
     font-size: 0.68rem;
-    font-weight: 800;
+    font-weight: 550;
     letter-spacing: 0.08em;
     text-transform: uppercase;
 }
@@ -1075,7 +791,6 @@ body {
     border-color: color-mix(in srgb, var(--vera-accent) 22%, transparent);
     background: color-mix(in srgb, var(--vera-accent) 12%, var(--vera-panel-strong));
     color: var(--vera-accent);
-    box-shadow: inset 3px 0 0 color-mix(in srgb, var(--vera-accent) 72%, transparent);
 }
 
 .settings-content {
@@ -1123,7 +838,6 @@ body {
     border-color: color-mix(in srgb, var(--vera-accent) 72%, transparent);
     background: var(--vera-accent);
     color: var(--vera-bg);
-    box-shadow: 0 7px 20px color-mix(in srgb, var(--vera-accent) 18%, transparent);
 }
 
 .settings-footer-button.primary:hover:not(:disabled) {
@@ -1165,8 +879,7 @@ body {
     font-size: 0.88rem;
 }
 
-.tts-volume-header > div:first-child span,
-.tts-volume-note {
+.tts-volume-header > div:first-child span {
     color: var(--vera-muted);
     font-size: 0.68rem;
 }
@@ -1230,7 +943,6 @@ body {
     border: 3px solid var(--vera-panel-strong);
     border-radius: 50%;
     background: var(--vera-accent);
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--vera-accent) 75%, transparent);
     cursor: pointer;
 }
 
@@ -1257,55 +969,17 @@ body {
     color: var(--vera-accent);
 }
 
-.tts-volume-note {
-    margin: 0.7rem 0 0;
-    line-height: 1.45;
-}
-
-.theme-option {
-    min-height: 96px;
-    border: 1px solid var(--vera-border);
-    border-radius: 14px;
-    background: color-mix(in srgb, var(--vera-panel-muted) 72%, transparent);
-    padding: 0.85rem;
-    text-align: left;
-    transition: border-color 150ms ease, background 150ms ease, transform 150ms ease, box-shadow 150ms ease;
-}
-
-.theme-option:hover {
-    border-color: var(--vera-border-strong);
-    background: color-mix(in srgb, var(--vera-accent) 7%, var(--vera-panel-muted));
-    transform: translateY(-2px);
-}
-
-.theme-option.active {
-    border-color: color-mix(in srgb, var(--vera-accent) 62%, var(--vera-border));
-    background: color-mix(in srgb, var(--vera-accent) 11%, var(--vera-panel-muted));
-    color: var(--vera-accent);
-    box-shadow: 0 8px 22px color-mix(in srgb, var(--vera-accent) 10%, transparent);
-}
-
-.theme-selected-label {
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--vera-accent) 14%, transparent);
-    padding: 0.18rem 0.48rem;
-    color: var(--vera-accent);
-    font-size: 0.61rem;
-    font-weight: 750;
-}
-
-.vera-settings input:not([type="range"]),
+.vera-settings input:not([type="range"]):not(.memory-search-input),
 .vera-settings select {
     min-height: 42px;
     background: color-mix(in srgb, var(--vera-bg) 62%, transparent) !important;
     border-color: var(--vera-border) !important;
     border-radius: 11px !important;
     color: var(--vera-text) !important;
-    transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+    transition: border-color 140ms ease, background 140ms ease;
 }
 
-.vera-settings select,
-.memory-category-select {
+.vera-settings select {
     appearance: none;
     -webkit-appearance: none;
     -moz-appearance: none;
@@ -1328,46 +1002,11 @@ body {
 .vera-settings select:focus {
     border-color: var(--vera-border-strong) !important;
     background: color-mix(in srgb, var(--vera-bg) 76%, transparent) !important;
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--vera-accent) 10%, transparent);
 }
 
 .vera-settings input[type="range"] {
     min-height: 0;
     accent-color: var(--vera-accent);
-}
-
-.settings-site-row {
-    display: grid;
-    grid-template-columns: minmax(150px, 0.56fr) minmax(260px, 1fr) 42px;
-    align-items: center;
-    gap: 0.65rem;
-}
-
-.settings-site-name,
-.settings-site-url {
-    width: 100%;
-    border-radius: 14px !important;
-    padding: 0.68rem 0.85rem !important;
-}
-
-.settings-site-remove {
-    display: inline-flex;
-    width: 42px;
-    height: 42px;
-    align-items: center;
-    justify-content: center;
-    border: 1px solid transparent;
-    border-radius: 12px;
-    color: color-mix(in srgb, #ff626b 70%, var(--vera-muted));
-    transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
-}
-
-.settings-site-remove:hover,
-.settings-site-remove:focus-visible {
-    border-color: color-mix(in srgb, #ff626b 20%, transparent);
-    background: color-mix(in srgb, #ff626b 16%, transparent);
-    color: #ff6b73;
-    outline: none;
 }
 
 .settings-select-shell {
@@ -1408,7 +1047,7 @@ body {
     padding: 0.65rem 0.8rem;
     color: var(--vera-text);
     text-align: left;
-    transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+    transition: border-color 140ms ease, background 140ms ease;
 }
 
 .audio-device-trigger:hover:not(:disabled),
@@ -1418,7 +1057,6 @@ body {
 }
 
 .audio-device-menu.open .audio-device-trigger {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--vera-accent) 12%, transparent);
 }
 
 .audio-device-trigger:disabled {
@@ -1474,8 +1112,6 @@ body {
     border-radius: 13px;
     background: var(--vera-panel-strong);
     padding: 0.35rem;
-    box-shadow: 0 18px 45px rgba(0, 0, 0, 0.34);
-    backdrop-filter: blur(18px);
 }
 
 .audio-device-options > button {
@@ -1502,15 +1138,6 @@ body {
 
 .audio-device-options > button.selected {
     background: color-mix(in srgb, var(--vera-accent) 13%, transparent);
-}
-
-.audio-device-selected-dot {
-    width: 8px;
-    height: 8px;
-    flex: 0 0 auto;
-    border-radius: 999px;
-    background: var(--vera-accent);
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--vera-accent) 14%, transparent);
 }
 
 .settings-choice-menu .audio-device-trigger {
@@ -1622,14 +1249,13 @@ body {
     border-radius: 999px;
     background: color-mix(in srgb, var(--vera-text) 9%, var(--vera-bg));
     padding: 2px;
-    transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
+    transition: border-color 160ms ease, background 160ms ease;
 }
 
 .settings-switch.active,
 .settings-toggle-row.active .settings-switch {
-    border-color: color-mix(in srgb, var(--vera-accent) 65%, transparent);
-    background: color-mix(in srgb, var(--vera-accent) 72%, var(--vera-bg));
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--vera-accent) 9%, transparent);
+    border-color: transparent;
+    background: #376bca;
 }
 
 .settings-switch.compact {
@@ -1643,7 +1269,6 @@ body {
     height: 18px;
     border-radius: 50%;
     background: color-mix(in srgb, var(--vera-text) 84%, var(--vera-panel-strong));
-    box-shadow: 0 2px 7px rgba(0, 0, 0, 0.3);
     transform: translateX(0);
     transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1), background 160ms ease;
 }
@@ -1655,7 +1280,7 @@ body {
 
 .settings-switch.active .settings-switch-thumb,
 .settings-toggle-row.active .settings-switch-thumb {
-    background: #fff;
+    background: white;
     transform: translateX(18px);
 }
 
@@ -1684,6 +1309,28 @@ body {
     cursor: pointer;
     filter: grayscale(1);
     opacity: 0.48;
+}
+
+.memory-view-switch {
+    display: flex;
+    gap: 3px;
+    padding: 3px;
+    border: 1px solid var(--vera-workspace-line);
+    border-radius: 8px;
+    background: var(--vera-workspace-sidebar-bg);
+    color: var(--vera-workspace-text);
+}
+
+.memory-view-switch button {
+    padding: 4px 12px;
+    border-radius: 5px;
+    font-size: 12px;
+}
+
+.memory-view-switch button[aria-pressed='true'],
+.memory-view-switch button:hover {
+    color: var(--vera-workspace-title);
+    background: var(--vera-workspace-hover);
 }
 
 .memory-toolbar {
@@ -1750,16 +1397,55 @@ body {
     align-items: center;
     min-width: 0;
     border: 1px solid var(--vera-border);
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--vera-bg) 42%, transparent);
-    padding: 0 0.6rem;
+    min-height: 44px;
+    gap: 10px;
+    border-radius: 7px;
+    background: var(--vera-workspace-input-bg);
+    padding: 0 12px;
     color: var(--vera-muted);
 }
 
-.memory-category-select {
+.memory-search > svg {
+    flex: 0 0 auto;
+}
+
+.vera-settings .memory-search input,
+.vera-settings .memory-search input:focus {
+    width: 100%;
     min-width: 0;
-    border-radius: 11px !important;
-    padding: 0.55rem 0.8rem;
+    min-height: 42px;
+    padding: 0;
+    border: 0;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none;
+    outline: none;
+    color: var(--vera-text);
+    font-size: 0.875rem;
+}
+
+.memory-search:focus-within {
+    border-color: var(--vera-border-strong);
+}
+
+.memory-category-filter .audio-device-trigger {
+    min-height: 44px;
+    border-radius: 7px;
+    background: var(--vera-workspace-input-bg);
+}
+
+.memory-category-filter .audio-device-trigger-copy strong {
+    font-weight: 400;
+}
+
+.memory-category-filter .audio-device-options {
+    border-radius: 8px;
+    background: var(--vera-workspace-sidebar-bg);
+}
+
+.memory-category-filter .audio-device-options > button {
+    min-height: 36px;
+    border-radius: 5px;
 }
 
 .memory-facts-list {
@@ -1841,88 +1527,84 @@ body {
     font-size: 0.85rem;
 }
 
-.attachment-card {
+.attachment-preview-wrap {
+    max-width: 100%;
+    margin-bottom: 8px;
+}
+
+.attachment-card,
+.user-message-file {
     display: flex;
     align-items: center;
-    gap: 0.6rem;
+    width: fit-content;
+    max-width: min(100%, 340px);
     min-width: 0;
-    border: 1px solid var(--vera-border);
-    border-radius: 7px;
-    background: color-mix(in srgb, var(--vera-panel-strong) 88%, transparent);
-    padding: 0.48rem 0.65rem;
-    box-shadow: none;
+    gap: 10px;
+    padding: 8px 12px 8px 9px;
+    border-radius: 14px;
+    border: 1px solid var(--vera-workspace-line);
+    background: var(--vera-workspace-panel-soft);
 }
 
-.attachment-preview-wrap {
-    width: 100%;
-    max-width: 900px;
-    margin: 0 auto 8px;
-}
+.attachment-card { padding-right: 7px; }
+.user-message-file { max-width: min(68vw, 340px); }
 
-.attachment-card.light {
-    background: rgba(255, 255, 255, 0.96);
-}
-
-.attachment-icon {
-    display: inline-flex;
-    width: 1.8rem;
-    height: 1.8rem;
-    flex: 0 0 auto;
-    align-items: center;
-    justify-content: center;
-    border-radius: 7px;
-    background: color-mix(in srgb, var(--vera-accent) 16%, transparent);
+.attachment-icon,
+.user-message-file-icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 34px;
+    height: 36px;
+    border-radius: 9px;
     color: var(--vera-accent);
+    background: color-mix(in srgb, currentColor 11%, transparent);
 }
 
-.attachment-body {
-    min-width: 0;
-    flex: 1;
-}
-
+.attachment-body { min-width: 0; }
 .attachment-name {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--vera-text);
-    font-size: 0.8rem;
-    font-weight: 700;
+    font-size: 13px;
+    line-height: 19px;
+    font-weight: 600;
 }
 
 .attachment-meta-line {
     display: flex;
-    flex-wrap: wrap;
-    gap: 0.45rem;
-    margin-top: 0.1rem;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    line-height: 16px;
     color: var(--vera-muted);
-    font-size: 0.66rem;
+    font-variant-numeric: tabular-nums;
 }
 
 .attachment-badge {
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--vera-accent) 12%, transparent);
-    color: var(--vera-accent);
-    padding: 0.12rem 0.45rem;
-    font-size: 0.64rem;
-    font-weight: 800;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 8ch;
+    letter-spacing: .03em;
+    font-weight: 500;
 }
+.attachment-meta-line span + span::before { content: '·'; margin-right: 6px; }
 
 .attachment-remove {
-    display: inline-flex;
-    width: 1.6rem;
-    height: 1.6rem;
-    flex: 0 0 auto;
-    align-items: center;
-    justify-content: center;
-    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    flex: none;
+    border-radius: 50%;
     color: var(--vera-muted);
-    transition: background 120ms ease, color 120ms ease;
 }
-
-.attachment-remove:hover {
-    background: rgba(239, 68, 68, 0.12);
-    color: #ef4444;
+.attachment-remove:hover, .attachment-remove:focus-visible {
+    color: var(--vera-text);
+    background: color-mix(in srgb, currentColor 9%, transparent);
 }
+.attachment-remove:focus-visible { outline: 2px solid var(--vera-accent); }
 
 @media (max-width: 640px) {
     .settings-layout {
@@ -1953,17 +1635,6 @@ body {
         grid-template-columns: 1fr;
     }
 
-    .settings-intro {
-        grid-template-columns: 1fr;
-    }
-}
-
-.drag-region {
-    -webkit-app-region: drag;
-}
-
-.no-drag-region {
-    -webkit-app-region: no-drag;
 }
 
 /* Custom scrollbar for dark modern theme */
@@ -1995,11 +1666,11 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 
 /* Vera desktop workspace */
 .vera-workspace-shell {
-    border: 1px solid var(--vera-workspace-line);
-    border-radius: 18px;
+    border: 0;
+    border-radius: 0;
     background: var(--vera-workspace-shell-bg);
     color: var(--vera-workspace-text);
-    box-shadow: var(--vera-workspace-shadow);
+    box-shadow: none;
 }
 
 .vera-workspace-layout {
@@ -2011,11 +1682,10 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 }
 
 .vera-workspace-layout > .session-window-shell {
-    width: 272px;
-    min-width: 272px;
+    width: 240px;
+    min-width: 240px;
     height: 100%;
-    padding: 0;
-    background: var(--vera-workspace-sidebar-bg);
+    background: var(--vera-bg-soft);
 }
 
 .vera-workspace-layout .session-sidebar {
@@ -2033,11 +1703,10 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 
 .session-sidebar-top {
     display: flex;
-    height: 40px;
+    flex: 0 0 68px;
     align-items: center;
-    gap: 14px;
-    padding: 0 20px;
-    color: var(--vera-workspace-subtle);
+    justify-content: space-between;
+    padding: 0 13px 0 21px;
 }
 
 .session-icon-button,
@@ -2071,21 +1740,16 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     color: var(--vera-workspace-accent);
 }
 
-.session-new-button {
-    border: 0;
-    background: transparent;
-    font-weight: 500;
-}
-
-.session-new-button:hover {
-    border-color: transparent;
-    background: var(--vera-workspace-hover);
-}
-
-.session-new-button kbd {
-    margin-left: auto;
-    color: var(--vera-workspace-subtle);
-    font-size: 9px;
+.session-nav-item svg { width: 15px; color: var(--vera-muted); }
+.session-nav-item.active { background: var(--vera-workspace-active); color: var(--vera-text); }
+.session-nav-item.sidebar-settings { margin-top: auto; margin-bottom: 12px; }
+.session-sidebar .session-nav-item { flex-shrink: 0; }
+.session-sidebar-top .session-icon-button {
+    display: grid;
+    width: 30px;
+    height: 30px;
+    place-items: center;
+    border-radius: 6px;
 }
 
 .vera-workspace-layout .session-list {
@@ -2095,32 +1759,19 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 .vera-workspace-layout .session-section-label {
     display: flex;
     align-items: center;
-    gap: 5px;
-    padding: 8px 8px 10px;
-    color: var(--vera-workspace-accent);
-    font-size: 10px;
-    font-weight: 800;
-    letter-spacing: 0.13em;
-}
-
-.vera-workspace-layout .session-section-label::before {
-    content: "▦";
-    font-size: 9px;
+    gap: 6px;
+    padding: 10px 8px;
+    text-transform: none;
+    letter-spacing: normal;
+    color: var(--vera-muted);
+    font-weight: 550;
+    font-size: 12px;
 }
 
 .vera-workspace-layout .session-section-label span {
     color: var(--vera-workspace-subtle);
     font-weight: 500;
     letter-spacing: 0;
-}
-
-.session-pin-hint {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 0 9px 18px;
-    color: var(--vera-workspace-subtle);
-    font-size: 11px;
 }
 
 .vera-workspace-layout .session-search {
@@ -2163,20 +1814,18 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 
 .vera-workspace-layout .session-row-age {
     color: var(--vera-workspace-subtle);
-    font-size: 9px;
+    font-size: 11px;
 }
 
 .vera-workspace-layout .session-status-dot {
-    width: 3px;
-    height: 3px;
-    background: color-mix(in srgb, var(--vera-workspace-subtle) 72%, transparent);
+    width: 5px;
+    height: 5px;
 }
 
 .vera-workspace-layout .session-context-menu {
     border-color: var(--vera-workspace-line);
     background: var(--vera-workspace-panel-soft);
     color: var(--vera-workspace-text);
-    box-shadow: 0 12px 35px rgba(0, 0, 0, 0.22);
 }
 
 .vera-workspace-main {
@@ -2192,7 +1841,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 .agent-connection-overlay {
     position: absolute;
     z-index: 70;
-    inset: 40px 0 22px;
+    inset: 48px 0 28px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2213,71 +1862,64 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     letter-spacing: 0.01em;
 }
 
-.agent-connection-dots {
-    display: inline-block;
-    width: 1.8rem;
+.agent-connection-error {
+    max-width: min(32rem, calc(100% - 3rem));
+    text-align: center;
+    overflow-wrap: anywhere;
+    pointer-events: auto;
 }
 
-.agent-connection-dots::after {
-    content: "";
-    animation: agent-connection-dots 1.25s steps(4, end) infinite;
-}
-
-@keyframes agent-connection-dots {
-    0% { content: ""; }
-    25% { content: "."; }
-    50% { content: ".."; }
-    75%, 100% { content: "..."; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .agent-connection-dots::after {
-        content: "...";
-        animation: none;
-    }
+.agent-connection-error button {
+    margin-top: 1rem;
+    padding: 0.45rem 0.8rem;
+    border: 1px solid currentColor;
+    border-radius: 0.5rem;
 }
 
 .vera-workspace-topbar {
     position: relative;
-    display: grid;
-    height: 40px;
-    flex: 0 0 40px;
-    grid-template-columns: 44px 1fr auto;
+    display: flex;
+    flex: 0 0 48px;
     align-items: center;
-    border-bottom: 1px solid var(--vera-workspace-line);
-    background: color-mix(in srgb, var(--vera-workspace-main-bg) 94%, transparent);
+    padding-left: 10px;
     color: var(--vera-workspace-subtle);
 }
 
 .vera-shell .vera-workspace-topbar {
-    border-color: var(--vera-workspace-line);
-    background: var(--vera-workspace-main-bg);
+    border-color: transparent;
+    background: var(--vera-bg);
 }
 
 .vera-workspace-brand {
     display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--vera-text);
+    font: 19px/1.1 "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    letter-spacing: -.035em;
+}
+.vera-workspace-brand img { width: 31px; height: auto; }
+:root:is([data-vera-theme="daylight"], [data-vera-theme="sakura"]) .session-sidebar-top .vera-workspace-brand img {
+    filter: brightness(.72) saturate(1.6);
+}
+
+.vera-workspace-brand strong { font-weight: 650; }
+.conversation-title {
+    flex: 1;
     min-width: 0;
-    align-items: baseline;
-    justify-content: center;
-    gap: 8px;
+    padding-inline: 12px;
     pointer-events: none;
+    color: var(--vera-text);
+    font-size: 13px;
 }
-
-.vera-workspace-brand strong {
-    color: var(--vera-workspace-title);
-    font-size: 12px;
-    font-weight: 750;
-}
-
-.vera-workspace-brand span {
+.conversation-title strong, .conversation-title small {
+    display: block;
     overflow: hidden;
-    color: var(--vera-workspace-subtle);
-    font-size: 10px;
-    letter-spacing: 0;
-    text-overflow: ellipsis;
-    text-transform: uppercase;
     white-space: nowrap;
+    text-overflow: ellipsis;
+    font-weight: 500;
 }
+.conversation-title small { color: var(--vera-muted); font-weight: 400; }
 
 .vera-workspace-icon-button {
     display: inline-flex;
@@ -2296,33 +1938,73 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 .vera-workspace-window-actions {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding-right: 15px;
+    align-self: stretch;
+    gap: 0;
+    padding: 0;
 }
 
 .vera-workspace-window-actions button {
     display: inline-flex;
+    width: 46px;
+    height: 100%;
+    flex: 0 0 46px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    line-height: 1;
+    align-items: center;
+    justify-content: center;
     color: var(--vera-workspace-subtle);
+}
+
+.vera-workspace-window-actions button:hover,
+.vera-workspace-window-actions button:focus-visible {
+    background: var(--vera-workspace-card);
+    color: var(--vera-workspace-text);
+}
+
+.vera-workspace-window-actions button:last-child:hover,
+.vera-workspace-window-actions button:last-child:focus-visible {
+    background: #ac3540;
+    color: #fff;
+}
+
+.vera-workspace-stop-button {
+    display: inline-flex;
+    width: 34px;
+    height: 34px;
+    flex: 0 0 34px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 7px;
+    color: var(--vera-workspace-accent);
+}
+
+.vera-workspace-stop-button:hover {
+    background: color-mix(in srgb, var(--vera-workspace-accent) 13%, transparent);
 }
 
 .vera-workspace-window-actions button.active {
     color: var(--vera-workspace-accent);
 }
 
-.vera-workspace-window-actions button:disabled,
-.vera-workspace-status-action:disabled {
+.vera-workspace-window-actions button:disabled {
     cursor: not-allowed;
     opacity: 0.35;
     pointer-events: none;
 }
 
 .workspace-panel {
+    position: relative;
     display: flex;
-    width: 320px;
-    min-width: 320px;
+    width: clamp(300px, var(--vera-workspace-panel-width, 320px), calc(100% - var(--vera-workspace-chat-reserve, 300px)));
+    min-width: 300px;
     height: 100%;
     min-height: 0;
+    flex-shrink: 0;
     flex-direction: column;
+    padding-left: 7px;
     border-left: 1px solid var(--vera-workspace-line);
     background: var(--vera-workspace-sidebar-bg);
     color: var(--vera-workspace-text);
@@ -2356,6 +2038,122 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     color: var(--vera-workspace-accent);
 }
 
+@media (width > 820px) {
+    .vera-workspace-layout:has(> .session-window-shell) > .workspace-panel {
+        --vera-workspace-chat-reserve: 540px;
+    }
+}
+
+.workspace-resize-handle {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 1;
+    width: 7px;
+    cursor: col-resize;
+    touch-action: none;
+}
+
+.workspace-resize-handle > svg {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    transform: translate(-50%, -50%);
+    box-sizing: content-box;
+    padding: 7px 2px;
+    border-radius: 9px;
+    border: 1px solid var(--vera-workspace-line);
+    background: var(--vera-workspace-sidebar-bg);
+    color: var(--vera-muted);
+}
+.workspace-resize-handle:focus-visible { outline: none; }
+.workspace-resize-handle:is(:hover, :focus-visible, [data-dragging='true']) > svg {
+    color: var(--vera-workspace-accent);
+    border-color: currentColor;
+}
+
+.workspace-browser,
+.browser-viewport {
+    display: flex;
+    min-height: 0;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+}
+
+.browser-tab-strip,
+.browser-address-bar {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--vera-workspace-line);
+}
+
+.browser-tab {
+    display: flex;
+    min-width: 0;
+    max-width: 180px;
+    align-items: center;
+    border: 1px solid transparent;
+    border-radius: 6px;
+}
+
+.browser-tab.active {
+    border-color: var(--vera-workspace-line);
+    background: var(--vera-workspace-hover);
+}
+
+.browser-tab > button:first-child {
+    min-width: 0;
+    padding: 5px 8px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+}
+
+.browser-icon {
+    display: grid;
+    width: 28px;
+    height: 28px;
+    flex: 0 0 28px;
+    place-items: center;
+    color: var(--vera-workspace-subtle);
+    border-radius: 5px;
+}
+
+.browser-icon:not(:disabled):hover {
+    color: var(--vera-workspace-accent);
+    background: var(--vera-workspace-hover);
+}
+
+.browser-icon:disabled { opacity: 0.35; }
+
+.browser-address-bar input {
+    min-width: 0;
+    height: 30px;
+    flex: 1;
+    padding: 0 8px;
+    border: 1px solid var(--vera-workspace-line);
+    border-radius: 6px;
+    background: var(--vera-workspace-main-bg);
+    color: var(--vera-workspace-text);
+    font-size: 12px;
+}
+
+.browser-address-bar input:focus-visible { outline: 1px solid var(--vera-workspace-accent); }
+
+.browser-status {
+    flex: 0 0 20px;
+    overflow: hidden;
+    padding: 2px 10px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--vera-workspace-subtle);
+    font-size: 12px;
+}
+
 .workspace-files-view,
 .workspace-terminal-view {
     display: flex;
@@ -2374,7 +2172,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     padding: 0 12px;
     color: var(--vera-workspace-text);
     font-size: 11px;
-    letter-spacing: 0.12em;
+    letter-spacing: normal;
 }
 
 .workspace-panel-heading > div {
@@ -2401,7 +2199,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     justify-content: center;
     gap: 8px;
     margin: 18px 12px;
-    border: 1px dashed var(--vera-workspace-line);
+    border: 1px solid var(--vera-workspace-line);
     border-radius: 7px;
     padding: 14px;
     color: var(--vera-workspace-subtle);
@@ -2466,7 +2264,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     border-top: 1px solid var(--vera-workspace-line);
     padding: 9px 12px;
     color: var(--vera-workspace-subtle);
-    font-size: 10px;
+    font-size: 11px;
     line-height: 1.35;
 }
 
@@ -2476,7 +2274,127 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     border-radius: 5px;
     padding: 7px 8px;
     color: #df7b86;
-    font-size: 10px;
+    font-size: 11px;
+}
+
+.workspace-file-context-menu {
+    position: fixed;
+    z-index: 90;
+    min-width: 164px;
+    max-width: calc(100vw - 16px);
+    padding: 4px;
+    border: 1px solid var(--vera-workspace-line);
+    border-radius: 8px;
+    background: var(--vera-workspace-panel-soft);
+    color: var(--vera-workspace-title);
+    box-shadow: 0 4px 16px #00000014;
+    font-size: 13px;
+}
+
+.workspace-file-context-menu button {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 9px;
+    border-radius: 5px;
+    padding: 8px 10px;
+    text-align: left;
+}
+
+.workspace-file-context-menu button:hover,
+.workspace-file-context-menu button:focus-visible {
+    background: var(--vera-workspace-active);
+    outline: none;
+}
+
+.workspace-file-name-dialog {
+    width: min(390px, calc(100vw - 32px));
+    margin: auto;
+    padding: 18px;
+    border: 1px solid var(--vera-workspace-input-line);
+    border-radius: 10px;
+    background: var(--vera-workspace-panel-soft);
+    color: var(--vera-workspace-title);
+}
+
+.workspace-file-name-dialog::backdrop {
+    background: #00000045;
+}
+
+.workspace-file-name-dialog h2 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.workspace-file-target {
+    margin: 5px 0 20px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--vera-workspace-subtle);
+    font-size: 12px;
+}
+
+.workspace-file-name-dialog label {
+    display: block;
+    margin-bottom: 6px;
+    color: var(--vera-workspace-text);
+    font-size: 12px;
+}
+
+.workspace-file-name-dialog input {
+    width: 100%;
+    border: 1px solid var(--vera-workspace-input-line);
+    border-radius: 6px;
+    padding: 9px 10px;
+    background: var(--vera-workspace-input-bg);
+    color: var(--vera-workspace-title);
+    font-size: 13px;
+}
+
+.workspace-file-name-dialog input:focus {
+    border-color: var(--vera-workspace-accent);
+    outline: none;
+}
+
+.workspace-file-name-dialog input[aria-invalid="true"] {
+    border-color: #bd626b;
+}
+
+.workspace-file-error {
+    margin-top: 7px;
+    color: var(--vera-workspace-text);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.workspace-file-dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 18px;
+}
+
+.workspace-file-dialog-actions button {
+    border: 1px solid var(--vera-workspace-input-line);
+    border-radius: 6px;
+    padding: 7px 13px;
+    font-size: 13px;
+}
+
+.workspace-file-dialog-actions button:hover {
+    background: var(--vera-workspace-hover);
+}
+
+.workspace-file-dialog-actions button[type="submit"] {
+    border-color: var(--vera-workspace-accent);
+    background: var(--vera-workspace-accent);
+    color: var(--vera-workspace-main-bg);
+}
+
+.workspace-file-dialog-actions button:disabled {
+    opacity: .6;
 }
 
 .workspace-terminal-view {
@@ -2489,7 +2407,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 
 .workspace-terminal-view .workspace-panel-heading > button {
     color: var(--vera-workspace-subtle);
-    font-size: 10px;
+    font-size: 11px;
     letter-spacing: 0;
 }
 
@@ -2501,63 +2419,29 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     position: relative;
     min-height: 0;
     flex: 1;
-    overflow: auto;
-    padding: 12px;
-    background: color-mix(in srgb, var(--vera-workspace-main-bg) 82%, #002b35);
+    overflow: hidden;
+    padding: 10px;
+    background: var(--vera-workspace-main-bg);
     cursor: text;
     outline: 0;
 }
 
-.workspace-terminal-output pre {
-    margin: 0;
-    color: color-mix(in srgb, var(--vera-workspace-text) 88%, #8ee8dc);
-    font-family: Consolas, "Cascadia Mono", monospace;
+.workspace-terminal-output .xterm {
+    height: 100%;
+}
+
+.workspace-terminal-output .xterm-viewport {
+    overflow-y: auto;
+}
+
+.workspace-terminal-view .workspace-heading-actions {
+    gap: 10px;
+}
+
+.workspace-terminal-view .workspace-heading-actions button {
+    width: auto;
+    color: var(--vera-workspace-subtle);
     font-size: 11px;
-    line-height: 1.5;
-    white-space: pre-wrap;
-    word-break: break-word;
-}
-
-.workspace-terminal-live-prompt {
-    display: flex;
-    align-items: center;
-    gap: 0;
-    margin-top: 0;
-    color: var(--vera-workspace-accent);
-    font-family: Consolas, "Cascadia Mono", monospace;
-    font-size: 11px;
-    line-height: 1.5;
-    white-space: pre;
-}
-
-.workspace-terminal-prompt-prefix {
-    color: color-mix(in srgb, var(--vera-workspace-text) 88%, #8ee8dc);
-}
-
-.workspace-terminal-current-input {
-    color: var(--vera-workspace-accent);
-}
-
-.workspace-terminal-live-prompt i {
-    display: inline-block;
-    width: 1px;
-    height: 13px;
-    background: currentColor;
-    animation: terminal-caret 1s steps(1) infinite;
-}
-
-.workspace-terminal-capture {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    opacity: 0;
-    pointer-events: none;
-}
-
-@keyframes terminal-caret {
-    50% {
-        opacity: 0;
-    }
 }
 
 .workspace-spin {
@@ -2575,7 +2459,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 .notes-view {
     position: absolute;
     z-index: 12;
-    inset: 40px 0 20px;
+    inset: 48px 0 28px;
     display: flex;
     min-height: 0;
     flex-direction: column;
@@ -2670,7 +2554,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     align-items: center;
     justify-content: center;
     gap: 7px;
-    border: 1px dashed var(--vera-workspace-line);
+    border: 1px solid var(--vera-workspace-line);
     border-radius: 8px;
     color: var(--vera-workspace-subtle);
     font-size: 11px;
@@ -2721,7 +2605,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 
 .note-list-item small {
     color: var(--vera-workspace-subtle);
-    font-size: 9px;
+    font-size: 11px;
 }
 
 .note-list-delete {
@@ -2757,7 +2641,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     min-height: 0;
     border: 1px solid var(--vera-workspace-line);
     border-radius: 8px;
-    background: var(--vera-workspace-panel-soft);
+    background: var(--vera-bg);
 }
 
 .note-editor-main {
@@ -2792,7 +2676,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     min-height: 0;
     resize: none;
     padding: 16px;
-    font-size: 13px;
+    font-size: 15px;
     line-height: 1.55;
 }
 
@@ -2832,7 +2716,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 .note-task-heading span,
 .note-task-empty {
     color: var(--vera-workspace-subtle);
-    font-size: 10px;
+    font-size: 11px;
 }
 
 .note-task-form {
@@ -2922,7 +2806,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     border-radius: 5px;
     background: color-mix(in srgb, var(--vera-workspace-main-bg) 58%, transparent);
     padding: 4px 6px;
-    font-size: 10px;
+    font-size: 11px;
 }
 
 .note-task-row select {
@@ -2940,7 +2824,6 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     position: absolute;
     z-index: 18;
     inset: 16px;
-    box-shadow: var(--vera-workspace-shadow);
 }
 
 .note-canvas-toolbar {
@@ -2983,11 +2866,19 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     accent-color: var(--vera-workspace-accent);
 }
 
+.note-canvas-control {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--vera-workspace-subtle);
+    font-size: 11px;
+}
+
 .note-clear-canvas,
 .note-expand-canvas {
     min-height: 28px;
     padding: 0 8px;
-    font-size: 10px;
+    font-size: 11px;
 }
 
 .note-expand-canvas {
@@ -2998,7 +2889,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 .note-canvas-zoom {
     min-width: 38px;
     color: var(--vera-workspace-subtle);
-    font-size: 10px;
+    font-size: 11px;
     text-align: center;
 }
 
@@ -3028,8 +2919,11 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 .projects-grid {
     display: grid;
     overflow-y: auto;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-    gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    width: min(100%, 900px);
+    margin-inline: auto;
+    align-content: start;
     padding: 20px 28px 28px;
 }
 
@@ -3038,10 +2932,10 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     min-width: 0;
     grid-template-columns: 42px minmax(0, 1fr);
     gap: 10px;
-    border: 1px solid var(--vera-workspace-line);
-    border-radius: 8px;
+    border-bottom: 1px solid var(--vera-workspace-line);
+    border-radius: 0;
     padding: 12px;
-    background: var(--vera-workspace-panel-soft);
+    background: transparent;
 }
 
 .project-card-icon {
@@ -3051,7 +2945,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     align-items: center;
     justify-content: center;
     border-radius: 7px;
-    background: color-mix(in srgb, var(--vera-workspace-accent) 13%, transparent);
+    background: var(--vera-workspace-hover);
     color: var(--vera-workspace-accent);
 }
 
@@ -3072,7 +2966,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 
 .project-card-copy span {
     color: var(--vera-workspace-subtle);
-    font-size: 9px;
+    font-size: 11px;
 }
 
 .project-card-actions {
@@ -3086,7 +2980,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     border-radius: 5px;
     padding: 5px 8px;
     color: var(--vera-workspace-text);
-    font-size: 10px;
+    font-size: 11px;
 }
 
 .project-card-actions button:hover {
@@ -3135,9 +3029,12 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 .skills-grid {
     display: grid;
     overflow-y: auto;
-    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    grid-template-columns: minmax(0, 1fr);
     align-content: start;
-    gap: 12px;
+    gap: 0;
+    width: min(100%, 900px);
+    margin-inline: auto;
+    align-content: start;
     padding: 20px 28px 28px;
 }
 
@@ -3146,10 +3043,10 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     min-width: 0;
     flex-direction: column;
     gap: 12px;
-    border: 1px solid var(--vera-workspace-line);
-    border-radius: 10px;
+    border-bottom: 1px solid var(--vera-workspace-line);
+    border-radius: 0;
     padding: 15px;
-    background: var(--vera-workspace-panel-soft);
+    background: transparent;
 }
 
 .skill-card-heading {
@@ -3166,7 +3063,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     align-items: center;
     justify-content: center;
     border-radius: 8px;
-    background: color-mix(in srgb, var(--vera-workspace-accent) 13%, transparent);
+    background: var(--vera-workspace-hover);
     color: var(--vera-workspace-accent);
 }
 
@@ -3187,7 +3084,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 
 .skill-card-title code {
     color: var(--vera-workspace-subtle);
-    font-size: 10px;
+    font-size: 11px;
 }
 
 .skill-source {
@@ -3195,7 +3092,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     border-radius: 999px;
     padding: 3px 7px;
     color: var(--vera-workspace-subtle);
-    font-size: 9px;
+    font-size: 11px;
 }
 
 .skill-source.user {
@@ -3224,7 +3121,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     padding: 4px 7px;
     background: var(--vera-workspace-hover);
     color: var(--vera-workspace-subtle);
-    font-size: 9px;
+    font-size: 11px;
 }
 
 .skill-tools-label {
@@ -3232,7 +3129,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     align-items: center;
     gap: 4px;
     color: var(--vera-workspace-subtle);
-    font-size: 9px;
+    font-size: 11px;
     font-weight: 600;
 }
 
@@ -3244,102 +3141,180 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 }
 
 .vera-workspace-message-row {
-    margin-bottom: 16px;
+    max-width: var(--conversation-width);
+    margin: 0 auto 24px;
 }
 
 .vera-workspace-message-row:last-of-type {
     margin-bottom: 0;
 }
 
-.chat-empty-stage,
-.chat-empty-stage.light {
-    min-height: 100%;
-    border-radius: 0;
-    background: var(--vera-workspace-main-bg);
+@media (prefers-reduced-motion: no-preference) {
+    .vera-workspace-message-row[data-streaming] {
+        animation: message-stream-enter 200ms ease-out;
+    }
 }
 
-.chat-empty-copy {
-    max-width: 760px;
-    transform: translateY(-20px);
+@keyframes message-stream-enter {
+    from {
+        opacity: 0;
+        transform: translateY(8px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
 }
 
-.chat-empty-copy h1,
-.chat-empty-stage.light .chat-empty-copy h1 {
-    margin: 0 0 12px;
-    color: var(--vera-workspace-title);
-    font-family: Georgia, "Times New Roman", serif;
-    font-size: clamp(4.2rem, 7vw, 6.3rem);
-    font-weight: 700;
-    letter-spacing: -0.055em;
-    line-height: 0.9;
-}
 
-.chat-empty-copy p {
-    max-width: 620px;
-    color: var(--vera-workspace-subtle);
-    font-size: 13px;
-    line-height: 1.5;
+.conversation-welcome { display: none; }
+@media (min-height: 490px) {
+    .is-welcome .conversation-welcome {
+        display: flex;
+        align-items: center;
+        flex-direction: column;
+        margin-bottom: 18px;
+        color: var(--vera-text);
+    }
+    .conversation-welcome .vera-workspace-brand {
+        flex-direction: column;
+        font-size: clamp(26px, 4vh, 36px);
+        margin-bottom: clamp(10px, 3vh, 26px);
+    }
+    .conversation-welcome img {
+        width: auto;
+        height: clamp(90px, 19vh, 172px);
+    }
+    .welcome-directory {
+        display: inline-flex;
+        max-width: 95%;
+        align-items: center;
+        gap: 7px;
+        padding: 6px 9px;
+        border-radius: 7px;
+        font-size: 13px;
+        color: var(--vera-muted);
+    }
+    .welcome-directory strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--vera-text); }
+    .welcome-directory:hover { background: var(--vera-workspace-hover); color: var(--vera-text); }
+    .is-welcome .vera-workspace-messages { flex: 1.2 1 0; padding: 0; }
+    .is-welcome .vera-workspace-statusbar { margin-top: auto; }
+    .is-welcome .vera-workspace-composer-wrap { margin-block: 0 clamp(6px, 25vh - 60px, 285px); }
 }
 
 .vera-workspace-composer-wrap {
+    width: 100%;
+    max-width: calc(var(--conversation-width) + 56px);
     flex: 0 0 auto;
-    padding: 0 28px 8px;
-    background: var(--vera-workspace-main-bg);
+    margin: 0 auto;
+    padding: 0 28px 6px;
 }
 
-.thinking-card {
-    margin: 0 0 0.45rem;
+.vera-task-plan {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 0 0 6px;
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--vera-text);
+}
+.vera-task-plan details { min-width: 0; flex: 1; }
+.vera-task-plan summary, .vera-task-plan button {
+    width: fit-content;
+    border-radius: 6px;
+    padding: 4px 8px;
+    cursor: pointer;
+}
+.vera-task-plan summary:hover, .vera-task-plan button:enabled:hover {
+    background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.vera-task-plan :is(summary, button):focus-visible { outline: 2px solid currentColor; }
+.vera-task-plan button:disabled { opacity: .5; cursor: default; }
+.vera-task-plan-body { padding: 2px 8px; max-height: min(185px, 24vh); overflow: auto; overflow-wrap: anywhere; }
+.vera-task-plan-body p { opacity: .8; margin-bottom: 5px; }
+.vera-task-plan-body button { margin: 4px 0 0 -8px; }
+.vera-plan-resume { font-weight: 600; }
+
+.vera-workspace-composer-wrap.logs-before-ready {
+    position: relative;
+    z-index: 71;
 }
 
-.thinking-card.light {
-    color: var(--vera-workspace-subtle);
+.reasoning-disclosure {
+    min-inline-size: 0;
+    margin-block-end: 0.375rem;
 }
 
-.thinking-card-toggle {
+.reasoning-toggle {
     display: inline-flex;
     align-items: center;
-    gap: 0.38rem;
-    padding: 0.28rem 0.5rem;
-    border: 1px solid color-mix(in srgb, var(--vera-workspace-line) 72%, transparent);
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--vera-workspace-card) 72%, transparent);
+    gap: 0.3rem;
+    max-inline-size: 100%;
+    min-block-size: 24px;
+    border-radius: 4px;
     color: var(--vera-workspace-subtle);
-    font-size: 11px;
-    text-align: left;
-    transition: color 140ms ease, background 140ms ease, border-color 140ms ease;
+    font-size: 0.875rem;
+    line-height: 1.4;
+    text-align: start;
+    transition: color 140ms ease;
 }
 
-.thinking-card-toggle:hover {
-    background: color-mix(in srgb, var(--vera-workspace-accent) 8%, transparent);
-    border-color: color-mix(in srgb, var(--vera-workspace-accent) 34%, var(--vera-workspace-line));
-    color: var(--vera-workspace-text);
+.reasoning-toggle:hover,
+.reasoning-toggle:focus-visible,
+.reasoning-toggle[aria-expanded='true'] {
+    color: var(--vera-workspace-title);
 }
 
-.thinking-card-icon {
-    display: inline-flex;
-    width: 17px;
-    height: 17px;
-    align-items: center;
-    justify-content: center;
-    border-radius: 999px;
-    color: var(--vera-workspace-accent);
+.reasoning-toggle:focus-visible,
+.reasoning-content:focus-visible {
+    outline: 2px solid var(--vera-workspace-accent);
+    outline-offset: 2px;
 }
 
-.thinking-card-title {
-    font-weight: 650;
+.reasoning-chevron {
+    flex-shrink: 0;
+    opacity: 0;
+    transition: opacity 140ms ease, transform 140ms ease;
 }
 
-.thinking-card-content {
-    max-height: 170px;
-    margin-top: 0.38rem;
+.reasoning-toggle:hover .reasoning-chevron,
+.reasoning-toggle:focus-visible .reasoning-chevron,
+.reasoning-toggle[aria-expanded='true'] .reasoning-chevron {
+    opacity: 1;
+}
+
+.reasoning-toggle[aria-expanded='true'] .reasoning-chevron {
+    transform: rotate(90deg);
+}
+
+@media (hover: none) {
+    .reasoning-chevron {
+        opacity: 1;
+    }
+}
+
+.reasoning-content {
+    max-inline-size: 88ch;
+    max-block-size: min(15rem, 38vh);
+    margin-block: 0.25rem 0.625rem;
     overflow: auto;
-    border-left: 2px solid color-mix(in srgb, var(--vera-workspace-accent) 44%, transparent);
-    padding: 0.35rem 0 0.35rem 0.7rem;
-    color: color-mix(in srgb, var(--vera-workspace-text) 76%, transparent);
-    font-size: 11.5px;
-    font-style: italic;
-    line-height: 1.5;
+    overscroll-behavior: contain;
+    border-inline-start: 1px solid var(--vera-workspace-line);
+    padding-inline: 0.75rem 0.5rem;
+    color: var(--vera-workspace-subtle);
+    font-size: 0.8125rem;
+    line-height: 1.65;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .reasoning-toggle,
+    .reasoning-chevron {
+        transition: none;
+    }
 }
 
 .thinking-status {
@@ -3370,7 +3345,6 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     border: 1px solid var(--vera-workspace-line);
     border-radius: 7px;
     background: color-mix(in srgb, var(--vera-workspace-input-bg) 96%, black);
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.18);
 }
 
 .vera-workspace-log-header {
@@ -3387,7 +3361,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 
 .vera-workspace-log-header button {
     color: var(--vera-workspace-subtle);
-    font-size: 10px;
+    font-size: 11px;
 }
 
 .vera-workspace-log-header button:hover {
@@ -3408,7 +3382,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     gap: 8px;
     padding: 4px 2px;
     color: var(--vera-workspace-text);
-    font-size: 10px;
+    font-size: 11px;
     line-height: 1.45;
 }
 
@@ -3436,37 +3410,22 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 .vera-workspace-log-empty {
     padding: 18px 4px;
     color: var(--vera-workspace-subtle);
-    font-size: 10px;
+    font-size: 11px;
     text-align: center;
 }
 
 .vera-workspace-statusbar {
     display: flex;
     width: 100%;
-    height: 22px;
-    flex: 0 0 22px;
+    height: 28px;
+    flex: 0 0 28px;
     align-items: center;
     gap: 8px;
     border-top: 1px solid var(--vera-workspace-line);
-    background: color-mix(in srgb, var(--vera-workspace-sidebar-bg) 72%, var(--vera-workspace-main-bg));
-    padding: 0 7px;
+    background: var(--vera-bg);
+    padding: 0 12px;
     color: var(--vera-workspace-subtle);
-    font-size: 10px;
-}
-
-.vera-workspace-status-action {
-    display: inline-flex;
-    height: 18px;
-    align-items: center;
-    gap: 4px;
-    border-radius: 3px;
-    padding: 0 4px;
-    color: var(--vera-workspace-subtle);
-}
-
-.vera-workspace-status-action:hover {
-    background: var(--vera-workspace-hover);
-    color: var(--vera-workspace-accent);
+    font-size: 11px;
 }
 
 .vera-workspace-status-spacer {
@@ -3483,7 +3442,10 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 }
 
 .vera-workspace-runtime-model {
-    max-width: min(32vw, 250px);
+    max-width: min(33%, 190px);
+    font-size: 12px;
+    padding-inline: 5px;
+    color: var(--vera-text);
 }
 
 .vera-workspace-runtime-version {
@@ -3497,12 +3459,12 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     align-items: center;
     gap: 4px;
     overflow: hidden;
-    border: 1px solid color-mix(in srgb, var(--vera-workspace-accent) 42%, var(--vera-workspace-line));
+    border: 0;
     border-radius: 3px;
-    background: color-mix(in srgb, var(--vera-workspace-accent) 10%, transparent);
+    background: transparent;
     padding: 0 5px;
-    color: var(--vera-workspace-accent);
-    font-size: 10px;
+    color: var(--vera-muted);
+    font-size: 11px;
     line-height: 18px;
     white-space: nowrap;
 }
@@ -3550,7 +3512,6 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     z-index: 45;
     inset: 40px 0 22px;
     background: color-mix(in srgb, var(--vera-workspace-main-bg) 82%, transparent);
-    backdrop-filter: blur(4px);
 }
 
 .file-drop-frame {
@@ -3575,7 +3536,6 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     color: var(--vera-workspace-text);
     font-size: 13px;
     font-weight: 650;
-    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.3);
 }
 
 .file-drop-copy svg {
@@ -3583,86 +3543,541 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 }
 
 .vera-workspace-shell .vera-workspace-composer {
-    display: flex;
     width: 100%;
-    max-width: 900px;
-    min-height: 48px;
-    align-items: center;
     margin: 0 auto;
-    overflow: hidden;
     border: 1px solid var(--vera-workspace-input-line);
-    border-radius: 6px;
+    border-radius: 15px;
     background: var(--vera-workspace-input-bg);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 
 .vera-workspace-shell .vera-workspace-composer:focus-within {
-    border-color: var(--vera-workspace-accent);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--vera-workspace-accent) 18%, transparent);
+    border-color: color-mix(in srgb, var(--vera-text) 36%, var(--vera-border));
 }
 
-.attachment-image-preview {
-    width: 42px;
-    height: 42px;
-    flex: 0 0 42px;
+.vera-workspace-shell .vera-workspace-composer:has(.composer-thinking .open),
+.vera-workspace-shell .vera-workspace-composer:has(.composer-skill-menu) {
+    position: relative;
+    overflow: visible;
+}
+
+.composer-skill-menu {
+    position: absolute;
+    z-index: 20;
+    inset-inline-start: 64px;
+    inline-size: min(360px, calc(100% - 64px));
+    bottom: calc(100% + 6px);
+    max-height: min(190px, 42vh);
+    overflow-y: auto;
+    padding: 3px;
+    border: 1px solid var(--vera-workspace-input-line);
+    border-radius: 7px;
+    background: var(--vera-workspace-input-bg);
+}
+
+.composer-skill-menu button {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    width: 100%;
+    padding: 5px 7px;
+    border-radius: 4px;
+    font-size: 13px;
+    line-height: 17px;
+    text-align: left;
+}
+
+.composer-skill-menu button > svg {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    margin-top: 1px;
+}
+
+.composer-skill-menu button > span {
+    min-width: 0;
+}
+
+.composer-skill-heading {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+}
+
+.composer-skill-heading strong,
+.composer-skill-heading small,
+.composer-skill-description {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.composer-skill-heading strong {
+    font-weight: 600;
+}
+
+.composer-skill-menu button:hover,
+.composer-skill-menu button[aria-selected="true"] {
+    background: color-mix(in srgb, var(--vera-workspace-accent) 12%, transparent);
+}
+
+.composer-skill-menu small {
+    max-inline-size: 42%;
+    font-size: 11px;
+    opacity: 0.76;
+}
+
+.composer-skill-description {
+    display: block;
+}
+
+.composer-skill-description,
+.composer-skill-empty {
+    font-size: 11px;
+    line-height: 15px;
+    opacity: 0.76;
+}
+
+.composer-skill-empty {
+    padding: 5px 7px;
+}
+
+.vera-workspace-composer-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    padding: 0 9px 8px;
+    gap: 2px;
+}
+
+.composer-thinking { flex: 0 0 auto; }
+.composer-thinking .audio-device-trigger {
+    min-height: 32px;
+    padding: 5px 8px;
+    gap: 5px;
+    background: transparent;
+    border: 0;
+    border-radius: 7px;
+    color: var(--vera-workspace-text);
+}
+.composer-thinking .audio-device-trigger-copy strong { font: 500 13px/1.4 system-ui, sans-serif; }
+.composer-thinking .audio-device-trigger-copy > span { display: none; }
+.composer-thinking .audio-device-options {
+    inset: auto 0 calc(100% + 10px) auto;
+    width: 205px;
+    background: var(--vera-workspace-main-bg);
+    border-color: var(--vera-workspace-line);
+}
+.composer-thinking .audio-device-options > button { padding: 7px 10px; min-height: 42px; }
+.composer-thinking button:focus-visible { outline: 2px solid var(--vera-workspace-accent); outline-offset: -2px; }
+
+.composer-image-attachment {
+    position: relative;
+    width: fit-content;
+    margin: 9px 12px 0;
+}
+
+.composer-image-open {
+    display: grid;
+    width: 112px;
+    height: 112px;
+    place-items: center;
+    overflow: hidden;
     border: 1px solid var(--vera-workspace-line);
     border-radius: 6px;
+    background: var(--vera-workspace-panel-soft);
+    cursor: zoom-in;
+}
+
+.composer-image-open:hover,
+.composer-image-open:focus-visible {
+    border-color: var(--vera-workspace-accent);
+}
+
+.composer-image-open img {
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
     object-fit: cover;
 }
 
-.vera-workspace-composer-tool {
-    display: inline-flex;
-    padding: 0 5px;
-    color: var(--vera-workspace-subtle);
+.composer-image-remove {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    display: grid;
+    width: 22px;
+    height: 22px;
+    place-items: center;
+    border: 1px solid var(--vera-workspace-line);
+    border-radius: 6px;
+    background: var(--vera-workspace-main-bg);
+    color: var(--vera-workspace-text);
 }
 
-.vera-workspace-composer-tool:first-child {
-    padding-left: 16px;
-}
-
-.vera-workspace-composer-tool:hover,
-.vera-workspace-composer-tool.active {
+.composer-image-remove:hover,
+.composer-image-remove:focus-visible {
     color: var(--vera-workspace-accent);
 }
 
-.vera-workspace-composer-tool.danger {
-    color: #df5b68;
+.vera-workspace-composer-tool,
+.vera-workspace-mic-button,
+.composer-send {
+    display: inline-flex;
+    width: 32px;
+    height: 32px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+    color: var(--vera-workspace-subtle);
 }
+.vera-workspace-composer-input { margin-bottom: 4px; }
+.vera-workspace-composer-input + * { margin-left: auto; }
+.vera-workspace-composer-tool:hover,
+.vera-workspace-composer-tool.active,
+.vera-workspace-mic-button:hover:not(:disabled),
+.vera-workspace-mic-button[aria-pressed=true] {
+    background: var(--vera-workspace-active);
+    color: var(--vera-text);
+}
+.composer-send {
+    margin-left: 4px;
+    border-radius: 8px;
+    color: var(--vera-bg);
+    background: var(--vera-accent);
+}
+.composer-send:disabled { background: var(--vera-workspace-active); color: var(--vera-muted); }
+.composer-send:hover:enabled { opacity: .84; }
 
 .vera-workspace-composer-input {
+    order: -1;
+    width: 100%;
     min-width: 0;
-    flex: 1;
+    flex: 1 0 100%;
     border: 0;
     outline: 0;
     background: transparent;
-    padding: 13px 11px;
-    color: var(--vera-workspace-text);
-    font-size: 13px;
+    padding: 14px 7px 10px;
+    color: var(--vera-text);
+    font-size: 15px;
 }
 
 .vera-workspace-composer-input::placeholder {
     color: var(--vera-workspace-subtle);
 }
 
-.vera-workspace-mic-button {
+/* The settings screen uses the same restrained surfaces as the workspace. */
+.settings-overlay {
+    padding: 0;
+    border-radius: 0;
+    background: var(--vera-workspace-main-bg);
+}
+
+.vera-settings {
+    border: 0;
+    border-radius: 0 !important;
+    background: var(--vera-workspace-main-bg);
+    box-shadow: none;
+}
+
+.settings-header,
+.settings-footer {
+    min-height: 52px;
+    border-color: var(--vera-workspace-line);
+    background: var(--vera-panel-strong);
+}
+
+.settings-header > div {
+    font-size: 0.95rem;
+    font-weight: 600;
+}
+
+.settings-close-button {
     display: inline-flex;
-    width: 32px;
-    height: 32px;
-    flex: 0 0 32px;
+    width: 40px;
+    height: 40px;
     align-items: center;
     justify-content: center;
-    margin-right: 8px;
+    border-radius: 7px;
+    color: var(--vera-workspace-text);
+}
+
+.settings-close-button:hover,
+.settings-close-button:focus-visible {
+    background: var(--vera-workspace-hover);
+    color: var(--vera-workspace-title);
+}
+
+.settings-nav {
+    width: 208px;
+    flex: 0 0 208px;
+    border-color: var(--vera-workspace-line);
+    background: var(--vera-workspace-sidebar-bg);
+}
+
+.settings-nav-label {
+    font-size: 0.75rem;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+}
+
+.settings-nav-item {
+    border: 0;
+    border-radius: 7px;
+    color: var(--vera-workspace-text);
+    font-size: 0.875rem;
+    font-weight: 500;
+    transition: background 150ms ease, color 150ms ease;
+}
+
+.settings-nav-item:hover {
+    transform: none;
+    background: var(--vera-workspace-hover);
+    color: var(--vera-workspace-title);
+}
+
+.settings-nav-item.active {
+    border: 0;
+    background: var(--vera-workspace-active);
+    color: var(--vera-workspace-title);
+    box-shadow: none;
+}
+
+.settings-content {
+    padding: 26px clamp(20px, 3vw, 44px) !important;
+    background: var(--vera-workspace-main-bg);
+    scroll-behavior: auto;
+}
+
+.settings-content > div {
+    max-width: 760px;
+    margin: 0 auto;
+}
+
+.settings-content .settings-anchor {
+    display: none;
+}
+
+.settings-content .settings-anchor.active {
+    display: block;
+}
+
+.settings-content .settings-separator,
+.settings-content .h-px {
+    display: none;
+}
+
+.settings-section-title {
+    margin-bottom: 1.5rem;
+    font-size: 1.4rem;
+    font-weight: 600;
+}
+
+.vera-settings section {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    padding: 0;
+    box-shadow: none;
+}
+
+.vera-settings input:not([type="range"]):not(.memory-search-input),
+.vera-settings select {
+    border-radius: 7px !important;
+    background: var(--vera-workspace-input-bg) !important;
+}
+
+.vera-settings p {
+    color: var(--vera-workspace-subtle);
+    font-size: 0.75rem !important;
+    opacity: 1 !important;
+}
+
+.theme-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+    gap: 10px;
+}
+.theme-option {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 15px;
+    border: 1px solid var(--vera-border);
+    border-radius: 9px;
+    font-size: 14px;
+    color: var(--vera-text);
+    text-align: left;
+}
+.theme-option:hover { background: var(--vera-workspace-hover); }
+.theme-option.active { border-color: var(--vera-accent); }
+.theme-caption { flex: 1; font-weight: 550; }
+.theme-caption small { display: block; color: var(--vera-muted); font-weight: 400; font-size: 12px; }
+.theme-swatches {
+    display: flex;
+    overflow: hidden;
+    border-radius: 5px;
+    border: 1px solid var(--vera-border-strong);
+}
+.theme-swatches i { width: 14px; height: 32px; }
+.theme-swatches i:last-child { width: 8px; }
+
+.settings-footer-button {
+    border-radius: 7px;
+    font-weight: 600;
+}
+
+.settings-footer-button:hover:not(:disabled) {
+    transform: none;
+    filter: brightness(1.08);
+}
+
+.settings-message {
+    color: var(--vera-workspace-subtle);
+    font-size: 0.8rem;
+    line-height: 1.4;
+}
+
+.settings-message.error {
+    color: #ef848a;
+}
+
+.model-system-prompt {
+    margin-top: 28px;
+    padding-top: 24px;
+    border-top: 1px solid var(--vera-workspace-line);
+}
+
+.prompt-editor-shell {
+    overflow: hidden;
+    border: 1px solid var(--vera-workspace-line);
+    border-radius: 12px;
+    background: var(--vera-workspace-input-bg);
+    transition: border-color 150ms ease;
+}
+
+.prompt-editor-shell:focus-within {
+    border-color: var(--vera-accent);
+}
+
+.prompt-editor-toolbar,
+.prompt-editor-status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px 16px;
+    color: var(--vera-workspace-subtle);
+    font-size: 0.75rem;
+    background: var(--vera-workspace-panel-soft);
+}
+
+.prompt-editor-toolbar {
+    border-bottom: 1px solid var(--vera-workspace-line);
+}
+
+.prompt-editor-toolbar label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--vera-workspace-text);
+    font-weight: 500;
+}
+
+.prompt-mode-badge {
+    padding: 3px 8px;
+    border: 1px solid var(--vera-workspace-line);
     border-radius: 6px;
+    font-size: 0.6875rem;
+}
+
+.prompt-mode-badge.custom {
+    color: var(--vera-accent);
+    border-color: color-mix(in srgb, var(--vera-accent) 30%, transparent);
+    background: color-mix(in srgb, var(--vera-accent) 7%, transparent);
+}
+
+.prompt-editor {
+    display: block;
+    width: 100%;
+    min-height: 320px;
+    height: 38vh;
+    padding: 18px;
+    resize: vertical;
+    border: 0;
+    outline: none;
+    border-radius: 0;
+    background: transparent;
+    color: var(--vera-workspace-title);
+    font-family: inherit;
+    font-size: 0.875rem;
+    line-height: 1.85;
+    caret-color: var(--vera-accent);
+}
+
+.prompt-editor::placeholder {
     color: var(--vera-workspace-subtle);
 }
 
-.vera-workspace-mic-button:hover {
-    background: color-mix(in srgb, var(--vera-workspace-accent) 10%, transparent);
-    color: var(--vera-workspace-accent);
+.prompt-editor-status {
+    border-top: 1px solid var(--vera-workspace-line);
+    font-size: 0.6875rem;
+    font-variant-numeric: tabular-nums;
 }
 
-.vera-workspace-shell .message-bubble {
+.prompt-editor-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin-top: 16px;
+}
+
+.prompt-editor-actions .settings-footer-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+}
+
+.prompt-undo-button {
+    min-height: 40px;
+    padding: 8px 4px;
     color: var(--vera-workspace-text);
+    font-size: 0.75rem;
+}
+
+.prompt-undo-button:hover:not(:disabled) {
+    color: var(--vera-accent);
+}
+
+.prompt-editor-actions button:focus-visible,
+.prompt-load-error button:focus-visible {
+    outline: 2px solid var(--vera-accent);
+    outline-offset: 3px;
+}
+
+.vera-settings .prompt-validation {
+    color: var(--vera-accent-2);
+    margin-top: 10px;
+}
+
+.prompt-load-error p {
+    margin-bottom: 12px;
+}
+
+@media (max-width: 640px) {
+    .settings-nav {
+        width: 100%;
+        flex: 0 0 auto;
+        flex-wrap: wrap;
+        overflow: visible;
+    }
+    .settings-content {
+        padding: 1.25rem !important;
+    }
 }
 
 @media (max-width: 820px) {
@@ -3671,17 +4086,9 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
         z-index: 20;
         width: 272px;
         height: 100%;
-        box-shadow: 15px 0 38px rgba(42, 65, 100, 0.13);
     }
 
-    .chat-empty-copy h1,
-    .chat-empty-stage.light .chat-empty-copy h1 {
-        font-size: 3.7rem;
-    }
 
-    .vera-workspace-brand span {
-        display: none;
-    }
 
     .notes-shell {
         grid-template-columns: 1fr;
@@ -3713,4 +4120,216 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     .note-canvas {
         height: 230px;
     }
+}
+.settings-content { min-width: 0; }
+.settings-content > div { max-width: 920px; }
+.settings-layout .settings-nav { overflow-y: auto; }
+.settings-nav-item { padding: 10px 12px; }
+
+.settings-content .settings-anchor { margin-top: 0; }
+.settings-content .settings-anchor.active + .settings-anchor.active { margin-top: 30px; }
+.settings-anchor .settings-section-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -.02em;
+    color: var(--vera-text);
+}
+
+.vera-settings .settings-toggle-row,
+.vera-settings .tts-volume-card,
+.vera-settings .settings-task-card {
+    padding: 12px 0;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+.settings-toggle-copy strong, .tts-volume-header strong {
+    font-size: 14px;
+    font-weight: 500;
+}
+
+.settings-toggle-copy span, .vera-settings p {
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--vera-workspace-subtle);
+}
+
+.vera-settings .settings-toggle-row:hover strong { color: var(--vera-accent); }
+.vera-settings .settings-anchor > .space-y-4 > :not(p) + :not(p),
+.vera-settings .settings-anchor > .space-y-4 > p + div {
+    margin-top: 0;
+    border-top: 1px solid var(--vera-workspace-line);
+}
+
+.vera-settings .settings-anchor > .space-y-4 > div:not(.settings-group) {
+    padding-block: 16px;
+}
+
+.settings-group {
+    margin: 0;
+    padding: 0;
+    border-top: 1px solid var(--vera-workspace-line);
+}
+
+.settings-group > summary {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 16px 0;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    list-style: none;
+}
+
+.settings-group > summary::after {
+    content: '';
+    width: 7px;
+    height: 7px;
+    margin-right: 6px;
+    border: solid var(--vera-workspace-subtle);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+}
+
+.settings-group[open] > summary::after { transform: rotate(225deg); }
+.settings-group > summary:hover { color: var(--vera-accent); }
+.settings-group[open] { padding-bottom: 18px; }
+.settings-group > :not(summary) + * { margin-top: 12px; }
+.vera-settings :is(button, summary):focus-visible {
+    outline: 2px solid var(--vera-accent);
+    outline-offset: 2px;
+}
+.vera-settings .settings-anchor label { opacity: 1; font-size: 14px; }
+.vera-settings .settings-anchor input:not([type="range"]):not(.memory-search-input),
+.vera-settings .settings-anchor select { min-height: 36px; }
+.vera-settings .tts-volume-value input[type="number"] {
+    background: transparent !important;
+    min-height: 0;
+}
+.vera-settings .tts-volume-value:focus-within { border-color: var(--vera-accent); }
+.vera-settings .audio-device-trigger {
+    min-height: 38px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    box-shadow: none;
+    background: var(--vera-workspace-input-bg);
+}
+.vera-settings .audio-device-trigger-copy strong { font-weight: 500; font-size: 13px; }
+.vera-settings .audio-device-trigger-copy > span { display: none; }
+.vera-settings #settings-voice .device-save-note { border: 0; padding-bottom: 14px; }
+
+.vera-settings .settings-task-card + .settings-task-card,
+.vera-settings .memory-fact + .memory-fact { border-top: 1px solid var(--vera-workspace-line); }
+.vera-settings .memory-fact { border: 0; border-radius: 0; background: transparent; padding-inline: 0; }
+@media (min-width: 760px) {
+    .settings-anchor > .space-y-4 > div:has(> label:first-child + :is(input, select, .settings-choice-menu)) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(170px, 42%);
+        align-items: center;
+        column-gap: 24px;
+    }
+    .settings-anchor > .space-y-4 > div > label:first-child:has(+ :is(input, select, .settings-choice-menu)) {
+        margin-bottom: 0;
+    }
+    .settings-anchor > .space-y-4 > div > p { grid-column: 1 / -1; margin-top: 6px; }
+}
+
+@media (max-width: 759px) {
+    .settings-anchor .grid-cols-2:not(.sm\:grid-cols-3) { grid-template-columns: 1fr; }
+    .settings-footer { flex-wrap: wrap; gap: 8px; padding: 12px; }
+    .settings-message:empty { display: none; }
+    .settings-footer > :last-child { margin-left: auto; }
+}
+@media (max-width: 640px) {
+    .settings-nav-label { display:none; }
+    .settings-layout .settings-nav {
+        flex-wrap: wrap;
+        max-height: 28vh;
+        padding: 6px;
+        border-right: 0;
+        scrollbar-width: thin;
+    }
+}
+
+.settings-text-input {
+    display: block;
+    width: 100%;
+    margin-top: 6px;
+    padding: 9px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--vera-border, rgba(128, 143, 164, .2));
+    color: var(--vera-text);
+    background: var(--vera-panel, transparent);
+}
+
+.composer-hints {
+    margin: 6px 6px 0;
+    color: var(--vera-muted);
+    font-size: 11px;
+}
+.composer-hints span { padding-inline: 3px; }
+.vera-workspace-runtime-model:hover { color: var(--vera-muted); }
+.vera-workspace-main { container: conversation / inline-size; }
+@container conversation (max-width: 520px) {
+    .vera-workspace-composer-wrap { padding-inline: 12px; }
+    .vera-workspace-messages { padding-inline: 16px; }
+    .composer-hints, .vera-workspace-runtime-model { display: none; }
+    .vera-workspace-composer-input + .vera-workspace-runtime-model + * { margin-left: auto; }
+    .conversation-title { padding-inline: 3px; }
+    .vera-workspace-window-actions button { width: 32px; }
+}
+@media (max-height: 570px) {
+    .conversation-welcome .vera-workspace-brand { flex-direction: row; }
+    .conversation-welcome img { height: 62px; }
+}
+.message-link { color: var(--vera-accent); text-decoration-color: var(--vera-muted); }
+.message-file-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 10px;
+    font-size: 13px;
+    border-radius: 6px;
+    border: 1px solid var(--vera-border);
+}
+.message-file-action:hover { background: var(--vera-workspace-hover); }
+.vera-shell :where(button, summary, a):focus-visible {
+    outline: 2px solid var(--vera-accent);
+    outline-offset: -2px;
+}
+.vera-shell .lucide { stroke-width: 1.65; }
+.vera-shell .session-sidebar-top { background: transparent; }
+.vera-workspace-layout .session-search { margin: 4px 14px; }
+.vera-workspace-layout .session-row-title { font-size: 13px; }
+.settings-intro h2 {
+    font-size: 24px;
+    font-weight: 650;
+    letter-spacing: -.035em;
+    color: var(--vera-text);
+    margin-bottom: 4px;
+}
+.settings-intro p { font-size: 14px !important; }
+.settings-content {
+    background: color-mix(in srgb, var(--vera-bg) 92%, var(--vera-text));
+}
+.settings-content .settings-anchor.active {
+    border: 1px solid var(--vera-border);
+    border-radius: 15px;
+    background: var(--vera-bg);
+    padding: 18px 22px;
+}
+.settings-nav-item svg { color: var(--vera-muted); flex-shrink: 0; }
+.settings-nav-item.active svg { color: var(--vera-text); }
+.settings-switch { flex-shrink: 0; }
+@media (max-width: 640px) {
+    .settings-content .settings-anchor.active { padding: 14px; }
+    .settings-layout .settings-nav-item { width: auto; flex: none; white-space: nowrap; padding: 7px 9px; font-size: 13px; }
+    .settings-content { padding: 16px !important; }
+    .settings-intro h2 { font-size: 21px; }
 }
