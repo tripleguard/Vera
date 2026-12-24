@@ -3,6 +3,24 @@
 use std::borrow::Cow;
 use crate::{Language, tools::ToolResult};
 
+// Canonical managed-runtime diagnostics stay in the internal fallback language.
+// Resolve only Vera-owned setup messages when publishing a localized status.
+pub const GGUF_NOT_FOUND: &str = "Модель GGUF не найдена. Укажите model.path в config.json";
+pub const GGUF_INVALID_PATH: &str = "В model.path должен быть путь к файлу весов GGUF";
+
+pub(crate) fn model_setup_text(language: Language, diagnostic: &str) -> &str {
+    if !language.is_en() {
+        return diagnostic;
+    }
+    match diagnostic {
+        GGUF_NOT_FOUND => "GGUF model not found. Set model.path in config.json to the path of your .gguf file.",
+        GGUF_INVALID_PATH => "Set model.path in config.json to a GGUF model weights file, not a folder or a vision projector.",
+        "Некорректное имя модели GGUF" => "The GGUF model filename is invalid.",
+        "Не найден llama-server.exe. Установите локальный рантайм Vera" => "llama-server.exe was not found. Install Vera’s local runtime.",
+        _ => diagnostic,
+    }
+}
+
 pub(crate) fn tool_text<'a>(lang: Language, tool: &str, r: &'a ToolResult) -> Cow<'a,str> {
  let raw = r.message.as_str();
  if !lang.is_en() || !(r.error_code.is_some() || matches!(tool, "power" | "window" | "system_sound" | "recycle_bin" | "open_app" | "close_app" | "open_local_path" | "heartbeat" | "reminders" | "session_search" | "check_source")) { return Cow::Borrowed(raw); }

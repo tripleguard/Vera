@@ -9,7 +9,7 @@ use std::{
     process::{Child, Stdio},
     sync::Mutex,
 };
-use vera_core::ModelSettings;
+use vera_core::{ModelSettings, GGUF_INVALID_PATH, GGUF_NOT_FOUND};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 // Leave the larger llama.cpp default reserve for economy and vision workloads.
@@ -497,9 +497,12 @@ fn resolve_weights(install: &Path, configured: Option<&Path>) -> Result<PathBuf,
         !path.as_os_str().is_empty() && !path.to_string_lossy().eq_ignore_ascii_case("auto")
     }) {
         let path = install.join(path);
+        if matches!(path.try_exists(), Ok(false)) {
+            return Err(GGUF_NOT_FOUND.into());
+        }
         return usable(&path)
             .then_some(path)
-            .ok_or_else(|| "В model.path должен быть путь к файлу весов GGUF".into());
+            .ok_or_else(|| GGUF_INVALID_PATH.into());
     }
     for root in install.ancestors().take(3) {
         if let Ok(entries) = fs::read_dir(root) {
@@ -513,7 +516,7 @@ fn resolve_weights(install: &Path, configured: Option<&Path>) -> Result<PathBuf,
             }
         }
     }
-    Err("Модель GGUF не найдена. Укажите model.path в config.json".into())
+    Err(GGUF_NOT_FOUND.into())
 }
 
 fn resolve_projector(
@@ -692,6 +695,12 @@ mod tests {
             resolve_weights(dir.path(), None).unwrap(),
             dir.path().join("b.gguf")
         );
-        assert!(resolve_weights(dir.path(), Some(Path::new("missing.gguf"))).is_err());
+        assert_eq!(resolve_weights(dir.path(), Some(Path::new("missing.gguf"))).unwrap_err(), GGUF_NOT_FOUND);
+        assert_eq!(resolve_weights(dir.path(), Some(Path::new("a-mmproj.gguf"))).unwrap_err(), GGUF_INVALID_PATH);
+
+        // resolve_weights scans three levels; isolate all three from the host.
+        let empty = dir.path().join("isolated/a/b");
+        fs::create_dir_all(&empty).unwrap();
+        assert_eq!(resolve_weights(&empty, None).unwrap_err(), GGUF_NOT_FOUND);
     }
 }

@@ -11,6 +11,7 @@ mod plan;
 mod language;
 mod native_text;
 pub use language::Language;
+pub use native_text::{GGUF_INVALID_PATH, GGUF_NOT_FOUND};
 mod profile;
 mod provider;
 mod profile_import;
@@ -293,11 +294,11 @@ enum Readiness {
 }
 
 impl Readiness {
-    fn event(&self, voice: &VoiceStatus) -> Event {
+    fn event(&self, voice: &VoiceStatus, language: Language) -> Event {
         let (ready, status, error) = match self {
             Self::Starting => (false, "starting", None),
             Self::Ready => (true, "ready", None),
-            Self::Error(error) => (false, "error", Some(error.clone())),
+            Self::Error(error) => (false, "error", Some(native_text::model_setup_text(language, error).to_owned())),
         };
         let (stt, audio, voice_active) = voice.components();
         Event::AgentStatus {
@@ -668,8 +669,12 @@ impl Kernel {
                 profile.set_language(language)?;
                 let system = profile.prompt()?;
                 inner.system = Arc::from(system.content());
+                let changed = inner.language != language;
                 inner.language = language;
                 self.notifications.set_language(language);
+                if changed && matches!(inner.ready, Readiness::Error(_)) {
+                    self.emit(inner.ready.event(&inner.voice, language));
+                }
                 Ok(serde_json::json!(language))
             }
             ProfileAction::UpdateModel {
@@ -761,7 +766,7 @@ impl Kernel {
         let inner = self.inner.lock().unwrap();
         let receiver = self.events.subscribe();
         let mut snapshot = vec![
-            inner.ready.event(&inner.voice),
+            inner.ready.event(&inner.voice, inner.language),
             Event::RuntimeInfo {
                 model_name: self.model().into(),
             },
@@ -916,7 +921,7 @@ impl Kernel {
         inner.voice.phase = Some(phase);
         inner.voice.error = error;
         inner.voice.background = background;
-        self.emit(inner.ready.event(&inner.voice));
+        self.emit(inner.ready.event(&inner.voice, inner.language));
     }
 
     pub fn set_speech_status(&self, phase: SpeechPhase) {
@@ -925,7 +930,7 @@ impl Kernel {
             self.background.wake.notify_one();
         }
         inner.voice.speech = phase;
-        self.emit(inner.ready.event(&inner.voice));
+        self.emit(inner.ready.event(&inner.voice, inner.language));
     }
 
     pub fn take_speech_reply(&self, session_id: &str, message_id: u64) -> Option<SpeechReply> {
@@ -3835,7 +3840,7 @@ impl Kernel {
         }
         let mut inner = self.inner.lock().unwrap();
         inner.ready = Readiness::Ready;
-        self.emit(inner.ready.event(&inner.voice));
+        self.emit(inner.ready.event(&inner.voice, inner.language));
         self.emit(Event::RuntimeInfo {
             model_name: self.model().into(),
         });
@@ -3990,9 +3995,10 @@ impl Kernel {
         } else {
             Readiness::Error(message.clone())
         };
-        self.emit(inner.ready.event(&inner.voice));
+        self.emit(inner.ready.event(&inner.voice, inner.language));
+        let message = native_text::model_setup_text(inner.language, &message);
         for request in inner.queue.drain(..) {
-            self.emit(request.event(TaskState::Failed, Some(("model_offline", message.clone()))));
+            self.emit(request.event(TaskState::Failed, Some(("model_offline", message.to_owned()))));
         }
     }
 }

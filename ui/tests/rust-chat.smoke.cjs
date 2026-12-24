@@ -487,6 +487,78 @@ test('External OpenAI model ID comes from settings or the server model list', { 
     }
 });
 
+test('Missing GGUF startup diagnostic follows the profile language without restarting the model', { timeout: 85000 }, async () => {
+    const expected = {
+        en: 'GGUF model not found. Set model.path in config.json to the path of your .gguf file.',
+        ru: 'Модель GGUF не найдена. Укажите model.path в config.json',
+    };
+    const app = await appFor(undefined, undefined, undefined, async directory => {
+        const data = dataPath(directory);
+        const runtime = path.join(data, 'llama-runtime');
+        const id = 'a'.repeat(64);
+        const version = path.join(runtime, 'versions', id);
+        await fs.mkdir(version, { recursive: true });
+        // The resolver only needs an installed filename. Missing weights must fail before execution.
+        await fs.writeFile(path.join(version, 'llama-server.exe'), '');
+        await fs.writeFile(path.join(runtime, 'selection.json'), JSON.stringify({ current: id }));
+        await fs.writeFile(path.join(data, 'config.json'), JSON.stringify({
+            interface: { language: 'en' },
+            model: { path: path.join(directory, 'missing.gguf'), device: 'none', use_external_server: false },
+            audio: { voice_enabled: false, wake_enabled: false },
+            tts: { speak_responses: 'off' },
+        }));
+    });
+    try {
+        const chat = await app.view('chat');
+        const widget = await app.view('widget');
+        const run = chat.evaluate;
+        const wait = (code, message) => until(() => run(code), message);
+        const click = selector => run('document.querySelector('+JSON.stringify(selector)+').click()');
+        const check = async lang => {
+            const button = lang === 'en' ? 'Model settings' : 'Настройки модели';
+            await wait('document.documentElement.lang === '+JSON.stringify(lang)+
+                ' && document.querySelector(".agent-connection-error [role=alert]")?.textContent === '+JSON.stringify(expected[lang])+
+                ' && document.querySelector(".agent-connection-error button")?.textContent === '+JSON.stringify(button)+
+                ' && document.querySelector(".vera-workspace-runtime-version")?.title.includes('+JSON.stringify(expected[lang])+')', lang+' native startup alert, action and component tooltip');
+        };
+        await check('en');
+        if (process.env.VERA_GGUF_SCREENSHOT_DIR) {
+            await chat.command('Emulation.setDeviceMetricsOverride', { width: 1240, height: 850, deviceScaleFactor: 1, mobile: false });
+            await widget.evaluate("window.veraDesktop.send('theme-updated','sakura'); true");
+            await wait('innerWidth === 1240 && innerHeight === 850 && document.documentElement.dataset.veraTheme === "sakura"', 'Guide dimensions and theme');
+            await run('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))');
+            assert.doesNotMatch(await run('document.body.innerText'), /[а-яё]/iu);
+            const png = await chat.command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+            await fs.mkdir(process.env.VERA_GGUF_SCREENSHOT_DIR, { recursive: true });
+            await fs.writeFile(path.join(process.env.VERA_GGUF_SCREENSHOT_DIR, 'first-start-en.png'), Buffer.from(png.data, 'base64'));
+        }
+        const switchLanguage = async (label, target) => {
+            await click('.agent-connection-error button');
+            await wait('!!document.querySelector("#settings-model.active")', 'Model settings from the startup alert');
+            await click('.settings-home-button');
+            await wait('!!document.querySelector(".settings-home-row[data-section=appearance]")', 'settings overview');
+            await click('.settings-home-row[data-section=appearance]');
+            const selector = '[role=combobox][aria-label="'+label+'"]';
+            await wait('!!document.querySelector('+JSON.stringify(selector)+')', 'language selector');
+            await click(selector);
+            const option = '.settings-control-popup [role=option][data-value="'+target+'"]';
+            await wait('!!document.querySelector('+JSON.stringify(option)+')', 'language choices');
+            await click(option);
+            await wait('document.documentElement.lang === '+JSON.stringify(target), 'language saved');
+            await click('.settings-close-button');
+            await wait('!document.querySelector(".vera-settings")', 'settings closed');
+            await check(target);
+        };
+        await switchLanguage('Interface language', 'ru');
+        await switchLanguage('Язык интерфейса', 'en');
+        assert.equal(JSON.parse(await fs.readFile(path.join(dataPath(app.directory), 'config.json'), 'utf8')).interface.language, 'en');
+        await run('window.__ggufTestBeforeReload = true');
+        await chat.command('Page.reload', { ignoreCache: true });
+        await wait('!window.__ggufTestBeforeReload', 'fresh renderer');
+        await check('en');
+    } finally { await app.stop(); }
+});
+
 test('Invalid external API URL leaves model settings and the error log available', { timeout: 55000 }, async () => {
     const app = await appFor(undefined, undefined, undefined,
         directory => seedExternal(directory, 'http://localhost:11434', ''));
