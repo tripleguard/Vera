@@ -19,6 +19,12 @@ Vera’s chibi character lives in a small floating window. Click her to open or 
 | :---: | :---: | :---: |
 | <img src="ui/src/assets/vera-mini-music.webp" width="108" height="144" alt="Vera dances in headphones with her eyes closed and notes above her"> | <img src="docs/images/mini-vera-shy-loop.webp" width="108" height="144" alt="Vera blushes and covers her face with her hands"> | <img src="docs/images/mini-vera-puzzled-loop.webp" width="108" height="144" alt="Vera tilts her head and shrugs"> |
 
+| Sleep | Jump | Greeting |
+| :---: | :---: | :---: |
+| <img src="docs/images/mini-vera-sleep-loop.webp" width="108" height="144" alt="Vera sleeps on a pillow with floating Zzz"> | <img src="docs/images/mini-vera-jump-loop.webp" width="108" height="144" alt="Vera jumps into the air and lands"> | <img src="docs/images/mini-vera-greet-loop.webp" width="108" height="144" alt="Vera smiles and waves hello with one hand"> |
+
+<sub>All six previews repeat so you can see the full animations. In the app, greetings, jumps and reactions play when triggered.</sub>
+
 Say **“Vera, you’re the best!”** and she can blush. When she has to ask what you meant, she can shrug. The headphone dance starts when Windows reports music playing in a supported desktop player, such as **Spotify or Yandex Music**. It doesn’t listen to your audio or read track titles. Telegram voice messages and ordinary browser playback intentionally don’t trigger it, even if a browser tab is playing music.
 
 You can turn off idle activities or hide the widget in **Settings → General**, and bring it back from the system tray. [How the animations work](docs/mini-vera-art.md)
