@@ -27,6 +27,7 @@ use vera_core::{Kernel, Request, SpeechPhase, SpeechReply, VoiceDevice as Device
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const MODEL: &str = "sherpa-onnx-streaming-zipformer-small-ru-vosk-2025-08-16";
+const EN_MODEL: &str = "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17";
 const WORKER_ARG: &str = "--rust-voice-worker";
 const PREFIX: &str = "VERA_VOICE\t";
 const MAX_LINE: u64 = 64 * 1024;
@@ -87,12 +88,15 @@ impl Settings {
         let Launch { root, packaged } = install;
         let sherpa_lib = "sherpa_onnx/lib/sherpa-onnx-c-api.dll";
         let audio_lib = "_sounddevice_data/portaudio-binaries/libportaudio64bit.dll";
-        let cfg = &config["sherpa_onnx"];
+        // Only one recognizer is loaded per selected language. Existing Russian
+        // installations/custom model settings remain unchanged.
+        let english = vera_core::Language::from_config(config).is_en();
+        let cfg = if english { &config["sherpa_onnx_en"] } else { &config["sherpa_onnx"] };
         let model_dir = root.join(
             cfg["model_dir"]
                 .as_str()
                 .filter(|value| !value.is_empty())
-                .unwrap_or(MODEL),
+                .unwrap_or(if english { EN_MODEL } else { MODEL }),
         );
         let model_file = |key: &str, name: &str| {
             let Some(value) = cfg[key].as_str().filter(|value| !value.is_empty()) else {
@@ -163,11 +167,7 @@ impl Settings {
             portaudio: local_library(&root, packaged, audio_lib),
             device: serde_json::from_value(config["audio"]["input_device"].clone()).ok(),
             output_device: serde_json::from_value(config["audio"]["output_device"].clone()).ok(),
-            activation: config["activation_word"]
-                .as_str()
-                .unwrap_or("Вера")
-                .trim()
-                .to_lowercase(),
+            activation: activation_word(config, english),
             silence: Duration::from_secs_f64(
                 config["silence_timeout"]
                     .as_f64()
@@ -856,6 +856,11 @@ impl Voice {
     }
 }
 
+fn activation_word(config: &Value, english: bool) -> String {
+    let name = config["activation_word"].as_str().unwrap_or("Вера").trim().to_lowercase();
+    if english && name == "вера" { "vera".into() } else { name }
+}
+
 fn stop_phrase(text: &str) -> bool {
     let text = text
         .trim_matches(|c: char| !c.is_alphanumeric())
@@ -870,6 +875,10 @@ fn stop_phrase(text: &str) -> bool {
             | "замолчи"
             | "выключи"
             | "отключи"
+            | "stop"
+            | "stop talking"
+            | "be quiet"
+            | "enough"
     )
 }
 
@@ -1332,6 +1341,25 @@ mod tests {
     }
 
     #[test]
+    fn profile_language_selects_one_recognizer_without_changing_russian_model() {
+        let root = PathBuf::from("fixture");
+        let make = |config: Value| Settings::new(
+            Launch { root: root.clone(), packaged: true }, &config, &root,
+        ).unwrap();
+        let ru = make(serde_json::json!({}));
+        let en = make(serde_json::json!({"interface":{"language":"en"}}));
+        assert_eq!(ru.model.encoder, root.join(MODEL).join("encoder.onnx"));
+        assert_eq!(en.model.encoder, root.join(EN_MODEL).join("encoder.onnx"));
+        assert_eq!(en.activation, "vera");
+        assert_eq!(ru.activation, "вера");
+        let configured = make(serde_json::json!({
+            "interface":{"language":"en"}, "sherpa_onnx":{"model_dir":"ru-custom"},
+            "sherpa_onnx_en":{"model_dir":"en-custom"}
+        }));
+        assert_eq!(configured.model.encoder, root.join("en-custom").join("encoder.onnx"));
+    }
+
+    #[test]
     fn recognizes_only_a_complete_activation_prefix_or_stop_command() {
         assert_eq!(
             route_phrase("ВЕРА, открой заметки", "вера"),
@@ -1343,6 +1371,12 @@ mod tests {
             ("веранду покрасили", false)
         );
         assert!(stop_phrase(" Стоп! "));
+        assert!(stop_phrase(" Stop! "));
+        assert_eq!(route_phrase("Vera, open notes", "vera"), ("open notes", true));
+        assert_eq!(activation_word(&serde_json::json!({}), true), "vera");
+        assert_eq!(activation_word(&serde_json::json!({"activation_word":"Nova"}), true), "nova");
+        assert_eq!(activation_word(&serde_json::json!({}), false), "вера");
+        assert!(!stop_phrase("write the word stop"));
         assert!(!stop_phrase("Напиши слово стоп"));
     }
 }

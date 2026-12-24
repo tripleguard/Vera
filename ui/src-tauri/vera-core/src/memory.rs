@@ -623,14 +623,19 @@ impl Memory {
         }
     }
 
+    #[cfg(test)]
     pub fn turn(&self, text: &str, conversation: bool, stop: &AtomicBool) -> Recall {
+        self.turn_in(text, conversation, stop, crate::Language::Ru)
+    }
+
+    pub fn turn_in(&self, text: &str, conversation: bool, stop: &AtomicBool, language: crate::Language) -> Recall {
         let command = conversation.then(|| Command::parse(text)).flatten();
         let operation = || -> Result<Recall, String> {
             let access = self.access.lock().unwrap();
             let mut data = self.read()?;
             let reply = match &command {
                 Some(command) => {
-                    let (reply, changed) = command.run(&mut data)?;
+                    let (reply, changed) = command.run(&mut data, language)?;
                     if changed && !stop.load(Ordering::Acquire) {
                         self.write(&data)?;
                     }
@@ -904,9 +909,9 @@ pub(crate) fn tokens(text: &str) -> HashSet<String> {
 fn statement(text: &str) -> Option<(&'static str, String)> {
     static FIELDS: LazyLock<[(&str, Regex); 4]> = LazyLock::new(|| {
         [
-        ("имя", r"(?i)^(?:(?:привет|здравствуй(?:те)?)\s*[,!.]\s*)?(?:меня зовут|мо[её] имя)[\s:—–-]+([а-яёa-z]{2,30}(?:-[а-яёa-z]{2,30})?)$"),
-        ("город", r"(?i)^(?:я живу в|я из|мой город)[\s:—–-]+([а-яёa-z][а-яёa-z -]{1,60})$"),
-        ("работа", r"(?i)^(?:я работаю|я по профессии|моя профессия)[\s:—–-]+([^,]{2,80})$"),
+        ("имя", r"(?i)^(?:(?:привет|здравствуй(?:те)?)\s*[,!.]\s*)?(?:меня зовут|мо[её] имя|my name is|call me)[\s:—–-]+([а-яёa-z]{2,30}(?:-[а-яёa-z]{2,30})?)$"),
+        ("город", r"(?i)^(?:я живу в|я из|мой город|i live in|i am from|my city is)[\s:—–-]+([а-яёa-z][а-яёa-z -]{1,60})$"),
+        ("работа", r"(?i)^(?:я работаю|я по профессии|моя профессия|i work as|my occupation is)[\s:—–-]+([^,]{2,80})$"),
         ("возраст", r"(?i)^мне (\d{1,3}) (?:лет|год|года)$"),
     ].map(|(key, pattern)| (key, Regex::new(pattern).unwrap()))
     });
@@ -950,21 +955,21 @@ impl<'a> Command<'a> {
     }
     fn parse(text: &'a str) -> Option<Self> {
         static LEAD: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(?i)^(?:вера[, ]+)?(?:пожалуйста[, ]+)?").unwrap());
+            LazyLock::new(|| Regex::new(r"(?i)^(?:(?:вера|vera)[, ]+)?(?:(?:пожалуйста|please)[, ]+)?").unwrap());
         static REMEMBER: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(?i)^запомни\b[\s,:—–-]*(?:что\b[\s,:—–-]*)?").unwrap());
+            LazyLock::new(|| Regex::new(r"(?i)^(?:запомни|remember)\b[\s,:—–-]*(?:(?:что|that)\b[\s,:—–-]*)?").unwrap());
         static FORGET: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(?i)^забудь\b[\s,:—–-]*(?:про\s+)?").unwrap());
+            LazyLock::new(|| Regex::new(r"(?i)^(?:забудь|forget)\b[\s,:—–-]*(?:(?:про|about)\s+)?").unwrap());
         static OVERVIEW: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?i)^(?:(?:что (?:ты )?знаешь|расскажи) обо мне|что (?:ты )?помнишь обо мне|мой профиль)$").unwrap()
+            Regex::new(r"(?i)^(?:(?:что (?:ты )?знаешь|расскажи) обо мне|что (?:ты )?помнишь обо мне|мой профиль|what do you remember about me|what do you know about me|show my profile|my profile)$").unwrap()
         });
         static NAME: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?i)^(?:как меня зовут|какое у меня имя|назови мо[её] имя|мо[её] имя|ты знаешь (?:как меня зовут|мо[её] имя))$").unwrap()
+            Regex::new(r"(?i)^(?:как меня зовут|какое у меня имя|назови мо[её] имя|мо[её] имя|ты знаешь (?:как меня зовут|мо[её] имя)|what(?: is|'s) my name|tell me my name|do you know my name)$").unwrap()
         });
         let text = text.trim().trim_end_matches(['.', '!', '?']).trim_end();
         let text = &text[LEAD.find(text)?.end()..];
         static UPDATE: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?i)^обнови (?:факт|память)[: ]+(.+?)\s+(?:на|→)\s+(.+)$").unwrap()
+            Regex::new(r"(?i)^(?:обнови (?:факт|память)|update (?:fact|memory))[: ]+(.+?)\s+(?:на|to|→)\s+(.+)$").unwrap()
         });
         if let Some(c) = UPDATE.captures(text) {
             return Some(Self::Update(c.get(1)?.as_str(), c.get(2)?.as_str()));
@@ -982,7 +987,7 @@ impl<'a> Command<'a> {
                 | "абсолютно все"
                 | "абсолютно всё"
                 | "абсолютно все обо мне"
-                | "абсолютно всё обо мне" => Self::Clear,
+                | "абсолютно всё обо мне" | "everything about me" | "everything" => Self::Clear,
                 _ => Self::Forget(fragment),
             });
         }
@@ -995,7 +1000,8 @@ impl<'a> Command<'a> {
         None
     }
 
-    fn run(&self, data: &mut Data) -> Result<(String, bool), String> {
+    fn run(&self, data: &mut Data, language: crate::Language) -> Result<(String, bool), String> {
+        let tr = |ru: &'static str, en: &'static str| language.pick(ru,en).to_owned();
         Ok(match self {
             Self::Update(old, new) => {
                 let key = old.trim().to_lowercase();
@@ -1006,21 +1012,21 @@ impl<'a> Command<'a> {
                     .filter(|f| f.text.to_lowercase().contains(&key))
                     .collect();
                 match matches.len() {
-                    0 => ("Факт не найден.".into(), false),
+                    0 => (tr("Факт не найден.", "No matching fact was found."), false),
                     1 => {
                         let fact = matches.into_iter().next().unwrap();
                         fact.text = new.into();
                         fact.category = category(new).into();
                         fact.timestamp = chrono::Utc::now().timestamp() as f64;
-                        (format!("Обновила: {new}."), true)
+                        (format!("{}{new}.", language.pick("Обновила: ", "Updated: ")), true)
                     }
                     _ => (
-                        "Найдено несколько фактов. Уточните, какой обновить.".into(),
+                        tr("Найдено несколько фактов. Уточните, какой обновить.", "More than one fact matches. Which one should I update?"),
                         false,
                     ),
                 }
             }
-            Self::Remember(text) if text.is_empty() => ("Что запомнить? Уточните.".into(), false),
+            Self::Remember(text) if text.is_empty() => (tr("Что запомнить? Уточните.", "What would you like me to remember?"), false),
             Self::Remember(text) => {
                 static FIELD: LazyLock<Regex> = LazyLock::new(|| {
                     Regex::new(r"(?i)^(?:мой|моя|мо[её])\s+(\w+)[\s:—–-]+(.+)$").unwrap()
@@ -1035,21 +1041,22 @@ impl<'a> Command<'a> {
                     });
                 if let Some((key, value)) = field {
                     (
-                        format!("Запомнила: {key} — {value}."),
+                        format!("{}{} — {value}.", language.pick("Запомнила: ", "Remembered: "), language.memory_key(&key)),
                         data.set_profile(&key, &value),
                     )
                 } else {
-                    (format!("Запомнила: {text}."), data.add_fact(text))
+                    (format!("{}{text}.", language.pick("Запомнила: ", "Remembered: ")), data.add_fact(text))
                 }
             }
-            Self::Forget(text) if text.is_empty() => ("Уточните, что забыть.".into(), false),
+            Self::Forget(text) if text.is_empty() => (tr("Уточните, что забыть.", "What should I forget?"), false),
             Self::Forget(text) => {
                 let lower = text.to_lowercase();
                 let key = lower
                     .strip_prefix("моё ")
                     .or_else(|| lower.strip_prefix("мое "))
-                    .or_else(|| lower.strip_prefix("мой "))
+                    .or_else(|| lower.strip_prefix("мой ")).or_else(|| lower.strip_prefix("my "))
                     .unwrap_or(&lower);
+                let key = match key { "name" => "имя", "city" => "город", "age" => "возраст", "occupation" => "работа", other => other };
                 let mut matches = data
                     .facts
                     .iter()
@@ -1059,7 +1066,7 @@ impl<'a> Command<'a> {
                 let first = matches.next();
                 if matches.next().is_some() || (first.is_some() && data.profile.contains_key(key)) {
                     return Ok((
-                        "Найдено несколько записей. Уточните, какую забыть.".into(),
+                        tr("Найдено несколько записей. Уточните, какую забыть.", "More than one entry matches. Which one should I forget?"),
                         false,
                     ));
                 }
@@ -1071,9 +1078,9 @@ impl<'a> Command<'a> {
                 };
                 (
                     if changed {
-                        format!("Забыла про {text}.")
+                        format!("{}{text}.", language.pick("Забыла про ", "Forgot "))
                     } else {
-                        format!("Не нашла информацию про {text}.")
+                        format!("{}{text}.", language.pick("Не нашла информацию про ", "I couldn’t find anything about "))
                     },
                     changed,
                 )
@@ -1082,19 +1089,19 @@ impl<'a> Command<'a> {
                 let changed = !data.profile.is_empty() || !data.facts.is_empty();
                 data.profile.clear();
                 data.facts.clear();
-                ("Забыла всё о вас. Память очищена.".into(), changed)
+                (tr("Забыла всё о вас. Память очищена.", "I’ve cleared everything I remembered about you."), changed)
             }
             Self::Overview => {
                 let profile = data.profile.iter().filter_map(|(key, value)| {
                     value
                         .as_str()
-                        .map(|value| format!("{}: {value}", capitalize(key)))
+                        .map(|value| format!("{}: {value}", capitalize(language.memory_key(key))))
                 });
                 let facts = data.facts.iter().map(|fact| format!("- {}", fact.text));
                 let response = profile.chain(facts).collect::<Vec<_>>().join("\n");
                 (
                     if response.is_empty() {
-                        "В памяти пока ничего нет.".into()
+                        tr("В памяти пока ничего нет.", "There is nothing in memory yet.")
                     } else {
                         response.chars().take(6000).collect()
                     },
@@ -1103,8 +1110,8 @@ impl<'a> Command<'a> {
             }
             Self::Name => (
                 data.value("имя").map_or_else(
-                    || "Я пока не знаю вашего имени.".into(),
-                    |name| format!("Вас зовут {name}."),
+                    || tr("Я пока не знаю вашего имени.", "I don’t know your name yet."),
+                    |name| format!("{}{name}.", language.pick("Вас зовут ", "Your name is ")),
                 ),
                 false,
             ),

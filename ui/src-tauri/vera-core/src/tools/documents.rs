@@ -79,7 +79,7 @@ impl Request {
                 | "извлеки текст из документа"
                 | "прочитай презентацию"
                 | "прочитай таблицу"
-                | "прочитай pdf"
+                | "прочитай pdf" | "read" | "read file" | "read document" | "extract text from document" | "read presentation" | "read spreadsheet" | "read pdf"
         ) {
             return None;
         }

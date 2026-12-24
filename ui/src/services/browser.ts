@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { SESSION_DELETED_EVENT } from './sessionSync';
@@ -111,7 +112,7 @@ function waitFor<T>(check: (value: BrowserState) => T | undefined, signal: Abort
 export async function executeBrowserRequest(request: BrowserRequest, signal: AbortSignal, reveal: () => void): Promise<Reply> {
     const { session_id: session, deadline, args } = request;
     const valid = () => !signal.aborted && Date.now() < deadline;
-    const unavailable = { code: 'unavailable', error: 'Откройте нужную вкладку в окне Vera.' };
+    const unavailable = { code: 'unavailable', error: tr("Откройте нужную вкладку в окне Vera.") };
     if (!valid()) return { code: 'expired' };
     const permit = { requestId: request.request_id, deadline };
     const run = <T>(command: { type: string } & Record<string, unknown>) => browserCommand<T>(session, command, permit);
@@ -152,7 +153,7 @@ export async function executeBrowserRequest(request: BrowserRequest, signal: Abo
             if (ready.failed) return { code: 'load_failed', tabId, url: ready.url };
             return { ...await run<Reply>({ type: 'observe', tabId, query: args.query }), tabId, url: ready.url };
         }
-        if (args.action !== 'click' && args.action !== 'fill') return { code: 'error', error: 'Неизвестная операция браузера.' };
+        if (args.action !== 'click' && args.action !== 'fill') return { code: 'error', error: tr("Неизвестная операция браузера.") };
         if (args.preview && args.preview !== tab.url) return { code: 'stale_element' };
         const version = state?.version ?? 0;
         const result = await run<Reply>(args.action === 'fill'

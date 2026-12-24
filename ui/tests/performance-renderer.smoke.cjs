@@ -8,7 +8,7 @@ const ts = require('typescript');
 function moduleSource(name, globalName) {
   const source = fs.readFileSync(path.join(__dirname, '../src/services', name), 'utf8');
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
-  return `(() => { const exports = {}; ${js}; window.${globalName} = exports; })()`;
+  return `(() => { const exports = {}; const require = name => { if (name === './i18n') return {tr: source => source}; throw new Error('Unexpected isolated module dependency: '+name); }; ${js}; window.${globalName} = exports; })()`;
 }
 
 test('notes, canvas and keyboard behavior in WebView2', { timeout: 75000 }, () => renderer(`
@@ -74,13 +74,13 @@ test('notes, canvas and keyboard behavior in WebView2', { timeout: 75000 }, () =
   await until(`Boolean(document.querySelector('button[title="Настройки"]'))`);
   await run(`document.querySelector('button[title="Настройки"]').click()`);
   await until(`Boolean(document.querySelector('.settings-nav'))`);
-  await run(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Модель').click()`);
+  await run(`document.querySelector('.settings-home-row[data-section="model"]').click()`);
   await until(`Boolean(document.querySelector('[aria-label="Поддержка изображений моделью"]'))`);
-  await run(`document.querySelector('[aria-label="Поддержка изображений моделью"]').closest('details').querySelector('summary').click()`);
+  await run(`document.querySelector('[aria-label="Поддержка изображений моделью"]').closest('details').open = true; true`);
   await until(`document.querySelector('[aria-label="Поддержка изображений моделью"]').checkVisibility()`);
-  await run(`document.querySelector('[aria-label="Поддержка изображений моделью"]').click()`);
+  await run(`document.querySelector('[aria-label="Поддержка изображений моделью"]').scrollIntoView({block:'nearest'}); document.querySelector('[aria-label="Поддержка изображений моделью"]').focus({preventScroll:true}); document.querySelector('[aria-label="Поддержка изображений моделью"]').click()`);
   await until(`Boolean(document.querySelector('[role="option"]'))`);
-  await until(`document.activeElement?.getAttribute('role') === 'option'`);
+  await until(`document.activeElement?.getAttribute('role') === 'combobox' && Boolean(document.activeElement?.getAttribute('aria-activedescendant'))`);
   assert.ok(await run(`document.body.textContent.includes('Текстовая модель') && document.body.textContent.includes('Модель поддерживает изображения')`));
   await run(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
   assert.equal(await run(`document.querySelector('[aria-label="Поддержка изображений моделью"]').getAttribute('aria-expanded')`), 'false');
@@ -88,15 +88,19 @@ test('notes, canvas and keyboard behavior in WebView2', { timeout: 75000 }, () =
   await until(`getComputedStyle(document.querySelector('.vera-settings')).opacity === '1'`);
   await run(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
   await command('Emulation.setDeviceMetricsOverride', { width: 900, height: 950, deviceScaleFactor: 1, mobile: false });
-  await run(`Array.from(document.querySelectorAll('.settings-nav-item')).find(b=>b.textContent.includes('Оформление')).click()`);
+  await run(`document.querySelector('.settings-home-button').click(); true`);
+  await until(`Boolean(document.querySelector('.settings-home-row[data-section="appearance"]'))`);
+  await run(`document.querySelector('.settings-home-row[data-section="appearance"]').click()`);
   await run(`Array.from(document.querySelectorAll('.theme-option')).find(b=>b.textContent.includes('Дневной')).click()`);
   await until(`document.documentElement.dataset.veraTheme === 'daylight'`);
-  await run(`Array.from(document.querySelectorAll('.settings-nav-item')).find(b=>b.textContent.includes('Модель')).click(); new Promise(requestAnimationFrame)`);
+  await run(`document.querySelector('.settings-home-button').click(); true`);
+  await until(`Boolean(document.querySelector('.settings-home-row[data-section="model"]'))`);
+  await run(`document.querySelector('.settings-home-row[data-section="model"]').click(); new Promise(requestAnimationFrame)`);
   await until(`getComputedStyle(document.querySelector('#settings-model')).display !== 'none'`);
-  await run(`document.querySelector('[aria-label="Обработка изображений по умолчанию"]').click()`);
-  await until(`document.activeElement?.getAttribute('role') === 'option'`);
+  await run(`(() => { const field=document.querySelector('[aria-label="Обработка изображений по умолчанию"]'); field.closest('details').open=true; field.scrollIntoView({block:'nearest'}); field.focus({preventScroll:true}); field.click(); return true; })()`);
+  await until(`document.activeElement?.getAttribute('role') === 'combobox' && Boolean(document.activeElement?.getAttribute('aria-activedescendant'))`);
   await run(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))`);
-  await until(`document.activeElement?.textContent.includes('Только текст')`);
+  await until(`document.getElementById(document.activeElement?.getAttribute('aria-activedescendant'))?.textContent.includes('Только текст')`);
   await run(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
   await run(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
   assert.ok(await run(`document.querySelector('.vera-settings').scrollWidth <= document.querySelector('.vera-settings').clientWidth + 1`));

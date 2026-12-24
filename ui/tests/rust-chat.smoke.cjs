@@ -580,7 +580,7 @@ test('Local accelerator keyboard menu works in both themes', {
         await chat.command('Emulation.setDeviceMetricsOverride', { width: 820, height: 640, deviceScaleFactor: 1, mobile: false });
         await chat.evaluate(`document.querySelector('[aria-label="Настройки"]').click()`);
         await until(() => chat.evaluate(`(() => {
-            const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim().startsWith('Модель'));
+            const b = document.querySelector('.settings-nav-item[data-section=model]');
             if (!b) return false;
             b.click();
             return true;
@@ -597,17 +597,19 @@ test('Local accelerator keyboard menu works in both themes', {
             await until(() => chat.evaluate(`document.documentElement.dataset.veraTheme === '${theme}'`), theme);
             await chat.evaluate(`(() => {
                 const b = document.querySelector('${selector}');
-                b.closest('details').open = true;
-                b.scrollIntoView({block:'center'});
-                b.focus();
+                if(b.closest('details')) b.closest('details').open = true;
+                b.scrollIntoView({block:'center',behavior:'instant'});
+                b.focus({preventScroll:true});
             })()`);
+            await new Promise(resolve=>setTimeout(resolve,150));
             await key('ArrowDown', 40);
-            await until(() => chat.evaluate(`document.activeElement.getAttribute('role') === 'option'`), 'List focused');
+            await until(() => chat.evaluate(`document.activeElement.getAttribute('role') === 'combobox' && !!document.querySelector('.settings-control-popup')`), 'List focused via aria-activedescendant');
             await key('Home', 36);
-            await until(() => chat.evaluate(`document.activeElement.textContent.startsWith('Авто')`), 'First option');
+            await until(() => chat.evaluate(`document.getElementById(document.activeElement.getAttribute('aria-activedescendant'))?.textContent.startsWith('Авто')`), 'First option');
             await key('ArrowDown', 40);
             await until(() => chat.evaluate(`(() => {
-                const b = document.activeElement;
+                const b = document.getElementById(document.activeElement.getAttribute('aria-activedescendant'));
+                if(!b) return false;
                 const rect = b.getBoundingClientRect();
                 return b.textContent.startsWith('Vulkan') && rect.left >= 0 && rect.right <= innerWidth;
             })()`), 'Visible Vulkan option');
@@ -691,19 +693,25 @@ test('Windows audio dropdowns show one API per direction and no selection dot', 
         }
         await until(() => chat.evaluate(`!!document.querySelector('[aria-label="Настройки"]:enabled')`), 'Settings ready');
         await chat.evaluate(`document.querySelector('[aria-label="Настройки"]').click()`);
-        await until(() => chat.evaluate(`!![...document.querySelectorAll('.settings-nav-item')].find(el => el.textContent.trim() === 'Голос')`), 'Voice navigation');
-        await chat.evaluate(`[...document.querySelectorAll('.settings-nav-item')].find(el => el.textContent.trim() === 'Голос').click()`);
-        const selector = '#settings-voice .audio-device-menu:not(.settings-choice-menu)';
+        await until(() => chat.evaluate(`!!document.querySelector('.settings-nav-item[data-section=voice]')`), 'Voice navigation');
+        await chat.evaluate(`document.querySelector('.settings-nav-item[data-section=voice]').click()`);
+        const selector = '#settings-voice .audio-device-menu';
         await until(() => chat.evaluate(`document.querySelectorAll('${selector}').length === 2`), 'Audio dropdowns');
         for (const [index, list] of [devices.inputs, devices.outputs].entries()) {
-            await chat.evaluate(`document.querySelectorAll('${selector}')[${index}].querySelector('button').click()`);
-            await until(() => chat.evaluate(`document.querySelectorAll('${selector}')[${index}].querySelectorAll('[role="option"]').length === ${list.length + 1}`), 'Device options loaded');
+            const control = `document.querySelectorAll('${selector}')[${index}].querySelector('[role="combobox"]')`;
+            await chat.evaluate(`${control}.scrollIntoView({block:'center',behavior:'instant'})`);
+            await new Promise(resolve=>setTimeout(resolve,150));
+            await chat.evaluate(`${control}.focus({preventScroll:true});${control}.click()`);
+            await until(() => chat.evaluate(`document.querySelector('.settings-control-popup')?.querySelectorAll('[role="option"]').length === ${list.length + 1}`), 'Device options loaded for direction '+index);
             assert.equal(await chat.evaluate(`!!document.querySelectorAll('${selector}')[${index}].querySelector('.audio-device-selected-dot')`), false);
-            assert.equal(await chat.evaluate(`document.querySelectorAll('${selector}')[${index}].querySelectorAll('[role="option"][aria-selected="true"]').length`), 1);
+            assert.equal(await chat.evaluate(`document.querySelector('.settings-control-popup')?.querySelectorAll('[role="option"][aria-selected="true"]').length`), 1);
             await chat.evaluate(`document.querySelectorAll('${selector}')[${index}].querySelector('button').click()`);
         }
-        await chat.evaluate(`document.querySelector('#settings-voice .settings-choice-menu button').click()`);
-        await until(() => chat.evaluate(`!!document.querySelector('#settings-voice .settings-choice-menu [aria-selected="true"]')`), 'Selected setting visible');
+        const voiceControl = "document.querySelector('#settings-voice .settings-choice-menu:not(.audio-device-menu) [role=combobox]')";
+        await chat.evaluate(`${voiceControl}.scrollIntoView({block:'center',behavior:'instant'})`);
+        await new Promise(resolve=>setTimeout(resolve,150));
+        await chat.evaluate(`${voiceControl}.focus({preventScroll:true});${voiceControl}.click()`);
+        await until(() => chat.evaluate(`!!document.querySelector('.settings-control-popup [aria-selected="true"]')`), 'Selected setting visible');
         assert.equal(await chat.evaluate(`!!document.querySelector('#settings-voice .audio-device-selected-dot')`), false);
     } finally {
         await app?.stop();
@@ -755,20 +763,24 @@ test('Local accelerator menu installs a verified CUDA pair and falls back withou
         t.diagnostic(engine + ' ready');
     };
     const click = async text => until(() => chat.evaluate(`(() => {
-        const b = [...document.querySelectorAll('button:enabled')].find(x => x.textContent.trim().startsWith(${JSON.stringify(text)}));
+        const b = [...document.querySelectorAll('button:enabled, .settings-control-popup [role="option"]:not([aria-disabled="true"])')].find(x => x.textContent.trim().startsWith(${JSON.stringify(text)}));
         if (!b) return false; b.click();return true;
     })()`), text);
     const message = (text,ms=20000) => until(() => chat.evaluate(`document.querySelector('#settings-model')?.textContent.includes(${JSON.stringify(text)})`),text,ms);
     const menu = async device => {
         await chat.evaluate(`document.querySelector('[aria-label="Настройки"]').click()`);
-        await click('Модель');
+        await until(()=>chat.evaluate(`!!document.querySelector('.settings-nav-item[data-section=model]')`),'Model page available');
+        await chat.evaluate(`document.querySelector('.settings-nav-item[data-section=model]').click()`);
         await until(() => chat.evaluate(`!!document.querySelector('[aria-label="Движок модели"]')`),'Engine selector');
-        await chat.evaluate(`const control = document.querySelector('[aria-label="Движок модели"]'); control.closest('details').open=true; control.click()`);
+        await chat.evaluate(`const control = document.querySelector('[aria-label="Движок модели"]'); if(control.closest('details'))control.closest('details').open=true; control.scrollIntoView({block:'center',behavior:'instant'});`);
+        await new Promise(resolve=>setTimeout(resolve,150));
+        await chat.evaluate(`document.querySelector('[aria-label="Движок модели"]').click()`);
         await click(device);
     };
     const save = async device => {
-        await chat.evaluate(`window.veraDesktop.send = type => { if (type === 'restart-app') window.restartRequested = true; };
-            document.querySelector('.settings-footer-button.primary').click()`);
+        await chat.evaluate(`window.veraDesktop.send = type => { if (type === 'restart-app') window.restartRequested = true; };window.confirm=()=>true;`);
+        await until(()=>chat.evaluate(`!!document.querySelector('[data-settings-restart]:enabled')`),'Saved automatically, explicit restart is available');
+        await chat.evaluate(`document.querySelector('[data-settings-restart]').click()`);
         await until(()=>chat.evaluate('window.restartRequested'), 'Requested restart');
         assert.equal(JSON.parse(await fs.readFile(configPath,'utf8')).model.device,device);
     };
@@ -2302,6 +2314,152 @@ const snakeWithBrokenKey=`<!doctype html><canvas width="240" height="180"></canv
     function move(dx,dy){const [x,y]=body[0];body.unshift([x+dx,y+dy]);body.pop();paint()}
     document.addEventListener('keydown',e=>{if(e.key==='ArrowUp')brokenStep(0,-1); if(e.key==='ArrowRight')move(1,0)});
     paint()</script>`;
+// When the project already contains unrelated work, old models used to choose
+// cd <unrelated project> && ls -la until the request exhausted its budget.
+// Working directory is task-local and independent of the selected workspace grant.
+test('Harness navigates nested project folders and scopes reads writes and recovery', {timeout:85000},async t=>{
+    let app,root,n=0;
+    const steps=[
+        ['bash',{command:'cd src && ls -la'}],
+        ['project_mkdir',{path:'generated'}],
+        ['bash',{command:'cd generated'}],
+        ['project_write',{path:'module.js',content:'export const answer = 42;\n'}],
+        ['bash',{command:'cd .. && ls'}],
+        ['bash',{command:'cat existing.js'}],
+        ['project_write',{path:'existing.js',old:'const answer = 0;',content:'const answer = 42;'}],
+        ['bash',{command:'cd ..'}],
+        ['bash',{command:'cd ..'}],
+        ['bash',{command:'pwd'}],
+    ];
+    const provider=await mockProvider(({response,payload})=>{
+        const step=steps[n++];
+        if(step)toolStream(response,'nav-'+n,...step);
+        else {
+            response.writeHead(200,{'Content-Type':'text/event-stream'});
+            response.end(Buffer.concat([frame('Файлы готовы.'),Buffer.from('data: [DONE]\n\n')]));
+        }
+        return true;
+    });
+    try {
+        app=await appFor(provider.endpoint,'fixture',undefined,async d=>{
+            root=path.join(d,'selected');
+            await fs.mkdir(path.join(root,'src'),{recursive:true});
+            await fs.mkdir(path.join(root,'other'),{recursive:true});
+            await fs.writeFile(path.join(root,'src','existing.js'),'const answer = 0;\n');
+            await fs.writeFile(path.join(root,'other','existing.js'),'keep');
+            await fs.writeFile(path.join(d,'outside.txt'),'outside');
+        });
+        const chat=await app.view('chat');
+        await chat.evaluate(`localStorage.setItem('vera_workspace_directory',${JSON.stringify(root)})`);
+        const answer=await nextAnswer(app,chat,'Создай папку generated внутри src проекта, добавь в неё модуль JavaScript и исправь существующий модуль в src.',0,60000);
+        const receipts=JSON.parse(answer.metadata_json).tool_receipts;
+        t.diagnostic(JSON.stringify({reply:answer.content,receipts}));
+        assert.equal(receipts.length,steps.length);
+        assert.equal(provider.calls[2].payload.tool_choice,'required','mkdir is preparation, not finished coding');
+        assert.match(provider.calls[3].payload.messages[0].content,/src\/generated/);
+        assert.match(provider.calls[6].payload.messages.at(-1).content,/const answer = 0/);
+        assert.match(provider.calls[9].payload.messages.at(-1).content,/invalid_command/);
+        assert.equal(receipts.filter(x=>x.outcome!=='ok').length,1);
+        assert.equal(receipts[8].error_code,'invalid_command');
+        assert.equal(await fs.readFile(path.join(root,'src','generated','module.js'),'utf8'),'export const answer = 42;\n');
+        assert.equal(await fs.readFile(path.join(root,'src','existing.js'),'utf8'),'const answer = 42;\n');
+        assert.equal(await fs.readFile(path.join(root,'other','existing.js'),'utf8'),'keep');
+        assert.equal(await fs.readFile(path.join(root,'..','outside.txt'),'utf8'),'outside');
+        assert.deepEqual((await fs.readdir(root)).sort(),['other','src']);
+        assert.deepEqual((await fs.readdir(path.join(root,'src'))).sort(),['existing.js','generated']);
+        assert.match(answer.content,/готовы/i);
+    }finally{await app?.stop();await provider.close()}
+});
+
+test('Harness real model navigates a small project', {timeout:540000,skip:!process.env.VERA_WORKSPACE_GGUF},async t=>{
+    let app,root;
+    try {
+        app=await appFor(undefined,undefined,undefined,async d=>{
+            root=path.join(d,'selected');
+            await fs.mkdir(path.join(root,'src'),{recursive:true});
+            await fs.writeFile(path.join(root,'src','existing.js'),'const answer = 0;\n');
+            await fs.mkdir(path.join(root,'other'),{recursive:true});
+            await fs.writeFile(path.join(root,'other','existing.js'),'keep');
+            await fs.mkdir(dataPath(d),{recursive:true});
+            await fs.writeFile(path.join(dataPath(d),'config.json'),JSON.stringify({
+                model:{path:path.resolve(process.env.VERA_WORKSPACE_GGUF),ctx_size:8192,server_port:0,vision_support:'disabled',threads:6,threads_batch:6,max_tokens:0},
+                audio:{voice_enabled:false,wake_enabled:false},tts:{speak_responses:'off'}}));
+        });
+        const chat=await app.view('chat');
+        await until(()=>chat.evaluate(`!!document.querySelector('${micOn}:enabled')`),'Isolated model ready',150000);
+        await chat.evaluate(`localStorage.setItem('vera_workspace_directory',${JSON.stringify(root)})`);
+        const prompt='В проекте перейди в папку src, прочитай existing.js, исправь значение answer с 0 на 42. Создай внутри src папку generated, а в ней новый файл module.js с содержимым export const answer = 42;';
+        const answer=await nextAnswer(app,chat,prompt,0,375000);
+        const receipts=JSON.parse(answer.metadata_json).tool_receipts;
+        t.diagnostic(JSON.stringify({reply:answer.content,receipts}));
+        await chat.evaluate("document.querySelector('.vera-workspace-log-toggle').click()");
+        const logs=await chat.evaluate("[...document.querySelectorAll('.vera-workspace-log-entry')].map(e=>e.textContent).join('\\n')");
+        t.diagnostic(logs.slice(-3000));
+        assert.match(await fs.readFile(path.join(root,'src','existing.js'),'utf8'),/answer\s*=\s*42/);
+        assert.match(await fs.readFile(path.join(root,'src','generated','module.js'),'utf8'),/export\s+const\s+answer\s*=\s*42/);
+        assert.equal(await fs.readFile(path.join(root,'other','existing.js'),'utf8'),'keep');
+        assert.deepEqual((await fs.readdir(root)).sort(),['other','src']);
+        assert.ok(receipts.some(r=>r.name==='project_write'&&r.outcome==='ok'));
+    }finally{await app?.stop();}
+});
+
+test('Harness creates a standalone HTML game without shell discovery', {timeout:540000},async t=>{
+    const model=process.env.VERA_ARTIFACT_GGUF, prompt='напиши мне быстренько игру змейка на html';
+    const html=`<!doctype html><meta charset=utf-8><title>Змейка</title><h1>Змейка</h1><canvas width=240 height=180></canvas><script>
+    const c=document.querySelector('canvas'),g=c.getContext('2d');let body=[[4,4],[3,4],[2,4]],dir=[0,0],food=[9,7],score=0;
+    function draw(){g.fillStyle='#eee';g.fillRect(0,0,240,180);g.fillStyle='red';g.fillRect(food[0]*12,food[1]*12,11,11);g.fillStyle='green';for(const [x,y] of body)g.fillRect(x*12,y*12,11,11)}
+    function step(){if(!dir[0]&&!dir[1])return;const x=body[0][0]+dir[0],y=body[0][1]+dir[1];if(x<0||y<0||x>=20||y>=15||body.some(([a,b])=>a===x&&b===y)){dir=[0,0];body=[[4,4],[3,4],[2,4]];score=0}else{body.unshift([x,y]);if(x===food[0]&&y===food[1]){score++;food=[Math.floor(Math.random()*20),Math.floor(Math.random()*15)]}else body.pop()}draw()}
+    document.addEventListener('keydown',e=>{const d=({ArrowUp:[0,-1],ArrowRight:[1,0],ArrowDown:[0,1],ArrowLeft:[-1,0]})[e.key];if(d&&(d[0]!==-dir[0]||d[1]!==-dir[1])){e.preventDefault();dir=d;step()}});draw();setInterval(step,210)</script>`;
+    let app,root;
+    const provider=model?null:await mockProvider(({response,payload})=>{
+        if(payload.tools?.some(t=>t.function.name==='bash'))toolStream(response,'wrong-dir','bash',{command:'cd Victoria537 && ls -la'});
+        else toolStream(response,'new-page','project_write',{path:'index-2.html',content:html});
+        return true;
+    });
+    try {
+        app=await appFor(provider?.endpoint,model?undefined:'fixture',undefined,async d=>{
+            root=path.join(d,'selected');
+            await fs.mkdir(path.join(root,'Victoria537'),{recursive:true});
+            await fs.writeFile(path.join(root,'index.html'),'existing page');
+            await fs.writeFile(path.join(root,'Victoria537','keep.txt'),'unrelated');
+            if(model){
+                await fs.mkdir(dataPath(d),{recursive:true});
+                await fs.writeFile(path.join(dataPath(d),'config.json'),JSON.stringify({
+                    model:{path:path.resolve(model),ctx_size:8192,server_port:0,vision_support:'disabled',threads:6,threads_batch:6,max_tokens:0},
+                    audio:{voice_enabled:false,wake_enabled:false},tts:{speak_responses:'off'}}));
+            }
+        });
+        const chat=await app.view('chat');
+        if(model)await until(()=>chat.evaluate(`!!document.querySelector('${micOn}:enabled')`),'Isolated model ready',150000);
+        await chat.evaluate(`localStorage.setItem('vera_workspace_directory',${JSON.stringify(root)})`);
+        const answer=await nextAnswer(app,chat,prompt,0,model?375000:25000);
+        const receipts=JSON.parse(answer.metadata_json).tool_receipts||[];
+        t.diagnostic(JSON.stringify({reply:answer.content.slice(0,230),calls:receipts.map(r=>r.error_code||r.name)}));
+        assert.ok(receipts.some(r=>r.name==='project_write'&&r.outcome==='ok'));
+        assert.equal(receipts.filter(r=>r.name==='preview_site').at(-1)?.outcome,'ok');
+        assert.ok(receipts.every(r=>['project_write','preview_site'].includes(r.name)));
+        assert.match(answer.content,/index-2\.html/);
+        assert.equal(await fs.readFile(path.join(root,'index.html'),'utf8'),'existing page');
+        assert.deepEqual(await fs.readdir(path.join(root,'Victoria537')),['keep.txt']);
+        assert.deepEqual((await fs.readdir(root)).sort(),['Victoria537','index-2.html','index.html']);
+        const source=await fs.readFile(path.join(root,'index-2.html'),'utf8');
+        assert.match(source,/<script[\s>]/i);assert.match(source,/keydown|keyup|onkey/i);
+        assert.match(source,/setInterval|setTimeout|requestAnimationFrame/);
+        if(provider){
+            assert.equal(source,html);assert.equal(provider.calls.length,1);
+            const first=provider.calls[0].payload;
+            assert.deepEqual(first.tools.map(t=>t.function.name),['project_write']);
+            assert.deepEqual(first.tools[0].function.parameters.properties.path.enum,['index-2.html']);
+            assert.doesNotMatch(JSON.stringify(first.messages),/Victoria537/);
+        }
+        await chat.evaluate("document.querySelector('.vera-workspace-log-toggle').click()");
+        const logs=await chat.evaluate("[...document.querySelectorAll('.vera-workspace-log-entry')].map(e=>e.textContent).join(' ')");
+        const evidence=logs.match(/Canvas[^\n]*?\/2\.(?: Смещение объектов совпало с обеими стрелками\.)?/i)?.[0];
+        t.diagnostic('Native preview keyboard evidence: '+(evidence||'(non-canvas rendering)'));
+        if(provider)assert.match(logs,/Canvas[^\n]*?2\/2/);
+    }finally{await app?.stop();await provider?.close()}
+});
+
 test('Harness diagnoses and repairs a snake keyboard failure without preview calls from the model', {timeout: 65000},async t=>{
     const game=snakeWithBrokenKey;
     let app,root,n=0;
@@ -3518,8 +3676,8 @@ test('Real Qwen in WebView2 wakes by name and uses shared memory with or without
         assert.deepEqual(rows.map(row => row.role), ['user', 'assistant', 'user']);
 
         await chat.evaluate(`document.querySelector('[aria-label="Настройки"]').click()`);
-        await until(() => chat.evaluate(`!![...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Память')`), 'Карта памяти доступна');
-        await chat.evaluate(`[...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Память').click()`);
+        await until(() => chat.evaluate(`!!document.querySelector('.settings-nav-item[data-section=memory]')`), 'Карта памяти доступна');
+        await chat.evaluate(`document.querySelector('.settings-nav-item[data-section=memory]').click()`);
         await until(() => chat.evaluate(`document.querySelector('#settings-memory')?.textContent.includes('Кипарис')`), 'В настройках Rust отображается факт Python');
         await chat.evaluate(`[...document.querySelectorAll('#settings-memory button')].find(button => button.textContent.trim() === 'Список').click()`);
         await until(() => chat.evaluate(`!!document.querySelector('#settings-memory button[title="Открепить"]')`), 'Закрепление из Python доступно для редактирования');
@@ -3826,7 +3984,9 @@ test('Rust WebView2 reads PCM from a Windows microphone', {
         await until(() => chat.evaluate(`Boolean(document.querySelector('[aria-label="Настройки"]:enabled'))`),
             'Настройки чата доступны');
         await chat.evaluate(`document.querySelector('[aria-label="Настройки"]').click()`);
-        await until(() => chat.evaluate(`!![...document.querySelectorAll('#settings-voice button')]
+        await until(() => chat.evaluate(`!!document.querySelector('.settings-nav-item[data-section=voice]')`), 'Voice page available');
+        await chat.evaluate(`document.querySelector('.settings-nav-item[data-section=voice]').click()`);
+        await until(() => chat.evaluate(`!![...document.querySelectorAll('#settings-voice.active button')]
             .find(button => button.textContent.includes('Проверить микрофон'))`), 'Проверка микрофона доступна в настройках');
         await chat.evaluate(`[...document.querySelectorAll('#settings-voice button')]
             .find(button => button.textContent.includes('Проверить микрофон')).click()`);
@@ -4762,8 +4922,8 @@ test('Real Qwen autonomously saves and recalls a personal profile in new session
         t.diagnostic('After restart: ' + remembered.content);
         assert.deepEqual(await readMemory(), snapshot, 'Persisted memory survives restart without mutation');
         await reopened.evaluate(`document.querySelector('[aria-label="Настройки"],button[title="Настройки"]')?.click()`);
-        await until(() => reopened.evaluate(`[...document.querySelectorAll('.settings-nav-item')].some(b=>b.textContent.trim()==='Память')`), 'Memory settings navigation available');
-        await reopened.evaluate(`[...document.querySelectorAll('.settings-nav-item')].find(b=>b.textContent.trim()==='Память').click()`);
+        await until(() => reopened.evaluate(`!!document.querySelector('.settings-nav-item[data-section=memory]')`), 'Memory settings navigation available');
+        await reopened.evaluate(`document.querySelector('.settings-nav-item[data-section=memory]').click()`);
         await until(() => reopened.evaluate(`document.querySelectorAll('.memory-map-node.entry').length >= 1 && document.querySelector('.memory-map-node.root')?.textContent.includes('Арсений') && document.querySelector('.mg-profile-card')?.textContent.includes('Невинномысск')`), 'Saved profile and fact are visible on the actual memory map');
         const shot = await reopened.command('Page.captureScreenshot', {format:'png'});
         await fs.writeFile(path.join(directory, 'memory-map-verified.png'), Buffer.from(shot.data, 'base64'));

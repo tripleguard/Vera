@@ -1,3 +1,4 @@
+import { tr, intlLocale } from "../services/i18n";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckSquare2, Eraser, Maximize2, Minimize2, Pencil, Plus, X } from 'lucide-react';
 import { loadWorkspaceNotes, saveWorkspaceNotes } from '../services/noteStorage';
@@ -34,7 +35,7 @@ function createBlankNote(): NoteEntry {
     const now = Date.now();
     return {
         id: createNoteId(),
-        title: 'Новая заметка',
+        title: tr("Новая заметка"),
         body: '',
         tasks: [],
         updatedAt: now,
@@ -48,7 +49,7 @@ function normalizeStoredNotes(parsed: unknown): NoteEntry[] {
             .filter(item => item && typeof item === 'object')
             .map((item): NoteEntry => ({
                 id: String(item.id || createNoteId()),
-                title: String(item.title || 'Без названия'),
+                title: String(item.title || tr("Без названия")),
                 body: String(item.body || ''),
                 tasks: Array.isArray(item.tasks)
                     ? item.tasks.map((task: any): NoteTask => ({
@@ -78,7 +79,7 @@ function loadLegacyNotes(): NoteEntry[] {
 
 function formatNoteDate(timestamp: number): string {
     try {
-        return new Date(timestamp).toLocaleString('ru-RU', {
+        return new Date(timestamp).toLocaleString(intlLocale(), {
             day: '2-digit',
             month: '2-digit',
             hour: '2-digit',
@@ -132,7 +133,7 @@ export default function NotesView() {
             } catch {
                 notesStorageRef.current = 'legacy';
                 loaded = loadLegacyNotes();
-                if (!cancelled) setStorageError('Быстрое хранилище заметок недоступно. Используется резервное.');
+                if (!cancelled) setStorageError(tr("Быстрое хранилище заметок недоступно. Используется резервное."));
             }
             if (!cancelled) {
                 latestNotesRef.current = loaded;
@@ -150,7 +151,7 @@ export default function NotesView() {
             try {
                 localStorage.setItem(NOTES_STORAGE_KEY, JSON.stringify(value));
             } catch {
-                setStorageError('Не удалось сохранить заметки. Проверьте свободное место.');
+                setStorageError(tr("Не удалось сохранить заметки. Проверьте свободное место."));
             }
             return;
         }
@@ -158,9 +159,9 @@ export default function NotesView() {
             notesStorageRef.current = 'legacy';
             try {
                 localStorage.setItem(NOTES_STORAGE_KEY, JSON.stringify(latestNotesRef.current));
-                setStorageError('Быстрое хранилище недоступно. Заметки сохранены резервным способом.');
+                setStorageError(tr("Быстрое хранилище недоступно. Заметки сохранены резервным способом."));
             } catch {
-                setStorageError('Не удалось сохранить заметки. Проверьте свободное место.');
+                setStorageError(tr("Не удалось сохранить заметки. Проверьте свободное место."));
             }
         });
     }, []);
@@ -215,7 +216,7 @@ export default function NotesView() {
             latestNotesRef.current = next;
             saveNotes(next);
             setNotes(next);
-        }).catch(() => setStorageError('Не удалось сохранить рисунок. Проверьте свободное место.'));
+        }).catch(() => setStorageError(tr("Не удалось сохранить рисунок. Проверьте свободное место.")));
     }, [activeNote, saveNotes]);
 
     const paintCanvasBackground = useCallback((ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement) => {
@@ -301,7 +302,7 @@ export default function NotesView() {
             void drawingCanvas.load(activeNote.drawing).then(() => {
                 if (loadedDrawingNoteIdRef.current === activeNote.id && drawingCanvasRef.current === drawingCanvas)
                     renderViewport();
-            }).catch(() => setStorageError('Не удалось прочитать рисунок. Исходная запись сохранена.'));
+            }).catch(() => setStorageError(tr("Не удалось прочитать рисунок. Исходная запись сохранена.")));
         }
     }, [activeNote, canvasZoom, ensureDrawingCanvas, renderViewport]);
 
@@ -409,7 +410,7 @@ export default function NotesView() {
     const completedTasks = activeNote?.tasks.filter(task => task.done).length || 0;
 
     if (!notesReady) {
-        return <section className="notes-view no-drag-region" aria-live="polite">Загружаю заметки…</section>;
+        return <section className="notes-view no-drag-region" aria-live="polite">{tr("Загружаю заметки…")}</section>;
     }
 
     return (
@@ -419,7 +420,7 @@ export default function NotesView() {
                 <aside className="notes-list">
                     <button type="button" className="notes-list-add" onClick={addNote}>
                         <Plus size={14} />
-                        Новая заметка
+                        {tr("Новая заметка")}
                     </button>
                     {notes.map(note => (
                         <div
@@ -427,15 +428,15 @@ export default function NotesView() {
                             className={`note-list-item ${note.id === activeNote?.id ? 'active' : ''}`}
                         >
                             <button type="button" onClick={() => setActiveNoteId(note.id)}>
-                                <span>{note.title || 'Без названия'}</span>
-                                <small>{note.tasks.filter(task => !task.done).length} задач · {formatNoteDate(note.updatedAt)}</small>
+                                <span>{note.title || tr("Без названия")}</span>
+                                <small>{note.tasks.filter(task => !task.done).length} {tr("задач ·")} {formatNoteDate(note.updatedAt)}</small>
                             </button>
                             <button
                                 type="button"
                                 className="note-list-delete"
                                 onClick={() => deleteNote(note.id)}
-                                title="Удалить заметку"
-                                aria-label="Удалить заметку"
+                                title={tr("Удалить заметку")}
+                                aria-label={tr("Удалить заметку")}
                             >
                                 <X size={13} />
                             </button>
@@ -449,20 +450,20 @@ export default function NotesView() {
                                 className="note-title-input"
                                 value={activeNote.title}
                                 onChange={event => updateActiveNote({ title: event.target.value })}
-                                placeholder="Название"
+                                placeholder={tr("Название")}
                             />
                             <textarea
                                 className="note-body-input"
                                 value={activeNote.body}
                                 onChange={event => updateActiveNote({ body: event.target.value })}
-                                placeholder="Мысль, план, ссылка, кусок промпта..."
+                                placeholder={tr("Мысль, план, ссылка, кусок промпта...")}
                             />
                         </div>
                         <div className="note-task-panel">
                             <div className="note-task-heading">
                                 <div>
-                                    <strong>Задачи</strong>
-                                    <span>{completedTasks}/{activeNote.tasks.length} выполнено</span>
+                                    <strong>{tr("Задачи")}</strong>
+                                    <span>{completedTasks}/{activeNote.tasks.length} {tr("выполнено")}</span>
                                 </div>
                                 <CheckSquare2 size={16} />
                             </div>
@@ -476,37 +477,37 @@ export default function NotesView() {
                                 <input
                                     value={taskDraft}
                                     onChange={event => setTaskDraft(event.target.value)}
-                                    placeholder="Добавить задачу"
+                                    placeholder={tr("Добавить задачу")}
                                 />
-                                <button type="submit" title="Добавить"><Plus size={14} /></button>
+                                <button type="submit" title={tr("Добавить")}><Plus size={14} /></button>
                             </form>
                             <div className="note-task-list">
                                 {activeNote.tasks.length === 0 ? (
-                                    <div className="note-task-empty">Задач пока нет</div>
+                                    <div className="note-task-empty">{tr("Задач пока нет")}</div>
                                 ) : activeNote.tasks.map(task => (
                                     <div className={`note-task-row ${task.done ? 'done' : ''}`} key={task.id}>
                                         <input
                                             type="checkbox"
                                             checked={task.done}
                                             onChange={event => updateTask(task.id, { done: event.target.checked })}
-                                            aria-label="Готово"
+                                            aria-label={tr("Готово")}
                                         />
                                         <input
                                             type="text"
                                             value={task.text}
                                             onChange={event => updateTask(task.id, { text: event.target.value })}
-                                            aria-label="Текст задачи"
+                                            aria-label={tr("Текст задачи")}
                                         />
                                         <select
                                             value={task.priority}
                                             onChange={event => updateTask(task.id, { priority: event.target.value as NoteTask['priority'] })}
-                                            aria-label="Приоритет"
+                                            aria-label={tr("Приоритет")}
                                         >
-                                            <option value="low">Низкий</option>
-                                            <option value="normal">Обычный</option>
-                                            <option value="high">Высокий</option>
+                                            <option value="low">{tr("Низкий")}</option>
+                                            <option value="normal">{tr("Обычный")}</option>
+                                            <option value="high">{tr("Высокий")}</option>
                                         </select>
-                                        <button type="button" onClick={() => removeTask(task.id)} title="Удалить задачу">
+                                        <button type="button" onClick={() => removeTask(task.id)} title={tr("Удалить задачу")}>
                                             <X size={12} />
                                         </button>
                                     </div>
@@ -520,7 +521,7 @@ export default function NotesView() {
                                         type="button"
                                         className={drawMode === 'draw' ? 'active' : ''}
                                         onClick={() => setDrawMode('draw')}
-                                        title="Карандаш"
+                                        title={tr("Карандаш")}
                                     >
                                         <Pencil size={14} />
                                     </button>
@@ -528,7 +529,7 @@ export default function NotesView() {
                                         type="button"
                                         className={drawMode === 'erase' ? 'active' : ''}
                                         onClick={() => setDrawMode('erase')}
-                                        title="Ластик"
+                                        title={tr("Ластик")}
                                     >
                                         <Eraser size={14} />
                                     </button>
@@ -545,29 +546,29 @@ export default function NotesView() {
                                         />
                                     ))}
                                 </div>
-                                <label className="note-canvas-control">Кисть<input
+                                <label className="note-canvas-control">{tr("Кисть")}<input
                                     type="range"
                                     min="2"
                                     max="18"
                                     value={brushSize}
                                     onChange={event => setBrushSize(Number(event.target.value))}
-                                    aria-label="Размер кисти"
+                                    aria-label={tr("Размер кисти")}
                                 /></label>
-                                <label className="note-canvas-control">Масштаб<input
+                                <label className="note-canvas-control">{tr("Масштаб")}<input
                                     type="range"
                                     min={NOTE_CANVAS_MIN_ZOOM * 100}
                                     max={NOTE_CANVAS_MAX_ZOOM * 100}
                                     step={5}
                                     value={Math.round(canvasZoom * 100)}
                                     onChange={event => setCanvasZoom(Number(event.target.value) / 100)}
-                                    aria-label="Масштаб полотна"
+                                    aria-label={tr("Масштаб полотна")}
                                 /><span className="note-canvas-zoom">{Math.round(canvasZoom * 100)}%</span></label>
-                                <button type="button" className="note-clear-canvas" onClick={clearCanvas}>Очистить</button>
+                                <button type="button" className="note-clear-canvas" onClick={clearCanvas}>{tr("Очистить")}</button>
                                 <button
                                     type="button"
                                     className="note-expand-canvas"
                                     onClick={() => setCanvasExpanded(value => !value)}
-                                    title={canvasExpanded ? 'Свернуть холст' : 'Расширить холст'}
+                                    title={canvasExpanded ? tr("Свернуть холст") : tr("Расширить холст")}
                                 >
                                     {canvasExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
                                 </button>

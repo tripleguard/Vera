@@ -1,3 +1,4 @@
+import { tr, fmt } from "../services/i18n";
 import { useMemo, useState } from 'react';
 import { VeraWordmark } from './VeraWordmark';
 import { Archive, Settings, PanelLeft, Plus, BookOpen, FileStack, MoreHorizontal, Pin, Search, StickyNote, Trash2 } from 'lucide-react';
@@ -26,10 +27,10 @@ interface SessionSidebarProps {
 
 function formatAge(timestamp: number): string {
   const seconds = Math.max(0, Math.floor(Date.now() / 1000 - timestamp));
-  if (seconds < 60) return 'сейчас';
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}м`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}ч`;
-  return `${Math.floor(seconds / 86400)}д`;
+  if (seconds < 60) return tr("сейчас");
+  if (seconds < 3600) return fmt("{0}м", [Math.floor(seconds / 60)]);
+  if (seconds < 86400) return fmt("{0}ч", [Math.floor(seconds / 3600)]);
+  return fmt("{0}д", [Math.floor(seconds / 86400)]);
 }
 
 export function SessionSidebar({
@@ -85,28 +86,28 @@ export function SessionSidebar({
               {session.pinned && <Pin size={11} />}
               <span title={session.title}>{session.title}</span>
             </span>
-            <span className="session-row-preview">{session.preview || 'Пустая сессия'}</span>
+            <span className="session-row-preview">{session.preview || tr("Пустая сессия")}</span>
           </span>
           <span className="session-row-age">{formatAge(session.updated_at)}</span>
         </button>
         <button
           className="session-row-menu"
           onClick={() => setMenuId(current => current === session.id ? null : session.id)}
-          title="Действия с сессией"
+          title={tr("Действия с сессией")}
         >
           <MoreHorizontal size={15} />
         </button>
         {menuId === session.id && (
           <div className="session-context-menu">
-            <button onClick={() => { setMenuId(null); onRename(session); }}>Переименовать</button>
+            <button onClick={() => { setMenuId(null); onRename(session); }}>{tr("Переименовать")}</button>
             <button onClick={() => { setMenuId(null); onPin(session); }}>
-              <Pin size={13} /> {session.pinned ? 'Открепить' : 'Закрепить'}
+              <Pin size={13} /> {session.pinned ? tr("Открепить") : tr("Закрепить")}
             </button>
             <button onClick={() => { setMenuId(null); onArchive(session); }}>
-              <Archive size={13} /> {archiveMode ? 'Вернуть' : 'В архив'}
+              <Archive size={13} /> {archiveMode ? tr("Вернуть") : tr("В архив")}
             </button>
             <button className="danger" onClick={() => { setMenuId(null); onDelete(session); }}>
-              <Trash2 size={13} /> Удалить
+              <Trash2 size={13} /> {tr("Удалить")}
             </button>
           </div>
         )}
@@ -118,20 +119,20 @@ export function SessionSidebar({
     <aside className="session-sidebar no-drag-region">
       <div className="session-sidebar-top drag-region">
         <VeraWordmark />
-        <button className="session-icon-button no-drag-region" onClick={onHide} title="Скрыть сессии" aria-label="Скрыть сессии">
+        <button className="session-icon-button no-drag-region" onClick={onHide} title={tr("Скрыть сессии")} aria-label={tr("Скрыть сессии")}>
           <PanelLeft size={15} />
         </button>
       </div>
       <button className={`session-nav-item session-new-button ${!activeSessionId && !archiveMode && !activeSection ? 'active' : ''}`} onClick={onNew}>
-        <Plus size={16} /> Новая сессия
+        <Plus size={16} /> {tr("Новая сессия")}
       </button>
       <button className="session-nav-item" onClick={() => {setSearchOpen(!searchOpen); setQuery('');}}
-        aria-expanded={searchOpen} title="Поиск сессий">
-        <Search size={15} /> Поиск
+        aria-expanded={searchOpen} title={tr("Поиск сессий")}>
+        <Search size={15} /> {tr("Поиск")}
       </button>
       {searchOpen && (
         <label className="session-search">
-          <input autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="Поиск сессий"
+          <input autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder={tr("Поиск сессий")}
             onKeyDown={event => { if (event.key === 'Escape') {event.stopPropagation(); setSearchOpen(false); setQuery('');} }} />
         </label>
       )}
@@ -140,7 +141,7 @@ export function SessionSidebar({
         type="button"
         onClick={() => onArchiveModeChange(!archiveMode)}
       >
-        <Archive size={17} /> {archiveMode ? 'Активные' : 'Архив'}
+        <Archive size={17} /> {archiveMode ? tr("Активные") : tr("Архив")}
       </button>
 
       {onSkills && <button
@@ -148,41 +149,41 @@ export function SessionSidebar({
         type="button"
         onClick={onSkills}
       >
-        <BookOpen size={17} /> Навыки
+        <BookOpen size={17} /> {tr("Навыки")}
       </button>}
       <button
         className={`session-nav-item ${activeSection === 'projects' ? 'active' : ''}`}
         type="button"
         onClick={onProjects}
       >
-        <FileStack size={17} /> Проекты
+        <FileStack size={17} /> {tr("Проекты")}
       </button>
       <button
         className={`session-nav-item ${activeSection === 'notes' ? 'active' : ''}`}
         type="button"
         onClick={onNotes}
       >
-        <StickyNote size={17} /> Заметки
+        <StickyNote size={17} /> {tr("Заметки")}
       </button>
 
       <div className="session-list">
         {!archiveMode && pinnedSessions.length > 0 && (
           <>
-            <div className="session-section-label">Закреплённые</div>
+            <div className="session-section-label">{tr("Закреплённые")}</div>
             {renderRows(pinnedSessions)}
           </>
         )}
         <div className="session-section-label">
-          {archiveMode ? 'Архив' : 'Сессии'} <span>{archiveMode ? visibleSessions.length : regularSessions.length}</span>
+          {archiveMode ? tr("Архив") : tr("Сессии")} <span>{archiveMode ? visibleSessions.length : regularSessions.length}</span>
         </div>
         {renderRows(archiveMode ? visibleSessions : regularSessions)}
         {visibleSessions.length === 0 && (
-          <div className="session-empty">{query ? 'Сессии не найдены' : archiveMode ? 'Архив пуст' : 'Здесь появятся ваши диалоги'}</div>
+          <div className="session-empty">{query ? tr("Сессии не найдены") : archiveMode ? tr("Архив пуст") : tr("Здесь появятся ваши диалоги")}</div>
         )}
       </div>
       <button className="session-nav-item sidebar-settings" onClick={onSettings} disabled={settingsDisabled}
-        title="Настройки" aria-label="Настройки">
-        <Settings size={16} /> Настройки
+        title={tr("Настройки")} aria-label={tr("Настройки")}>
+        <Settings size={16} /> {tr("Настройки")}
       </button>
     </aside>
   );

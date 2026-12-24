@@ -25,7 +25,7 @@ impl Request {
             "распознай текст на изображении"
                 | "распознайте текст на изображении"
                 | "распознай текст с изображения"
-                | "извлеки текст с изображения"
+                | "извлеки текст с изображения" | "read text from image" | "recognize text in image" | "extract text from image"
         ) {
             return None;
         }

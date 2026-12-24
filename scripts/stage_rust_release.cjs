@@ -6,6 +6,7 @@ const path = require('node:path');
 
 const repo = path.resolve(__dirname, '..');
 const sttModel = 'sherpa-onnx-streaming-zipformer-small-ru-vosk-2025-08-16';
+const sttEnglish = 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17';
 const marker = '.staged-by-vera';
 const nativeRoot = 'app/resources/backend';
 const libraries = {
@@ -83,6 +84,9 @@ async function stage(binary) {
     }
     for (const file of ['encoder.onnx', 'decoder.onnx', 'joiner.onnx', 'tokens.txt', 'README.md']) {
         sources.push([path.join(repo, sttModel, file), `stt/${sttModel}/${file}`]);
+    }
+    for (const file of ['encoder.onnx', 'decoder.onnx', 'joiner.onnx', 'tokens.txt', 'README.md', 'LICENSE']) {
+        sources.push([path.join(repo, sttEnglish, file), `stt/${sttEnglish}/${file}`]);
     }
     const ttsFiles = ['config.json', 'LICENSE', 'onnx/duration_predictor.onnx', 'onnx/text_encoder.onnx',
         'onnx/vector_estimator.onnx', 'onnx/vocoder.onnx', 'onnx/tts.json', 'onnx/unicode_indexer.json'];

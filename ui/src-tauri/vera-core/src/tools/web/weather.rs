@@ -12,6 +12,10 @@ const GEOCODE: &str = "https://geocoding-api.open-meteo.com/v1/search";
 const FORECAST: &str = "https://api.open-meteo.com/v1/forecast";
 
 pub(super) fn intent(text: &str) -> Option<(Option<String>, bool)> {
+    static ENGLISH: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)^(?:(?:what(?:'s| is)(?: the)?|show(?: me)?(?: the)?|check(?: the)?)\s+)?(?:weather(?: forecast)?)(?:\s+like)?(?:\s+(?:in|for)\s+([\p{L}][\p{L} ,.-]{0,80}?))?(?:\s+(today|tomorrow|this week|next week))?[.?!]?$").unwrap());
+    if let Some(m) = ENGLISH.captures(text.trim()) {
+        return Some((m.get(1).map(|city| city.as_str().trim().trim_end_matches([',','.']).to_owned()), m.get(2).is_some_and(|s| !s.as_str().eq_ignore_ascii_case("today"))));
+    }
     static WEATHER: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
         r"(?i)^(?:(?:какая|какаяs+сейчас|скажи|покажи|узнай|какой)s+)?(?:прогнозs+погоды|погод[ауы])(?:[\s?!.,]|$)"

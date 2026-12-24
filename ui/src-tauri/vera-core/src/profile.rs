@@ -230,6 +230,15 @@ impl Profile {
         Ok((config, settings))
     }
 
+    pub(crate) fn set_language(&self, language: crate::Language) -> Result<(), String> {
+        let mut config = self.config()?;
+        let interface = config.as_object_mut().ok_or("Invalid Vera configuration")?
+            .entry("interface").or_insert_with(|| json!({}))
+            .as_object_mut().ok_or("Invalid interface preferences")?;
+        interface.insert("language".into(), json!(language));
+        self.write_config(&config)
+    }
+
     pub(crate) fn update_audio_device(
         &self,
         device: Option<VoiceDevice>,
@@ -262,10 +271,11 @@ impl Profile {
     }
 
     pub(crate) fn prompt(&self) -> Result<PromptSettings, String> {
+        let language = crate::Language::from_config(&self.config()?);
         let custom = self.path.join("system_prompt.txt");
         let default_path = self.path.join("CORE.md");
         let default = read_prompt(&default_path)?
-            .map_or_else(|| DEFAULT_PROMPT.trim().into(), |text| markdown_body(&text));
+            .map_or_else(|| language.pick(DEFAULT_PROMPT, include_str!("default_prompt_en.md")).trim().into(), |text| markdown_body(&text));
         Ok(PromptSettings {
             custom: read_prompt(&custom)?,
             default,

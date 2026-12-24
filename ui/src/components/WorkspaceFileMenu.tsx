@@ -1,3 +1,4 @@
+import { tr } from "../services/i18n";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { FilePlus2 } from 'lucide-react';
 
@@ -41,7 +42,7 @@ export function WorkspaceFileMenu({ position, onCreate, onClose }: {
     }, [onClose]);
 
     return (
-        <div ref={menu} className="workspace-file-context-menu" role="menu" aria-label="Действия с файлами"
+        <div ref={menu} className="workspace-file-context-menu" role="menu" aria-label={tr("Действия с файлами")}
             onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}
             onKeyDown={event => {
                 if (event.key === 'Escape') {
@@ -55,7 +56,7 @@ export function WorkspaceFileMenu({ position, onCreate, onClose }: {
             }}>
             <button type="button" role="menuitem" onClick={onCreate}>
                 <FilePlus2 size={15} />
-                Создать файл
+                {tr("Создать файл")}
             </button>
         </div>
     );
@@ -70,7 +71,7 @@ export function WorkspaceFileNameDialog({ target, onCreate, onClose }: {
     const input = useRef<HTMLInputElement>(null);
     const titleId = useId();
     const inputId = useId();
-    const [name, setName] = useState('Новый файл.txt');
+    const [name, setName] = useState(tr("Новый файл.txt"));
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const submitting = useRef(false);
@@ -92,7 +93,7 @@ export function WorkspaceFileNameDialog({ target, onCreate, onClose }: {
             await onCreate(name);
             onClose();
         } catch (reason) {
-            setError(typeof reason === 'string' ? reason : reason instanceof Error ? reason.message : 'Не удалось создать файл.');
+            setError(typeof reason === 'string' ? reason : reason instanceof Error ? reason.message : tr("Не удалось создать файл."));
         } finally {
             submitting.current = false;
             setBusy(false);
@@ -110,15 +111,15 @@ export function WorkspaceFileNameDialog({ target, onCreate, onClose }: {
                 }
             }}>
             <form onSubmit={submit}>
-                <h2 id={titleId}>Новый файл</h2>
+                <h2 id={titleId}>{tr("Новый файл")}</h2>
                 <p className="workspace-file-target" title={target.directory}>{target.directory}</p>
-                <label htmlFor={inputId}>Имя файла</label>
+                <label htmlFor={inputId}>{tr("Имя файла")}</label>
                 <input ref={input} id={inputId} value={name} onChange={event => { setName(event.target.value); setError(''); }}
                     required maxLength={255} readOnly={busy} aria-invalid={!!error} autoFocus />
                 {error && <p className="workspace-file-error" role="alert">{error}</p>}
                 <div className="workspace-file-dialog-actions">
-                    <button type="button" onClick={onClose} disabled={busy}>Отмена</button>
-                    <button type="submit" disabled={busy}>Создать</button>
+                    <button type="button" onClick={onClose} disabled={busy}>{tr("Отмена")}</button>
+                    <button type="submit" disabled={busy}>{tr("Создать")}</button>
                 </div>
             </form>
         </dialog>

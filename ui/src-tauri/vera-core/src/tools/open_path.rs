@@ -21,8 +21,8 @@ impl Request {
         let text = text.trim();
         let at = text.find(|ch| end_quote(ch).is_some())?;
         let directory = match text[..at].trim_end().to_lowercase().as_str() {
-            "открой папку" | "откройте папку" => true,
-            "открой файл" | "откройте файл" => false,
+            "открой папку" | "откройте папку" | "open folder" | "open the folder" | "open directory" => true,
+            "открой файл" | "откройте файл" | "open file" | "open the file" => false,
             _ => return None,
         };
         let (path, tail) = quoted_literal(&text[at..])?;

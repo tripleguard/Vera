@@ -199,6 +199,8 @@ pub(crate) fn intent(text: &str, recent: bool) -> Option<Intent> {
         "директор",
         "каталог",
         "папк",
+        "folder",
+        "directory",
         "исходник",
     ]);
     let site =
@@ -230,6 +232,7 @@ pub(crate) fn intent(text: &str, recent: bool) -> Option<Intent> {
         "измените",
         "create",
         "build",
+        "make",
         "implement",
         "write",
         "edit",
@@ -396,7 +399,7 @@ pub(crate) fn intent(text: &str, recent: bool) -> Option<Intent> {
     })
 }
 
-pub(super) fn path(root: &Path, rel: &str) -> Option<PathBuf> {
+pub(crate) fn path(root: &Path, rel: &str) -> Option<PathBuf> {
     if root.parent().is_none()
         || !root.is_absolute()
         || rel.len() > 220

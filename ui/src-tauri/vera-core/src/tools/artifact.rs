@@ -35,7 +35,7 @@ impl<'a> Request<'a> {
         let (name, tail) = quoted_literal(&text[at..])?;
         let command = text[..at].trim_end().to_lowercase();
         let extension = extension(name);
-        let source = matches!(command.as_str(), "создай исходник" | "напиши исходник");
+        let source = matches!(command.as_str(), "создай исходник" | "напиши исходник" | "create source" | "write source");
         let known_create = matches!(
             command.as_str(),
             "создай файл"
@@ -44,7 +44,7 @@ impl<'a> Request<'a> {
                 | "сохраните файл"
                 | "создай документ"
                 | "создай таблицу"
-                | "создай презентацию"
+                | "создай презентацию" | "create file" | "create a file" | "save file" | "create document" | "create spreadsheet" | "create presentation"
         );
         if !(source && extension == "py"
             || known_create
@@ -54,14 +54,14 @@ impl<'a> Request<'a> {
         }
         let tail = tail.trim();
         let lower = tail.to_lowercase();
-        let body = if Format::from_name(name).is_some() && lower.starts_with("с данными ") {
-            let payload = &tail["с данными ".len()..];
+        let body = if Format::from_name(name).is_some() && (lower.starts_with("с данными ") || lower.starts_with("with data ")) {
+            let payload = &tail[if lower.starts_with("with data ") { "with data ".len() } else { "с данными ".len() }..];
             let (literal, rest) = quoted_literal(payload.trim_start())?;
             if !matches!(rest.trim(), "" | ".") {
                 return None;
             }
             Body::OfficeData(literal)
-        } else if let Some(prefix) = ["с текстом ", "с содержимым "]
+        } else if let Some(prefix) = ["с текстом ", "с содержимым ", "with text ", "with content "]
             .into_iter()
             .find(|prefix| lower.starts_with(prefix))
         {
@@ -70,8 +70,8 @@ impl<'a> Request<'a> {
                 return None;
             }
             Body::Literal(literal)
-        } else if lower.starts_with("на тему ") {
-            Body::Topic(tail["на тему ".len()..].trim())
+        } else if let Some(prefix) = ["на тему ", "about ", "on the topic of "].into_iter().find(|p| lower.starts_with(p)) {
+            Body::Topic(tail[prefix.len()..].trim())
         } else if matches!(tail, "" | ".") {
             Body::Missing
         } else {

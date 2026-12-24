@@ -30,6 +30,17 @@ pub(crate) enum Stage {
 }
 
 impl Stage {
+    pub fn title_in(&self, language: crate::Language) -> String {
+        if !language.is_en() { return self.title(); }
+        match self {
+            Self::Output(path) => format!("Write {path}"), Self::Inquiry(step) => step.english_label(), Self::Report(title) => title.clone(),
+            Self::Edit => "Edit the project".into(), Self::Interaction => "Check the page control".into(), Self::FollowUp => "Continue after the command succeeds".into(),
+            Self::Service => "Start a background process".into(), Self::Site => "Check the site in the browser".into(), Self::Run => "Run the command and check the exit code".into(),
+            Self::Project => "Inspect the workspace".into(), Self::File(path) => format!("Read {path}"),
+            Self::Document(path) => format!("Read {}", std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy()),
+            Self::Browser => "Check this chat's browser tab".into(), Self::Memory => "Search memory".into(), Self::Answer => "Review the results and answer".into(),
+        }
+    }
     pub fn title(&self) -> String {
         match self {
             Self::Output(path) => format!("Записать {path}"),
@@ -59,6 +70,8 @@ impl Stage {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Plan {
+    #[serde(default)]
+    language: crate::Language,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     goal: String,
@@ -104,6 +117,7 @@ impl Plan {
         let previous = input.evidence.as_ref().map(|exit| &exit.previous);
         Self {
             project_id: None,
+            language: input.language,
             goal: previous.map_or_else(|| goal.into(), |p| p.goal.clone()),
             root,
             stages,
@@ -121,17 +135,17 @@ impl Plan {
         let next = self
             .missing()
             .next()
-            .map(Stage::title)
-            .unwrap_or_else(|| "проверить итог".into());
+            .map(|s| s.title_in(self.language))
+            .unwrap_or_else(|| self.language.pick("проверить итог", "verify the result").into());
         format!(
-            "Не завершено — {}. Следующий этап — {next}",
+            "{}{}{} {next}", self.language.pick("Не завершено — ", "Not complete: "),
             self.goal
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ")
                 .chars()
                 .take(100)
-                .collect::<String>()
+                .collect::<String>(), self.language.pick(". Следующий этап —", ". Next step:")
         )
     }
     pub fn missing(&self) -> impl Iterator<Item = &Stage> {
@@ -140,18 +154,18 @@ impl Plan {
             .filter(|s| **s != Stage::Answer && !self.checked.contains(s))
     }
     pub fn view(&self) -> Value {
-        let mut steps:Vec<_>=self.stages.iter().map(|stage|serde_json::json!({"title":stage.title(),"done":self.checked.contains(stage)})).collect();
+        let mut steps:Vec<_>=self.stages.iter().map(|stage|serde_json::json!({"title":stage.title_in(self.language),"done":self.checked.contains(stage)})).collect();
         if self.completed_jobs > 0 {
-            steps.insert(0,serde_json::json!({"title":format!("Фоновых команд завершено — {}",self.completed_jobs),"done":true}));
+            steps.insert(0,serde_json::json!({"title":format!("{}{}",self.language.pick("Фоновых команд завершено — ", "Background commands completed: "), self.completed_jobs),"done":true}));
         }
         serde_json::json!({"goal":self.goal.chars().take(200).collect::<String>(),"steps":steps,"resume":!self.guarded && !self.extended && !self.coding(),"actions":self.actions})
     }
 
     pub fn render(&self, done: bool) -> String {
-        let mut text = format!("**План задачи**\n\n{}\n\n", self.goal);
+        let mut text = format!("**{}**\n\n{}\n\n", self.language.pick("План задачи","Task plan"), self.goal);
         if self.completed_jobs > 0 {
             text.push_str(&format!(
-                "✓ Фоновых команд завершено — {}\n\n",
+                "✓ {}{}\n\n", self.language.pick("Фоновых команд завершено — ", "Background commands completed: "),
                 self.completed_jobs
             ));
         }
@@ -161,21 +175,21 @@ impl Plan {
             } else {
                 "○"
             };
-            text.push_str(&format!("{mark} {}\n\n", stage.title()));
+            text.push_str(&format!("{mark} {}\n\n", stage.title_in(self.language)));
         }
-        text.push_str(&format!("Действий за все запуски — {}. ", self.actions));
+        text.push_str(&format!("{}{}. ", self.language.pick("Действий за все запуски — ", "Total actions: "), self.actions));
         let note = self.journal.summary(self.missing().next());
         if !note.is_empty() {
             text.push_str(&format!("\n\n{note}\n\n"));
         }
         if done {
-            text.push_str("Задача завершена.")
+            text.push_str(self.language.pick("Задача завершена.", "Task complete."))
         } else if self.stages.iter().any(|s| matches!(s, Stage::Report(_))) {
-            text.push_str("Работа не завершена. Автоматическая повторная запись отключена.")
+            text.push_str(self.language.pick("Работа не завершена. Автоматическая повторная запись отключена.", "Work is incomplete. Automatic retries are disabled."))
         } else if self.guarded || self.extended || self.coding() {
-            text.push_str("Проверьте результат команды вручную. Повторный запуск заблокирован.")
+            text.push_str(self.language.pick("Проверьте результат команды вручную. Повторный запуск заблокирован.", "Check the command’s result manually. Re-running it is blocked."))
         } else {
-            text.push_str("Для продолжения в этом чате отправьте /продолжить.")
+            text.push_str(self.language.pick("Для продолжения в этом чате отправьте /продолжить.", "Send /continue in this chat to continue."))
         }
         text
     }
@@ -217,9 +231,10 @@ impl Plan {
         if self.coding() {
             self.journal.record(tool, args, result);
             match tool {
-                Tool::Write | Tool::Mkdir => self.checked.retain(|s| {
+                Tool::Write => self.checked.retain(|s| {
                     *s != Stage::Edit && !args["path"].as_str().is_some_and(|p| s.matches_path(p))
                 }),
+                Tool::Mkdir if project::folder_only(&self.goal) => self.checked.retain(|s| *s != Stage::Edit),
                 Tool::Check => self.checked.retain(|s| *s != Stage::Interaction),
                 Tool::Preview => self
                     .checked
@@ -246,7 +261,7 @@ impl Plan {
             return;
         }
         let stage = match tool {
-            Tool::Mkdir if self.stages.contains(&Stage::Site) => return,
+            Tool::Mkdir if !project::folder_only(&self.goal) || self.stages.contains(&Stage::Site) => return,
             Tool::Write | Tool::Mkdir => {
                 self.checked
                     .retain(|s| !matches!(s, Stage::Site | Stage::Run | Stage::Interaction));
@@ -356,10 +371,10 @@ impl Kernel {
             .to_lowercase();
         let resume = matches!(
             text.as_str(),
-            "/продолжить" | "продолжи задачу" | "продолжи по плану" | "/resume"
+            "/продолжить" | "продолжи задачу" | "продолжи по плану" | "/resume" | "/continue" | "continue the task" | "resume the plan"
         );
-        let clear = text == "/забыть-план";
-        if !resume && !clear && !matches!(text.as_str(), "/план" | "покажи план задачи" | "/plan")
+        let clear = matches!(text.as_str(), "/забыть-план" | "/forget-plan" | "forget the plan");
+        if !resume && !clear && !matches!(text.as_str(), "/план" | "покажи план задачи" | "/plan" | "show the task plan")
         {
             return Ok(None);
         }
@@ -374,15 +389,16 @@ impl Kernel {
                 session_id: input.session_id.clone(),
                 plan: None,
             });
-            return Ok(Some("Сохранённый план этого чата удалён.".into()));
+            return Ok(Some(input.language.pick("Сохранённый план этого чата удалён.", "The saved plan for this chat was removed.").into()));
         }
         let Some((mut plan, done)) = inner
             .history
             .load_plan(&input.session_id)
             .map_err(|_| StreamError::PlanStorage)?
         else {
-            return Ok(Some("В этом чате пока нет сохранённого плана.".into()));
+            return Ok(Some(input.language.pick("В этом чате пока нет сохранённого плана.", "There is no saved plan in this chat.").into()));
         };
+        plan.language = input.language;
         if !done
             && plan.stages.contains(&Stage::FollowUp)
             && inner
@@ -402,11 +418,11 @@ impl Kernel {
             && (plan.root.is_none() || plan.root != input.workspace)
         {
             return Ok(Some(
-                "Выберите исходную рабочую папку этой задачи и повторите /продолжить.".into(),
+                input.language.pick("Выберите исходную рабочую папку этой задачи и повторите /продолжить.", "Choose the original workspace for this task and send /continue again.").into(),
             ));
         }
         if plan.extended {
-            return Ok(Some("Для запуска команды требуется новая явная просьба. Проверьте прежний результат перед запуском.".into()));
+            return Ok(Some(input.language.pick("Для запуска команды требуется новая явная просьба. Проверьте прежний результат перед запуском.", "A new explicit request is required before running the command again. Check its previous result first.").into()));
         }
         // Never run the original text through direct dispatch again. Refresh read-only evidence.
         input.context = vec![(Role::User, plan.goal.clone())];
@@ -669,6 +685,7 @@ mod tests {
         assert_eq!(stages.len(), 2);
         let mut p = Plan {
             project_id: None,
+            language: crate::Language::Ru,
             goal: String::new(),
             root: None,
             stages,

@@ -1,3 +1,4 @@
+import { tr } from "../services/i18n";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SessionSidebar } from './SessionSidebar';
 import {
@@ -180,7 +181,7 @@ export function SessionPanelWindow({
         onSelect={sessionId => { void handleSelect(sessionId); }}
         onNew={handleNew}
         onRename={session => {
-          const next = window.prompt('Название сессии', session.title)?.trim();
+          const next = window.prompt(tr("Название сессии"), session.title)?.trim();
           if (next && next !== session.title) {
             void handlePatch(session, { title: next });
           }
@@ -212,9 +213,9 @@ export function SessionPanelWindow({
             aria-labelledby="session-delete-confirm-title"
             aria-describedby="session-delete-confirm-description"
           >
-            <strong id="session-delete-confirm-title">Удалить сессию?</strong>
+            <strong id="session-delete-confirm-title">{tr("Удалить сессию?")}</strong>
             <p id="session-delete-confirm-description">
-              «{deleteCandidate.title}» будет удалена без возможности восстановления.
+              «{deleteCandidate.title}{tr("» будет удалена без возможности восстановления.")}
             </p>
             <div className="session-delete-confirm-actions">
               <button
@@ -223,7 +224,7 @@ export function SessionPanelWindow({
                 disabled={deletePending}
                 onClick={() => setDeleteCandidate(null)}
               >
-                Отмена
+                {tr("Отмена")}
               </button>
               <button
                 type="button"
@@ -231,7 +232,7 @@ export function SessionPanelWindow({
                 disabled={deletePending}
                 onClick={() => { void handleDelete(deleteCandidate); }}
               >
-                {deletePending ? 'Удаление...' : 'Удалить'}
+                {deletePending ? tr("Удаление...") : tr("Удалить")}
               </button>
             </div>
           </div>

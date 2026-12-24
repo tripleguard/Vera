@@ -1,3 +1,4 @@
+import { tr } from "../services/i18n";
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, ArrowRight, Plus, RefreshCw, X } from 'lucide-react';
 import { browserCommand, browserLayout, subscribeBrowser, type BrowserState } from '../services/browser';
@@ -70,31 +71,31 @@ export default function WorkspaceBrowser({ session, visible, onClose }: { sessio
             if (draft !== undefined) setDraft(undefined);
             else onClose();
         }}>
-            <div className="browser-tab-strip" aria-label="Вкладки браузера">
+            <div className="browser-tab-strip" aria-label={tr("Вкладки браузера")}>
                 {tabs.map(tab => (
                     <div className={`browser-tab${tab.id === active?.id ? ' active' : ''}`} key={tab.id}>
-                        <button type="button" title={tab.title || tab.url || 'Новая вкладка'} aria-pressed={tab.id === active?.id}
+                        <button type="button" title={tab.title || tab.url || tr("Новая вкладка")} aria-pressed={tab.id === active?.id}
                             onClick={() => { setDraft(undefined); void run('select', { tabId: tab.id }); }}>
-                            {tab.title || tab.url || 'Новая вкладка'}
+                            {tab.title || tab.url || tr("Новая вкладка")}
                         </button>
-                        <button type="button" className="browser-icon" aria-label="Закрыть вкладку" title="Закрыть вкладку"
+                        <button type="button" className="browser-icon" aria-label={tr("Закрыть вкладку")} title={tr("Закрыть вкладку")}
                             onClick={() => { setDraft(undefined); void run('close', { tabId: tab.id }); }}><X size={14} /></button>
                     </div>
                 ))}
-                <button type="button" className="browser-icon" aria-label="Новая вкладка" title="Новая вкладка"
+                <button type="button" className="browser-icon" aria-label={tr("Новая вкладка")} title={tr("Новая вкладка")}
                     disabled={state?.atLimit} onClick={() => { setDraft(undefined); void run('open'); addressField.current?.focus(); }}><Plus size={16} /></button>
             </div>
             <form className="browser-address-bar" onSubmit={submit}>
-                <button type="button" className="browser-icon" title="Назад" aria-label="Назад" disabled={!active?.canGoBack}
+                <button type="button" className="browser-icon" title={tr("Назад")} aria-label={tr("Назад")} disabled={!active?.canGoBack}
                     onClick={() => { setDraft(undefined); void run('back', { tabId: active?.id }); }}><ArrowLeft size={16} /></button>
-                <button type="button" className="browser-icon" title="Вперёд" aria-label="Вперёд" disabled={!active?.canGoForward}
+                <button type="button" className="browser-icon" title={tr("Вперёд")} aria-label={tr("Вперёд")} disabled={!active?.canGoForward}
                     onClick={() => { setDraft(undefined); void run('forward', { tabId: active?.id }); }}><ArrowRight size={16} /></button>
-                <button type="button" className="browser-icon" title="Обновить" aria-label="Обновить" disabled={!active?.url}
+                <button type="button" className="browser-icon" title={tr("Обновить")} aria-label={tr("Обновить")} disabled={!active?.url}
                     onClick={() => { setDraft(undefined); void run('reload', { tabId: active?.id }); }}><RefreshCw size={15} /></button>
-                <input ref={addressField} aria-label="Адрес сайта" placeholder="Адрес сайта" autoComplete="off" spellCheck={false}
+                <input ref={addressField} aria-label={tr("Адрес сайта")} placeholder={tr("Адрес сайта")} autoComplete="off" spellCheck={false}
                     value={draft ?? active?.url ?? ''} onChange={event => setDraft(event.target.value)} onBlur={() => setDraft(undefined)} />
             </form>
-            <div className="browser-status" role="status">{error || (active?.failed ? 'Страница недоступна' : active?.loading ? 'Загрузка страницы…' : '')}</div>
+            <div className="browser-status" role="status">{error || (active?.failed ? tr("Страница недоступна") : active?.loading ? tr("Загрузка страницы…") : '')}</div>
             <div className="browser-viewport" ref={viewport} />
         </div>
     );

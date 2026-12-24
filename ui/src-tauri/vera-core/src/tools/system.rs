@@ -58,16 +58,16 @@ impl Action {
         let text = raw.trim().trim_end_matches(['.', '!', '?']);
         let lower = text.to_lowercase();
         let action = match lower.as_str() {
-            "выключи компьютер" | "выключить компьютер" => {
+            "выключи компьютер" | "выключить компьютер" | "shut down the computer" | "shut down my computer" => {
                 Self::Power(Power::Shutdown(0))
             }
-            "перезагрузи компьютер" | "перезагрузить компьютер" => {
+            "перезагрузи компьютер" | "перезагрузить компьютер" | "restart the computer" | "restart my computer" => {
                 Self::Power(Power::Restart(0))
             }
-            "отмени выключение" | "отмени перезагрузку" => {
+            "отмени выключение" | "отмени перезагрузку" | "cancel shutdown" | "cancel the shutdown" | "cancel restart" => {
                 Self::Power(Power::Cancel)
             }
-            "переведи компьютер в спящий режим" | "усыпи компьютер" | "включи спящий режим" => {
+            "переведи компьютер в спящий режим" | "усыпи компьютер" | "включи спящий режим" | "put the computer to sleep" => {
                 Self::Power(Power::Sleep)
             }
             "пауза музыки"
@@ -76,35 +76,36 @@ impl Action {
             | "стоп музыка"
             | "включи музыку"
             | "продолжи музыку"
-            | "выключи музыку" => Self::Sound(Sound::Toggle),
-            "следующий трек" | "следующая песня" | "переключи трек" => {
+            | "выключи музыку" | "toggle music playback" | "play music" | "pause music" | "pause the music" | "resume music" => Self::Sound(Sound::Toggle),
+            "следующий трек" | "следующая песня" | "переключи трек" | "next track" | "next song" | "skip this track" => {
                 Self::Sound(Sound::Next)
             }
-            "предыдущий трек" | "предыдущая песня" | "прошлый трек" => {
+            "предыдущий трек" | "предыдущая песня" | "прошлый трек" | "previous track" | "previous song" => {
                 Self::Sound(Sound::Previous)
             }
-            "сверни окно" | "сверни активное окно" => {
+            "сверни окно" | "сверни активное окно" | "minimize the active window" | "minimize the window" => {
                 Self::Window(Window::Minimize)
             }
-            "сверни все окна" | "сверни окна" | "сверни всё окна" => {
+            "сверни все окна" | "сверни окна" | "сверни всё окна" | "minimize all windows" => {
                 Self::Window(Window::MinimizeAll)
             }
-            "разверни все окна" | "разверни окна" => {
+            "разверни все окна" | "разверни окна" | "restore all windows" => {
                 Self::Window(Window::RestoreAll)
             }
-            "открой корзину" | "покажи корзину" => Self::Bin(Bin::Open),
-            "закрой корзину" => Self::Bin(Bin::Close),
-            "что в корзине" | "сколько файлов в корзине" | "проверь корзину" => {
+            "открой корзину" | "покажи корзину" | "open the recycle bin" | "show the recycle bin" => Self::Bin(Bin::Open),
+            "закрой корзину" | "close the recycle bin" => Self::Bin(Bin::Close),
+            "что в корзине" | "сколько файлов в корзине" | "проверь корзину" | "check the recycle bin" | "how many files are in the recycle bin" => {
                 Self::Bin(Bin::Count)
             }
             "очисти корзину"
             | "опустоши корзину"
             | "удали всё из корзины"
-            | "удали все из корзины" => Self::Bin(Bin::Empty),
+            | "удали все из корзины" | "empty the recycle bin" => Self::Bin(Bin::Empty),
             _ => {
                 if let Some((restart, delay)) = [
                     ("выключи компьютер через ", false),
                     ("выключи через ", false),
+                    ("shut down the computer in ", false), ("restart the computer in ", true),
                     ("перезагрузи компьютер через ", true),
                     ("перезагрузи через ", true),
                 ]
@@ -130,6 +131,7 @@ impl Action {
                     "установи громкость на ",
                     "установи громкость ",
                     "громкость на ",
+                    "set the volume to ", "set volume to ", "volume ",
                     "громкость ",
                 ]
                 .into_iter()
@@ -149,6 +151,8 @@ impl Action {
                 } else {
                     let (kind, prefix) = [
                         (App::Open, "открой приложение "),
+                        (App::Open, "open application "),(App::Open, "open app "),(App::Open, "launch app "),
+                        (App::Close, "close app "), (App::Restore, "restore app "), (App::Focus, "switch to app "),
                         (App::Open, "запусти приложение "),
                         (App::Close, "закрой приложение "),
                         (App::Restore, "разверни приложение "),

@@ -27,10 +27,10 @@ impl Request {
         let text = raw.trim();
         let at = text.find(|ch| end_quote(ch).is_some())?;
         let run = match text[..at].trim_end().to_lowercase().as_str() {
-            "запусти код" | "запусти исходник" | "выполни python-файл" => {
+            "запусти код" | "запусти исходник" | "выполни python-файл" | "run source" | "run python file" | "run python script" => {
                 true
             }
-            "проверь синтаксис" | "проверь синтаксис файла" => {
+            "проверь синтаксис" | "проверь синтаксис файла" | "check syntax" | "check file syntax" => {
                 false
             }
             _ => return None,

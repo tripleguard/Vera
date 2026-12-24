@@ -1,3 +1,4 @@
+import { tr, useVeraLocale } from "../services/i18n";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type CSSProperties } from 'react';
 import { Expand, Maximize, Minus, Plus, RotateCcw, Search, Shrink, SlidersHorizontal, X } from 'lucide-react';
 import { formatFactDate, getMemorySourceLabel, type MemoryPayload } from '../services/memory';
@@ -10,7 +11,8 @@ const MAX_ZOOM = 5;
 type Camera = Point & { scale: number };
 
 export default function MemoryMap({ memory }: { memory: MemoryPayload }) {
-    const index = useMemo(() => indexMemory(memory), [memory]);
+    const { locale } = useVeraLocale();
+    const index = useMemo(() => indexMemory(memory), [memory, locale]);
     const [query, setQuery] = useState('');
     const [pinned, setPinned] = useState(false);
     const [linked, setLinked] = useState(false);
@@ -164,7 +166,7 @@ export default function MemoryMap({ memory }: { memory: MemoryPayload }) {
         <label>{title}<input type="range" min=".55" max="1.85" step=".05" value={value}
             onChange={event => update(Number(event.target.value))} /></label>;
     return (
-        <dialog ref={dialog} className="memory-map" aria-label="Граф памяти"
+        <dialog ref={dialog} className="memory-map" aria-label={tr("Граф памяти")}
             onKeyDown={event => {
                 if (event.key !== 'Escape') return;
                 if (query && event.target instanceof HTMLInputElement) setQuery('');
@@ -176,10 +178,10 @@ export default function MemoryMap({ memory }: { memory: MemoryPayload }) {
                 event.stopPropagation();
             }}>
             <header className="mg-header">
-                {expanded && <strong>Граф памяти</strong>}
+                {expanded && <strong>{tr("Граф памяти")}</strong>}
                 <div className="mg-search">
                     <Search size={15} />
-                    <input type="text" aria-label="Поиск по памяти" value={query} placeholder="Поиск по памяти"
+                    <input type="text" aria-label={tr("Поиск по памяти")} value={query} placeholder={tr("Поиск по памяти")}
                         onChange={e => setQuery(e.target.value)}
                         onKeyDown={e => {
                             if (e.key === 'Enter' && query && layout.visible) {
@@ -187,19 +189,19 @@ export default function MemoryMap({ memory }: { memory: MemoryPayload }) {
                                 select(layout.profile.length ? layout.nodes[0] : layout.nodes.find(n => n.kind === 'entry') ?? layout.nodes[0]);
                             }
                         }} />
-                    {query && <button type="button" title="Очистить поиск" onClick={() => setQuery('')}><X size={14} /></button>}
+                    {query && <button type="button" title={tr("Очистить поиск")} onClick={() => setQuery('')}><X size={14} /></button>}
                 </div>
-                <button type="button" ref={filterButton} aria-expanded={panel} title="Фильтры и вид" onClick={() => setPanel(!panel)}>
-                    <SlidersHorizontal size={16} /><span>Фильтры</span>
+                <button type="button" ref={filterButton} aria-expanded={panel} title={tr("Фильтры и вид")} onClick={() => setPanel(!panel)}>
+                    <SlidersHorizontal size={16} /><span>{tr("Фильтры")}</span>
                 </button>
-                <button type="button" ref={expandButton} title={expanded ? 'Свернуть граф' : 'Развернуть граф'}
+                <button type="button" ref={expandButton} title={expanded ? tr("Свернуть граф") : tr("Развернуть граф")}
                     onClick={() => { setExpanded(!expanded); setPanel(!expanded); }}>
                     {expanded ? <Shrink size={17} /> : <Expand size={17} />}
                 </button>
             </header>
             <div className="mg-body">
                 <div className="memory-map-stage">
-                    <div className="memory-map-viewport" ref={viewport} role="region" aria-label="Карта памяти" tabIndex={0} onKeyDown={keyDown}
+                    <div className="memory-map-viewport" ref={viewport} role="region" aria-label={tr("Карта памяти")} tabIndex={0} onKeyDown={keyDown}
                         onPointerDown={event => {
                             if (event.button !== 0 || drag.current) return;
                             const button = (event.target as Element).closest('button');
@@ -264,26 +266,26 @@ export default function MemoryMap({ memory }: { memory: MemoryPayload }) {
                                 </button>;
                             })}
                         </div>
-                        {!layout.visible && index.total > 0 && <div className="mg-empty">Нет совпадений</div>}
+                        {!layout.visible && index.total > 0 && <div className="mg-empty">{tr("Нет совпадений")}</div>}
                     </div>
-                    <div className="memory-map-tools" role="group" aria-label="Масштаб карты">
-                        <button type="button" title="Уменьшить" aria-label="Уменьшить масштаб" onClick={() => zoom(1 / ZOOM_STEP)}><Minus size={15} /></button>
+                    <div className="memory-map-tools" role="group" aria-label={tr("Масштаб карты")}>
+                        <button type="button" title={tr("Уменьшить")} aria-label={tr("Уменьшить масштаб")} onClick={() => zoom(1 / ZOOM_STEP)}><Minus size={15} /></button>
                         <span>{zoomPercent}%</span>
-                        <button type="button" title="Увеличить" aria-label="Увеличить масштаб" onClick={() => zoom(ZOOM_STEP)}><Plus size={15} /></button>
-                        <button type="button" title="Показать всю карту" aria-label="Показать всю карту" onClick={fit}><Maximize size={14} /></button>
+                        <button type="button" title={tr("Увеличить")} aria-label={tr("Увеличить масштаб")} onClick={() => zoom(ZOOM_STEP)}><Plus size={15} /></button>
+                        <button type="button" title={tr("Показать всю карту")} aria-label={tr("Показать всю карту")} onClick={fit}><Maximize size={14} /></button>
                     </div>
-                    <small className="mg-count">{layout.visible} из {index.total} записей</small>
+                    <small className="mg-count">{layout.visible} {tr("из")} {index.total} {tr("записей")}</small>
                 </div>
-                {panel && <aside className="mg-settings" aria-label="Параметры графа">
-                    <div className="mg-settings-head"><strong>Фильтры</strong>
-                        <button type="button" title="Сбросить параметры" onClick={reset}><RotateCcw size={14} /></button>
-                        <button type="button" title="Скрыть фильтры" onClick={() => { setPanel(false); filterButton.current?.focus(); }}><X size={15} /></button>
+                {panel && <aside className="mg-settings" aria-label={tr("Параметры графа")}>
+                    <div className="mg-settings-head"><strong>{tr("Фильтры")}</strong>
+                        <button type="button" title={tr("Сбросить параметры")} onClick={reset}><RotateCcw size={14} /></button>
+                        <button type="button" title={tr("Скрыть фильтры")} onClick={() => { setPanel(false); filterButton.current?.focus(); }}><X size={15} /></button>
                     </div>
-                    {toggle('Закреплённые', pinned, setPinned)}
-                    {toggle('Есть общие слова', linked, setLinked)}
-                    <details open><summary>Группы</summary>
+                    {toggle(tr("Закреплённые"), pinned, setPinned)}
+                    {toggle(tr("Есть общие слова"), linked, setLinked)}
+                    <details open><summary>{tr("Группы")}</summary>
                         {[...index.groups].map(([key, group]) => <div key={key} className="mg-group">
-                            <input type="color" aria-label={'Цвет группы ' + group.label} value={color(key)} onChange={e => setPalette({ ...palette, [key]: e.target.value })} />
+                            <input type="color" aria-label={tr("Цвет группы ") + group.label} value={color(key)} onChange={e => setPalette({ ...palette, [key]: e.target.value })} />
                             <button type="button" aria-pressed={!hidden.has(key)} onClick={() => {
                                 const next = new Set(hidden);
                                 if (next.has(key)) next.delete(key); else next.add(key);
@@ -291,16 +293,16 @@ export default function MemoryMap({ memory }: { memory: MemoryPayload }) {
                             }}>{group.label}<small>{group.count}</small></button>
                         </div>)}
                     </details>
-                    <details open><summary>Отображение</summary>
-                        {toggle('Подписи', labels, setLabels)}
-                        {slider('Размер узлов', radius, setRadius)}
-                        {slider('Толщина линий', stroke, setStroke)}
-                        {slider('Расстояние', distance, setDistance)}
+                    <details open><summary>{tr("Отображение")}</summary>
+                        {toggle(tr("Подписи"), labels, setLabels)}
+                        {slider(tr("Размер узлов"), radius, setRadius)}
+                        {slider(tr("Толщина линий"), stroke, setStroke)}
+                        {slider(tr("Расстояние"), distance, setDistance)}
                     </details>
-                    <p>Основные сведения находятся в карточке центрального узла. Сплошные линии связывают группы. Пунктир соединяет записи с общими словами.</p>
+                    <p>{tr("Основные сведения находятся в карточке центрального узла. Сплошные линии связывают группы. Пунктир соединяет записи с общими словами.")}</p>
                 </aside>}
             </div>
-            <aside className="memory-map-details" aria-label="Карточка памяти" aria-live="polite">
+            <aside className="memory-map-details" aria-label={tr("Карточка памяти")} aria-live="polite">
                 {selected.kind === 'root' ? <>
                     <strong>{index.name}</strong>
                     {layout.profile.some(([key]) => key !== 'имя') && (
@@ -310,12 +312,12 @@ export default function MemoryMap({ memory }: { memory: MemoryPayload }) {
                             ))}
                         </dl>
                     )}
-                    {layout.count > layout.visible && <span>Показаны первые {layout.visible} записей. Уточните поиск.</span>}
+                    {layout.count > layout.visible && <span>{tr("Показаны первые")} {layout.visible} {tr("записей. Уточните поиск.")}</span>}
                 </> : <>
-                    <button className="mg-dismiss" type="button" title="Закрыть карточку" onClick={() => setSelectedId('root')}><X size={15} /></button>
+                    <button className="mg-dismiss" type="button" title={tr("Закрыть карточку")} onClick={() => setSelectedId('root')}><X size={15} /></button>
                     <strong>{index.groups.get(selected.group)?.label}</strong>
-                    {selected.fact?.pinned && <span>Закреплено</span>}
-                    {selected.fact?.source && <span>Источник — {getMemorySourceLabel(selected.fact.source)}</span>}
+                    {selected.fact?.pinned && <span>{tr("Закреплено")}</span>}
+                    {selected.fact?.source && <span>{tr("Источник —")} {getMemorySourceLabel(selected.fact.source)}</span>}
                     {selected.fact?.timestamp && <span>{formatFactDate(selected.fact.timestamp)}</span>}
                     {selected.kind === 'entry' && <p>{!selected.fact && selected.label + ' — '}{selected.text}</p>}
                 </>}
@@ -324,7 +326,7 @@ export default function MemoryMap({ memory }: { memory: MemoryPayload }) {
                     <i style={{ background: color(node.group) }} />
                     <span>{word && '«' + word + '» · '}{node.label}</span>
                 </button>)}
-                {layout.visible === 0 && !!index.total && <button type="button" onClick={reset}>Сбросить фильтры</button>}
+                {layout.visible === 0 && !!index.total && <button type="button" onClick={reset}>{tr("Сбросить фильтры")}</button>}
             </aside>
         </dialog>
     );

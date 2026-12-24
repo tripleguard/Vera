@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 const DATABASE_NAME = 'vera-notes';
 const STORE_NAME = 'workspace';
 const NOTES_KEY = 'notes';
@@ -20,8 +21,8 @@ function openDatabase(): Promise<IDBDatabase> {
                 }
             };
             request.onsuccess = () => resolve(request.result);
-            request.onerror = () => reject(request.error || new Error('IndexedDB недоступен'));
-            request.onblocked = () => reject(new Error('Хранилище заметок занято'));
+            request.onerror = () => reject(request.error || new Error(tr("IndexedDB недоступен")));
+            request.onblocked = () => reject(new Error(tr("Хранилище заметок занято")));
         }).catch(error => {
             databasePromise = null;
             throw error;
@@ -45,13 +46,13 @@ export async function loadWorkspaceNotes(): Promise<unknown | null> {
                 legacy.onerror = () => reject(legacy.error);
             }
         };
-        request.onerror = () => reject(request.error || new Error('Не удалось прочитать заметки'));
+        request.onerror = () => reject(request.error || new Error(tr("Не удалось прочитать заметки")));
     });
 }
 
 export function saveWorkspaceNotes(notes: unknown): Promise<void> {
     if (!Array.isArray(notes) || notes.some(note => !note || typeof note.id !== 'string'))
-        return Promise.reject(new Error('Некорректные заметки'));
+        return Promise.reject(new Error(tr("Некорректные заметки")));
     const snapshot = notes.slice();
     const operation = writes.catch(() => {}).then(async () => {
         const database = await openDatabase();
@@ -75,8 +76,8 @@ export function saveWorkspaceNotes(notes: unknown): Promise<void> {
                 return;
             }
             transaction.oncomplete = () => { persisted = next; resolve(); };
-            transaction.onerror = () => reject(transaction.error || new Error('Не удалось сохранить заметки'));
-            transaction.onabort = () => reject(transaction.error || new Error('Сохранение заметок прервано'));
+            transaction.onerror = () => reject(transaction.error || new Error(tr("Не удалось сохранить заметки")));
+            transaction.onabort = () => reject(transaction.error || new Error(tr("Сохранение заметок прервано")));
         });
     });
     writes = operation;

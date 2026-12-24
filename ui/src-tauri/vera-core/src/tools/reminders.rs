@@ -20,7 +20,7 @@ pub(crate) const NAME: &str = "reminders";
 const FORMAT: &str = "%Y-%m-%d-%H-%M-%S";
 const MAX_FILE: u64 = 512 * 1024;
 const MAX_ITEMS: usize = 200;
-const DURATION: &str = r"(?:(\d{1,6}|один|одну|два|две|три|четыре|пять|десять)\s+)?([а-яё]+)";
+const DURATION: &str = r"(?:(\d{1,6}|один|одну|два|две|три|четыре|пять|десять|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+)?([а-яёa-z]+)";
 const CLOCK: &str = r"(\d{1,2})[:.](\d{1,2})";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -70,7 +70,7 @@ enum Filter {
     Timer(String),
 }
 
-pub(crate) struct Request(Action);
+pub(crate) struct Request(Action, crate::Language);
 
 enum Action {
     Add {
@@ -86,53 +86,53 @@ enum Action {
 
 static CREATE_TIMER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)^(?:(?:включи|поставь|установи|запусти)\s+)?таймер\s+(?:на\s+)?{DURATION}$"
+        r"(?i)^(?:(?:(?:включи|поставь|установи|запусти)\s+)?таймер\s+(?:на\s+)?|(?:(?:set|start)\s+(?:a\s+)?)?timer\s+(?:for\s+)?){DURATION}$"
     ))
     .unwrap()
 });
 static DELETE_TIMER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)^(?:удали|отмени|сбрось)\s+таймер\s+(?:на\s+)?{DURATION}$"
+        r"(?i)^(?:(?:удали|отмени|сбрось)\s+таймер\s+(?:на\s+)?|(?:cancel|delete|reset)\s+(?:the\s+)?timer\s+(?:for\s+)?){DURATION}$"
     ))
     .unwrap()
 });
 static REMINDER_AFTER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)^(?:напомни|поставь напоминание)\s+(.+?)\s+через\s+{DURATION}$"
+        r"(?i)^(?:напомни|поставь напоминание|remind me(?: to)?)\s+(.+?)\s+(?:через|in)\s+{DURATION}$"
     ))
     .unwrap()
 });
 static REMINDER_LEADING: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"(?i)^напомни\s+через\s+{DURATION}\s+(.+)$")).unwrap());
+    LazyLock::new(|| Regex::new(&format!(r"(?i)^(?:напомни\s+через|remind me in)\s+{DURATION}\s+(?:to\s+)?(.+)$")).unwrap());
 static REMINDER_AT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)^(?:поставь\s+)?напоминание\s+на\s+{CLOCK}(?:\s+(.+))?$"
+        r"(?i)^(?:(?:поставь\s+)?напоминание\s+на|remind me at|set (?:a )?reminder (?:for|at))\s+{CLOCK}(?:\s+(?:to )?(.+))?$"
     ))
     .unwrap()
 });
 static DELETE_AT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)^(?:удали|отмени)\s+напоминание\s+на\s+{CLOCK}$"
+        r"(?i)^(?:(?:удали|отмени)\s+напоминание\s+на|(?:delete|cancel) (?:the )?reminder (?:for|at))\s+{CLOCK}$"
     ))
     .unwrap()
 });
 
 pub(crate) fn interval(number: Option<&str>, unit: &str) -> Option<(i64, String)> {
     let number = match number.unwrap_or("1").to_lowercase().as_str() {
-        "один" | "одну" => 1,
-        "два" | "две" => 2,
-        "три" => 3,
-        "четыре" => 4,
-        "пять" => 5,
-        "десять" => 10,
+        "один" | "одну" | "a" | "an" | "one" => 1,
+        "два" | "две" | "two" => 2,
+        "три" | "three" => 3,
+        "четыре" | "four" => 4,
+        "пять" | "five" => 5, "six" => 6, "seven" => 7, "eight" => 8, "nine" => 9,
+        "десять" | "ten" => 10,
         number => number.parse::<i64>().ok()?,
     };
     let unit = unit.to_lowercase();
     let multiplier = match unit.as_str() {
-        "сек" | "секунда" | "секунду" | "секунды" | "секунд" => 1,
-        "мин" | "минута" | "минуту" | "минуты" | "минут" => 60,
-        "ч" | "час" | "часа" | "часов" => 3600,
-        "сутки" | "день" | "дня" | "дней" => 86400,
+        "сек" | "секунда" | "секунду" | "секунды" | "секунд" | "s" | "sec" | "second" | "seconds" => 1,
+        "мин" | "минута" | "минуту" | "минуты" | "минут" | "min" | "minute" | "minutes" => 60,
+        "ч" | "час" | "часа" | "часов" | "h" | "hr" | "hour" | "hours" => 3600,
+        "сутки" | "день" | "дня" | "дней" | "day" | "days" => 86400,
         _ => return None,
     };
     let seconds = number.checked_mul(multiplier)?;
@@ -149,18 +149,20 @@ impl Request {
     pub fn parse(raw: &str) -> Option<Self> {
         let text = raw.trim().trim_end_matches(['.', '?', '!']);
         let lower = text.to_lowercase();
+        let language = if text.starts_with(|c: char| c.is_ascii_alphabetic()) { crate::Language::En } else { crate::Language::Ru };
+        let timer_text = |label: &str| if language.is_en() { format!("Your {label} timer is complete.") } else { format!("Таймер {label} завершён.") };
         let action = match lower.as_str() {
             "покажи напоминания"
             | "покажи таймеры"
             | "список напоминаний"
-            | "какие напоминания" => Action::List,
-            "удали все напоминания" | "отмени все напоминания" | "очисти все напоминания" => {
+            | "какие напоминания" | "list reminders" | "show my reminders" | "list timers" | "show timers" => Action::List,
+            "удали все напоминания" | "отмени все напоминания" | "очисти все напоминания" | "cancel all reminders" | "delete all reminders" => {
                 Action::Remove(Filter::All(false))
             }
-            "удали все таймеры" | "отмени все таймеры" | "сбрось все таймеры" => {
+            "удали все таймеры" | "отмени все таймеры" | "сбрось все таймеры" | "cancel all timers" | "clear all timers" => {
                 Action::Remove(Filter::All(true))
             }
-            "удали таймер" | "отмени таймер" | "сбрось таймер" => {
+            "удали таймер" | "отмени таймер" | "сбрось таймер" | "cancel the timer" | "cancel timer" | "cancel my timer" => {
                 Action::Remove(Filter::LatestTimer)
             }
             _ => {
@@ -169,7 +171,7 @@ impl Request {
                         Action::Invalid,
                         |(seconds, label)| Action::Add {
                             when: When::After(seconds),
-                            message: format!("Таймер {label} завершён."),
+                            message: timer_text(&label),
                             timer: true,
                             label,
                         },
@@ -178,7 +180,7 @@ impl Request {
                     interval(m.get(1).map(|item| item.as_str()), &m[2]).map_or(
                         Action::Invalid,
                         |(_, label)| {
-                            Action::Remove(Filter::Timer(format!("Таймер {label} завершён.")))
+                            Action::Remove(Filter::Timer(timer_text(&label)))
                         },
                     )
                 } else if let Some(m) = REMINDER_AFTER.captures(text) {
@@ -188,7 +190,7 @@ impl Request {
                 } else if let Some(m) = REMINDER_AT.captures(text) {
                     clock(&m[1], &m[2]).map_or(Action::Invalid, |time| Action::Add {
                         when: When::At(time),
-                        message: m.get(3).map_or("Напоминание", |item| item.as_str()).into(),
+                        message: m.get(3).map_or(language.pick("Напоминание", "Reminder"), |item| item.as_str()).into(),
                         timer: false,
                         label: String::new(),
                     })
@@ -200,8 +202,10 @@ impl Request {
                 }
             }
         };
-        Some(Self(action))
+        Some(Self(action, language))
     }
+
+    pub fn with_language(mut self, language: crate::Language) -> Self { self.1 = language; self }
 
     pub fn arguments(&self) -> Value {
         json!({"action": match self.0 {
@@ -292,6 +296,7 @@ impl Schedule {
         let mut cache = self.state.lock().unwrap();
         self.load(&mut cache)?;
         let current = cache.as_ref().unwrap();
+        let language = request.1;
         if matches!(request.0, Action::List) {
             let mut active: Vec<_> = current
                 .iter()
@@ -302,9 +307,9 @@ impl Schedule {
                 .collect();
             active.sort_by_key(|(stamp, _)| *stamp);
             if active.is_empty() {
-                return Ok(ToolResult::ok("Активных напоминаний нет.".into()));
+                return Ok(ToolResult::ok(language.pick("Активных напоминаний нет.", "You have no active reminders or timers.").into()));
             }
-            let mut result = format!("Активных напоминаний и таймеров: {}", active.len());
+            let mut result = if language.is_en() { format!("Active reminders and timers: {}", active.len()) } else { format!("Активных напоминаний и таймеров: {}", active.len()) };
             for (stamp, entry) in active.into_iter().take(12) {
                 let Some(at) = Local.timestamp_opt(stamp, 0).single() else {
                     continue;
@@ -339,8 +344,8 @@ impl Schedule {
                     id: id.clone(),
                 });
                 let result = if timer {
-                    format!("Таймер на {label} установлен.")
-                } else {
+                    if language.is_en() { format!("Timer set for {label}.") } else { format!("Таймер на {label} установлен.") }
+                } else if language.is_en() { format!("Reminder set for {}.", at.format("%Y-%m-%d %H:%M:%S")) } else {
                     format!(
                         "Напоминание на {} установлено.",
                         at.format("%d.%m %H:%M:%S")
@@ -379,13 +384,10 @@ impl Schedule {
                 }
                 if updated.len() == count {
                     return Ok(ToolResult::ok(
-                        "Подходящих напоминаний или таймеров нет.".into(),
+                        language.pick("Подходящих напоминаний или таймеров нет.", "No matching reminders or timers.").into(),
                     ));
                 }
-                ToolResult::ok(format!(
-                    "Отменено напоминаний или таймеров: {}",
-                    count - updated.len()
-                ))
+                ToolResult::ok(format!("{}{}", language.pick("Отменено напоминаний или таймеров: ", "Reminders or timers cancelled: "), count - updated.len()))
             }
             Action::Invalid => return Ok(invalid_time()),
             Action::List => unreachable!(),

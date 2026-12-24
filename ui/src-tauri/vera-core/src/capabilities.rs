@@ -44,11 +44,12 @@ impl Kernel {
         let profile = self.profile_dir.clone();
         let session = input.session_id.clone();
         let stop = input.stop.clone();
+        let language = input.language;
         let text = tokio::task::spawn_blocking(move || match tool {
             Tool::Sessions => {
                 crate::episodes::search(&profile, &session, &query, stop).map_err(|_| ())
             }
-            Tool::Memory => Ok(memory.turn(&query, false, &stop).context),
+            Tool::Memory => Ok(memory.turn_in(&query, false, &stop, language).context),
             _ => Err(()),
         })
         .await

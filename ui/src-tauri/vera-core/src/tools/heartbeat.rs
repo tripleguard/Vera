@@ -145,12 +145,12 @@ pub(crate) enum Request {
 
 static REPEAT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r"(?i)^(?:запланируй\s+|напомни\s+)?(.+?)\s+(каждый день|ежедневно|по будням|по выходным|сегодня|завтра)\s+в\s+(\d{1,2}:\d{1,2})$"
+    r"(?i)^(?:(?:запланируй|напомни|schedule|remind me(?: to)?)\s+)?(.+?)\s+(каждый день|ежедневно|по будням|по выходным|сегодня|завтра|daily|every day|on weekdays|on weekends|today|tomorrow)\s+(?:в|at)\s+(\d{1,2}:\d{1,2})$"
 ).unwrap()
 });
 static INTERVAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^(?:запланируй\s+|напомни\s+)?(.+?)\s+каждые\s+(\d{1,5})\s+(минут[уы]?|час[аов]?)$",
+        r"(?i)^(?:(?:запланируй|напомни|schedule|remind me(?: to)?)\s+)?(.+?)\s+(?:каждые|every)\s+(\d{1,5})\s+(минут[уы]?|час[аов]?|minutes?|hours?)$",
     )
     .unwrap()
 });
@@ -176,12 +176,12 @@ impl Request {
             "покажи периодические задачи"
                 | "покажи фоновые задачи"
                 | "список периодических задач"
-                | "покажи расписание"
+                | "покажи расписание" | "list scheduled tasks" | "show my schedule" | "list background tasks"
         ) {
             return Some(Self::List);
         }
         if let Some(prefix) = [
-            "отмени фоновую задачу ",
+            "отмени фоновую задачу ", "cancel scheduled task ", "delete scheduled task ",
             "удали периодическую задачу ",
             "отмени периодическую задачу ",
         ]
@@ -196,7 +196,7 @@ impl Request {
             "запланируй ",
             "напомни ",
             "открой приложение ",
-            "выключи компьютер ",
+            "выключи компьютер ", "schedule ", "remind me ",
         ]
         .iter()
         .any(|prefix| lower.starts_with(prefix));
@@ -205,12 +205,12 @@ impl Request {
         }
         if let Some(m) = REPEAT.captures(text) {
             let (recurring, target_date) = match m[2].to_lowercase().as_str() {
-                "по будням" => ("weekdays", None),
-                "по выходным" => ("weekends", None),
-                day @ ("сегодня" | "завтра") => {
+                "по будням" | "on weekdays" => ("weekdays", None),
+                "по выходным" | "on weekends" => ("weekends", None),
+                day @ ("сегодня" | "завтра" | "today" | "tomorrow") => {
                     let date = Local::now()
                         .date_naive()
-                        .checked_add_days(Days::new(u64::from(day == "завтра")))?;
+                        .checked_add_days(Days::new(u64::from(matches!(day, "завтра" | "tomorrow"))))?;
                     ("once", Some(date.to_string()))
                 }
                 _ => ("daily", None),
@@ -220,7 +220,7 @@ impl Request {
                 time: m[3].into(),
                 recurring: recurring.into(),
                 target_date,
-                notify_only: lower.starts_with("напомни "),
+                notify_only: lower.starts_with("напомни ") || lower.starts_with("remind me "),
                 ..Task::default()
             };
             return Some(if task.valid() {
@@ -235,7 +235,7 @@ impl Request {
             task_text: m[1].trim().into(),
             recurring: "interval".into(),
             interval_minutes: (seconds / 60) as u32,
-            notify_only: lower.starts_with("напомни "),
+            notify_only: lower.starts_with("напомни ") || lower.starts_with("remind me "),
             ..Task::default()
         };
         Some(if task.valid() {

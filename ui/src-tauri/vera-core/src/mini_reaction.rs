@@ -78,7 +78,17 @@ fn affectionate(t: &[&str]) -> bool {
         ["всем", "сердцем"] | ["от", "всей", "души"] | ["за", "помощь"])
 }
 
+fn english_reaction(text: &str, praise: bool) -> bool {
+    if text.chars().count() > 160 || text.contains(['"', '«', '»', '“', '”', '`', ':', '\n', '\r']) || (praise && text.contains('?')) { return false; }
+    let normalized = text.trim().trim_end_matches(['.', '!', '?', '❤', '\u{fe0f}']).trim().to_ascii_lowercase().replace('’', "'");
+    let s = normalized.strip_prefix("hey vera, ").or_else(|| normalized.strip_prefix("vera, ")).or_else(|| normalized.strip_prefix("vera ")).unwrap_or(&normalized);
+    let s = s.strip_suffix(", vera").or_else(|| s.strip_suffix(" vera")).unwrap_or(s);
+    if praise { matches!(s, "thank you" | "thanks" | "thanks so much" | "thank you so much" | "thank you for your help" | "great job" | "well done" | "you did a great job" | "i love you" | "love you" | "i adore you" | "you're amazing" | "you are amazing" | "you're awesome" | "you are awesome" | "you rock" | "you're the best" | "you are the best" | "you are so cool" | "you're so cool" | "you're wonderful" | "you are wonderful") }
+    else { matches!(s, "could you clarify what you mean" | "what do you mean" | "can you clarify your request" | "could you clarify your request" | "could you explain what you mean" | "i'm not sure what you mean" | "i'm not sure i understand your request" | "i don't understand what you mean") }
+}
+
 fn praise(text: &str) -> bool {
+    if english_reaction(text, true) { return true; }
     // Limit to short conversational utterances, not quoted material, questions,
     // prompts to compose praise or comparisons of other people/things.
     if text.chars().count() > 160 || text.contains('?') || !unquoted(text) { return false; }
@@ -126,6 +136,7 @@ fn praise(text: &str) -> bool {
 }
 
 fn puzzled(text: &str) -> bool {
+    if english_reaction(text, false) { return true; }
     // Only an explicit first-person inability to parse the requested intention,
     // or an explicit request to explain that intention. "Уточни город" and
     // "не смогла открыть файл" are not confusion about intent.
@@ -173,6 +184,15 @@ pub fn classify(user: &str, assistant: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn english_reactions_are_addressed_and_not_quoted() {
+        assert_eq!(classify("Vera, I love you!", ""), Some("shy"));
+        assert_eq!(classify("You’re the best!", ""), Some("shy"));
+        assert_eq!(classify("Translate \"I love you\"", ""), None);
+        assert_eq!(classify("I love music", ""), None);
+        assert_eq!(classify("Solve it", "Could you clarify what you mean?"), Some("puzzled"));
+    }
+
     #[test]
     fn direct_praise_is_not_arbitrary_positive_text() {
         for s in ["Вера, ты молодец!", "Ты просто умничка!", "Молодец ❤️", "Ты супер!",

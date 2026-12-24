@@ -1,0 +1,184 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { renderer, until } = require('./webview2.cjs');
+
+const fixture = `
+    agent.settings = { model: { ctx_size: 8192, temperature: 0.3, top_p: 0.8, top_k: 20,
+      min_p: 0, repeat_penalty: 1.1, max_tokens: 0, use_external_server: false },
+      audio: {}, tts: {}, ui: {}, interface: { language: 'ru' } };
+    agent.tasks = []; agent.saves=[];
+    agent.profile.config = () => agent.settings;
+    agent.language = 'ru';
+    agent.profile.language = () => agent.language;
+    agent.profile.set_language = action => { agent.language=action.language; return agent.language; };
+    agent.profile.update_model = async action => {
+      agent.saves.push(JSON.parse(JSON.stringify(action.patch)));
+      await new Promise(resolve=>setTimeout(resolve,220));
+      Object.assign(agent.settings.model, action.patch);
+      return { restart_required: agent.settings.model.ctx_size!==8192, config: agent.settings };
+    };
+    agent.profile.heartbeat = () => agent.tasks;
+    agent.profile.save_heartbeat = action => { agent.tasks=action.tasks; return {status:'success',tasks:agent.tasks}; };
+`;
+function settingsApi(chat) {
+    const run=chat.evaluate;
+    const wait=(probe,message)=>until(()=>run(probe),message);
+    const click=selector=>run(`(() => {const e=document.querySelector(${JSON.stringify(selector)}); if(!e)throw new Error('Missing '+${JSON.stringify(selector)}); e.scrollIntoView({block:'nearest'}); e.click();return true})()`);
+    const page=async id=>{
+        if(!await run(`Boolean(document.querySelector('.settings-home-row[data-section="${id}"]'))`)) {
+            await click('.settings-home-button');
+            await wait(`Boolean(document.querySelector('.settings-home-row[data-section="${id}"]'))`,'overview');
+        }
+        await click(`.settings-home-row[data-section="${id}"]`);
+        await wait(`Boolean(document.querySelector('#settings-${id}.active'))`,id+' page');
+    };
+    const number=async(selector,value,blur=true)=>run(`(() => {
+        const node=document.querySelector(${JSON.stringify(selector)});
+        node.focus();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(node,${JSON.stringify(String(value))});
+        node.dispatchEvent(new Event('input',{bubbles:true}));
+        if(${blur})node.blur(); return true;
+    })()`);
+    const choose=async(selector,value)=>{
+        await click(selector);
+        await wait(`Boolean(document.querySelector('.settings-control-popup [data-value=' + ${JSON.stringify(JSON.stringify(String(value)))} + ']'))`,'option opened');
+        await click(`.settings-control-popup [data-value="${String(value)}"]`);
+    };
+    return {run,wait,click,page,number,choose};
+}
+
+test('overview, custom settings controls, autosave queue, restart, scheduling and responsive preferences',
+    { timeout: 85000 }, () => renderer(fixture, async (chat, app, widget) => {
+    const { run, wait, click, page, number, choose }=settingsApi(chat);
+    const screenshot=async name=>{
+      if(process.env.VERA_SETTINGS_PREVIEW!=='1') return;
+      await new Promise(resolve=>setTimeout(resolve,240));
+      const shot=await chat.command('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+      await fs.writeFile(path.join(app.directory,name+'.png'),Buffer.from(shot.data,'base64'));
+    };
+    await chat.command('Emulation.setDeviceMetricsOverride',{width:1240,height:850,deviceScaleFactor:1,mobile:false});
+    await wait(`Boolean(document.querySelector('button[title="Настройки"]:enabled'))`,'settings ready');
+    await click('button[title="Настройки"]');
+    await wait(`document.querySelectorAll('.settings-home-row').length===7`,'seven overview pages');
+    assert.equal(await run(`document.querySelectorAll('.vera-settings select,.settings-footer').length`),0);
+    await widget.evaluate(`window.veraDesktop.send('theme-updated','sakura');true`);
+    await wait(`document.documentElement.dataset.veraTheme==='sakura'`,'light theme');
+    await screenshot('home-light');
+    await page('appearance');
+    await screenshot('appearance-light');
+    await choose('#settings-language button[role=combobox]','en');
+    await wait(`document.documentElement.lang === 'en' && document.querySelector('.settings-intro h2').textContent === 'Appearance'`,'English applied');
+    await screenshot('appearance-en-light');
+    await choose('#settings-language button[role=combobox]','ru');
+    await wait(`document.documentElement.lang === 'ru'`,'Russian restored');
+    await page('chat');
+    await choose('#settings-chat-font button[role=combobox]','19');
+    await choose('#settings-chat-density button[role=combobox]','compact');
+    await click('#settings-chat-logs button[role=switch]');
+    await wait(`getComputedStyle(document.querySelector('.settings-preview-user')).fontSize === '19px'
+        && document.documentElement.dataset.veraChatDensity==='compact'
+        && document.querySelector('#settings-chat-logs button').getAttribute('aria-checked')==='true'`,'display applied');
+    assert.deepEqual(await run(`JSON.parse(localStorage.getItem('vera_interface_preferences_v1'))`),{fontSize:19,density:'compact',logsOnStart:true});
+    await screenshot('chat-light');
+
+    await number('.settings-search','Top-k',false);
+    await wait(`[...document.querySelectorAll('.settings-search-result')].some(x=>x.textContent.includes('Параметры генерации'))`,'search found generation');
+    await screenshot('search-light');
+    await click('.settings-search-result');
+    await wait(`document.querySelector('#settings-generation').open && Boolean(document.querySelector('#settings-model.active'))`,'search opened exact group');
+    const topK='#settings-generation input[max="1000"]';
+    await number(topK,32);
+    await wait(`window.testAgent.saves.length===1`,'committed blur triggers autosave');
+    await number('#settings-generation input[max="3"]',1.25);
+    await wait(`window.testAgent.settings.model.top_k===32 && window.testAgent.settings.model.repeat_penalty===1.25 &&
+         document.querySelector('[data-settings-save-state]').dataset.settingsSaveState==='saved'`,'edit during IPC persists on next save');
+    assert.equal(await run('window.testAgent.saves.length'),2);
+    await screenshot('model-generation-light');
+
+    await number('#settings-generation input[max="4096"]',100000);
+    await wait(`Boolean(document.querySelector('.settings-notice.error[role=alert]'))`,'invalid draft blocked');
+    assert.equal(await run('window.testAgent.saves.length'),2,'invalid value never written');
+    await number('#settings-generation input[max="4096"]',256);
+    await wait(`window.testAgent.settings.model.max_tokens===256`,'valid correction saved');
+    await number('#settings-model input[max="262144"]',16384);
+    await wait(`window.testAgent.settings.model.ctx_size===16384 && Boolean(document.querySelector('[data-settings-restart]'))`,'explicit restart action');
+    assert.equal(await run(`Boolean(document.querySelector('.vera-settings'))`),true,'no silent restart');
+    await screenshot('model-restart-light');
+
+    await page('voice');
+    await screenshot('voice-input-light');
+    await click('#settings-voice-output');
+    await screenshot('voice-output-light');
+    assert.equal(await run(`document.querySelectorAll('#settings-voice select').length`),0);
+    await page('general');
+    await screenshot('general-light');
+    await page('memory');
+    await screenshot('memory-light');
+    await page('automation');
+    await click('#settings-automation .settings-add-button');
+    await wait(`Boolean(document.querySelector('[data-task-create]'))`,'schedule draft');
+    assert.equal(await run(`document.querySelector('.settings-task-card [role=switch]').getAttribute('aria-checked')`),'false');
+    await number('.settings-task-card input[type=text]','Тестовое напоминание');
+    assert.equal(await run('window.testAgent.tasks.length'),0,'draft is not scheduled');
+    await click('[data-task-create]');
+    await wait(`window.testAgent.tasks.length===1 && window.testAgent.tasks[0].task_text==='Тестовое напоминание'`,'schedule autosaved after create');
+    assert.equal(await run('window.testAgent.tasks[0].notify_only'),true);
+    assert.equal(await run('window.testAgent.tasks[0].enabled'),false);
+    await screenshot('automation-light');
+
+    await click('.settings-close-button');
+    await wait(`!document.querySelector('.vera-settings') && Boolean(document.querySelector('.vera-workspace-log-panel'))`,'preferences active in chat');
+    await chat.command('Page.reload');
+    await wait(`Boolean(document.querySelector('.vera-workspace-log-panel')) && document.documentElement.dataset.veraChatDensity==='compact'`,'preferences survive reload');
+    assert.equal(await run(`getComputedStyle(document.documentElement).getPropertyValue('--vera-chat-font-size').trim()`),'19px');
+    await click('button[title="Настройки"]'); await wait(`Boolean(document.querySelector('.settings-home-row'))`,'overview reopened');
+    await page('chat');
+    assert.equal(await run(`document.querySelector('#settings-chat-font button[role=combobox]').dataset.value`),'19');
+    await widget.evaluate(`window.veraDesktop.send('theme-updated','obsidian');true`);
+    await wait(`document.documentElement.dataset.veraTheme==='obsidian'`,'dark theme');
+    await page('voice'); await screenshot('voice-dark');
+    await chat.command('Emulation.setDeviceMetricsOverride',{width:430,height:700,deviceScaleFactor:1,mobile:false});
+    await wait('innerWidth===430','narrow viewport');
+    assert.ok(await run(`(() => {const e=document.querySelector('.settings-content');return e.scrollWidth<=e.clientWidth+2 && document.querySelector('.settings-close-button').getBoundingClientRect().right<=innerWidth})()`));
+    await screenshot('voice-dark-narrow');
+    await page('appearance'); await screenshot('appearance-dark-narrow');
+    await chat.command('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await wait(`!document.querySelector('.vera-settings')`,'Escape closes settings');
+}));
+
+test('real Rust profile autosaves model and disabled reminder, close flushes pending edit', {timeout: 65000}, async()=>{
+    const http=require('node:http'), {once}=require('node:events');
+    const server=http.createServer((req,res)=>{
+        if(req.method==='GET' && req.url==='/v1/models') return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({data:[{id:'settings-fixture'}]}));
+        res.writeHead(404).end();
+    });
+    server.listen(0,'127.0.0.1'); await once(server,'listening');
+    try {
+        await renderer('',async(chat,app)=>{
+            const {run,wait,click,page,number}=settingsApi(chat);
+            await wait(`Boolean(document.querySelector('button[title="Настройки"]:enabled'))`,'settings ready');
+            await click('button[title="Настройки"]'); await wait(`Boolean(document.querySelector('.settings-home-row'))`,'overview');
+            await page('model'); await click('#settings-generation summary');
+            await number('#settings-generation input[max="4096"]',256);
+            await wait(`document.querySelector('[data-settings-save-state]').dataset.settingsSaveState==='saved'`,'confirmed native model save');
+            const configFile=path.join(app.directory,'Vera','data','config.json');
+            assert.equal(JSON.parse(await fs.readFile(configFile,'utf8')).model.max_tokens,256);
+            await page('automation');
+            await wait(`!document.querySelector('#settings-automation .settings-add-button').disabled`,'tasks loaded');
+            await click('#settings-automation .settings-add-button');
+            await number('.settings-task-card input[type=text]','Проверка сохранения');
+            await click('[data-task-create]');
+            await wait(`document.querySelector('[data-settings-save-state]').textContent.includes('Расписание сохранено')`,'native schedule confirmed');
+            const scheduleFile=path.join(app.directory,'Vera','data','heartbeat_tasks.json');
+            const task=JSON.parse(await fs.readFile(scheduleFile,'utf8')).find(row=>row.task_text==='Проверка сохранения');
+            assert.ok(task); assert.equal(task.notify_only,true); assert.equal(task.enabled,false);
+            await page('model'); await click('#settings-generation summary');
+            await number('#settings-generation input[max="4096"]',384,false);
+            await click('.settings-close-button'); await wait(`!document.querySelector('.vera-settings')`,'close flushes valid draft');
+            assert.equal(JSON.parse(await fs.readFile(configFile,'utf8')).model.max_tokens,384);
+        },{args:['--rust-chat'],environment:root=>({VERA_RUST_CHAT_PROFILE:root,
+          VERA_RUST_CHAT_URL:`http://127.0.0.1:${server.address().port}/v1`,VERA_RUST_CHAT_MODEL:'settings-fixture'})});
+    } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});

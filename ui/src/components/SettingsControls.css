@@ -1,0 +1,261 @@
+/* Select/toggle surfaces follow Vera's current palette, not OS accent colors. */
+.vera-settings .settings-control-select {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+}
+.vera-settings .settings-preference-row > .settings-control-select {
+    flex: 0 1 min(228px, 42%);
+    min-width: 108px;
+}
+.vera-settings .settings-control-trigger.audio-device-trigger {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    min-width: 0;
+    min-height: 36px;
+    gap: 10px;
+    padding: 7px 12px 7px 16px;
+    border: 1px solid var(--vera-border);
+    border-radius: 7px;
+    background: var(--vera-workspace-input-bg);
+    color: var(--vera-text);
+    cursor: pointer;
+    text-align: left;
+    line-height: 1.38;
+    font-size: 14px;
+    transition: background 130ms ease, border-color 130ms ease;
+}
+.vera-settings .settings-control-trigger:hover:not(:disabled),
+.vera-settings .settings-control-trigger[aria-expanded="true"] {
+    border-color: color-mix(in srgb, var(--vera-accent) 46%, var(--vera-border));
+    background: var(--vera-workspace-hover);
+}
+.vera-settings .settings-control-trigger[aria-invalid="true"] { border-color:#c56565; }
+.vera-settings .settings-control-trigger:focus-visible,
+.vera-settings .settings-control-switch:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--vera-accent) 80%, transparent);
+    outline-offset: 3px;
+}
+.vera-settings :is(.settings-control-trigger, .settings-control-switch):disabled {
+    opacity: .48;
+    cursor: not-allowed;
+}
+.settings-control-copy {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.settings-control-label {
+    color: inherit;
+    min-width: 0;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+}
+.settings-control-trigger .settings-control-label {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.settings-control-chevron {
+    flex: none;
+    color: var(--vera-muted);
+    transition: transform 120ms ease, color 120ms ease;
+}
+.settings-control-trigger[aria-expanded="true"] .settings-control-chevron {
+    transform: rotate(180deg);
+    color: var(--vera-text);
+}
+.settings-control-detail {
+    font-size: 12px;
+    line-height: 1.35;
+    font-weight: 400;
+    color: var(--vera-muted);
+    overflow-wrap: anywhere;
+}
+/* Rendered at the dialog level (not in the overflowing scroll pane).
+   The inline viewport coordinates are measured from the real button. */
+.settings-control-popup.audio-device-options {
+    position: fixed;
+    top: auto;
+    right: auto;
+    bottom: auto;
+    left: auto;
+    z-index: 210;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    min-width: 0;
+    padding: 4px;
+    border: 1px solid var(--vera-border-strong);
+    border-radius: 9px;
+    color: var(--vera-text);
+    background: var(--vera-panel-strong);
+    box-shadow: 0 10px 24px rgba(0,0,0,.24), 0 2px 6px rgba(0,0,0,.09);
+    scrollbar-width: thin;
+    scrollbar-color: var(--vera-border-strong) transparent;
+    -webkit-app-region: no-drag;
+}
+.light-mode .settings-control-popup {
+    box-shadow: 0 10px 24px rgba(38,26,22,.12), 0 2px 6px rgba(38,26,22,.06);
+}
+.settings-control-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 32px;
+    padding: 7px 10px;
+    font-size: 13px;
+    line-height: 1.35;
+    color: var(--vera-text);
+    border-radius: 5px;
+    cursor: pointer;
+    user-select: none;
+}
+.settings-control-option .settings-control-check { flex: 0 0 15px; color: var(--vera-accent); }
+.settings-control-option[aria-selected="true"] {
+    background: color-mix(in srgb, var(--vera-accent) 10%, var(--vera-panel-strong));
+}
+.settings-control-option.highlighted {
+    background: var(--vera-workspace-active);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--vera-accent) 28%, transparent);
+}
+.settings-control-option[aria-disabled="true"] { opacity: .43; cursor: not-allowed; }
+.vera-settings .settings-control-switch.settings-toggle-row {
+    min-height: 44px;
+    gap: 16px;
+    border: 0;
+    box-shadow: none;
+    background: transparent;
+    cursor: pointer;
+}
+.vera-settings .settings-control-switch.settings-toggle-row.compact {
+    display: inline-flex;
+    width: auto;
+    min-height: 26px;
+    padding: 3px;
+    border-radius: 7px;
+    justify-content: center;
+}
+.settings-control-track {
+    width: 36px;
+    height: 20px;
+    flex: 0 0 36px;
+    display: flex;
+    align-items: center;
+    border: 0;
+    border-radius: 999px;
+    padding: 2px;
+    background: color-mix(in srgb, var(--vera-text) 14%, var(--vera-bg));
+    transition: background 140ms ease, border-color 140ms ease;
+}
+.settings-control-thumb {
+    display: block;
+    width: 16px;
+    height: 16px;
+    flex: 0 0 16px;
+    border-radius: 50%;
+    transform: translateX(0);
+    background: var(--vera-muted);
+    transition: transform 150ms ease, background 140ms ease;
+}
+.settings-control-switch[aria-checked="true"] .settings-control-track {
+    background: var(--vera-accent);
+    border-color: var(--vera-accent);
+}
+.settings-control-switch[aria-checked="true"] .settings-control-thumb {
+    background: var(--vera-bg);
+    transform: translateX(16px);
+}
+.settings-control-switch:hover:not(:disabled) .settings-control-track {
+    filter: brightness(1.09);
+}
+@media (max-width: 420px) {
+    .vera-settings .settings-preference-row > .settings-control-select {
+        flex: 0 0 auto;
+        width: 100%;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .settings-control-trigger, .settings-control-chevron,
+    .settings-control-track, .settings-control-thumb { transition: none; }
+}
+/* Automation cards use the same setting-row primitive as the rest of the pages.
+   New tasks deliberately have an explicit creation action; ordinary edits are autosaved. */
+.vera-settings #settings-automation .settings-task-card {
+    display: block;
+    padding: 14px 16px;
+    background: transparent;
+    border-top: 1px solid var(--vera-border);
+}
+.vera-settings #settings-automation .settings-task-card.task-draft {
+    background: color-mix(in srgb, var(--vera-accent) 4%, var(--vera-bg));
+}
+.settings-task-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 4px;
+    min-width: 0;
+}
+.settings-task-title > strong {
+    min-width: 0;
+    font-size: 13px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.settings-task-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+}
+.settings-task-remove {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--vera-muted);
+}
+.settings-task-remove:hover {
+    background: color-mix(in srgb, #aa4b48 12%, var(--vera-bg));
+    color: #b85954;
+}
+.vera-settings #settings-automation .settings-task-card > .settings-row,
+.vera-settings #settings-automation .settings-task-mode > .settings-row {
+    min-height: 48px;
+    padding: 8px 0;
+    border: 0;
+}
+.vera-settings #settings-automation .settings-task-card > .settings-row + .settings-row,
+.vera-settings #settings-automation .settings-task-mode,
+.vera-settings #settings-automation .settings-task-mode + .settings-row {
+    border-top: 1px solid var(--vera-border);
+}
+.vera-settings #settings-automation .settings-task-mode { display: block; padding: 0; }
+.vera-settings #settings-automation .settings-task-text { width: 100%; padding: 8px 11px; }
+.settings-task-draft-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-top: 1px solid var(--vera-border);
+    padding-top: 12px;
+}
+.settings-task-draft-actions > span {
+    font-size: 12px;
+    color: var(--vera-muted);
+}
+@media (max-width: 480px) {
+    .settings-task-draft-actions { align-items: flex-start; flex-direction: column; }
+}

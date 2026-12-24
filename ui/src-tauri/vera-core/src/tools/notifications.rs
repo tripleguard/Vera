@@ -1,6 +1,6 @@
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, OnceLock},
+    sync::{Arc, Condvar, Mutex, OnceLock, atomic::{AtomicBool, Ordering}},
 };
 
 #[derive(Default)]
@@ -8,11 +8,19 @@ pub(crate) struct Notifications {
     sound: OnceLock<PathBuf>,
     app_id: OnceLock<&'static str>,
     alarm: Mutex<Option<Arc<Signal>>>,
+    english: AtomicBool,
 }
 
 type Signal = (Mutex<bool>, Condvar);
 
 impl Notifications {
+    pub fn set_language(&self, language: crate::Language) {
+        self.english.store(language.is_en(), Ordering::Relaxed);
+    }
+
+    fn text<'a>(&self, ru: &'a str, en: &'a str) -> &'a str {
+        if self.english.load(Ordering::Relaxed) { en } else { ru }
+    }
     pub fn configure(&self, sound: Option<PathBuf>, app_id: &'static str) {
         if let Some(sound) = sound.filter(|file| file.is_file()) {
             let _ = self.sound.set(sound);
@@ -31,13 +39,13 @@ impl Notifications {
                 platform::beep();
             }
         }
-        let title = if timer { "Таймер Vera завершён" } else { "Напоминание Vera" };
+        let title = if timer { self.text("Таймер Vera завершён", "Vera timer finished") } else { self.text("Напоминание Vera", "Vera reminder") };
         platform::show(title, message, app_id);
     }
 
     pub fn runtime_update(&self, message: &str) {
         if let Some(app_id) = self.app_id.get() {
-            platform::show("Доступно обновление llama.cpp", message, app_id);
+            platform::show(self.text("Доступно обновление llama.cpp", "llama.cpp update available"), message, app_id);
         }
     }
 

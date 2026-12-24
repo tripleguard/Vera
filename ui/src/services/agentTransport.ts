@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { Channel, invoke } from '@tauri-apps/api/core';
 export interface AgentConnection {
     readonly connected: boolean;
@@ -32,7 +33,7 @@ export async function attachmentImage(attachment: AttachmentRef, full = false): 
 
 export async function veraFetch(input: RequestInfo, init: RequestInit = {}): Promise<Response> {
     const url = new URL(input instanceof Request ? input.url : input, api);
-    if (url.origin !== api) return Response.json({ error: 'Адрес не относится к Vera' }, { status: 400 });
+    if (url.origin !== api) return Response.json({ error: tr("Адрес не относится к Vera") }, { status: 400 });
     const method = init.method ?? (input instanceof Request ? input.method : 'GET');
     if (method === 'GET' && url.pathname === '/api/runtime-info') return Response.json(runtime());
     if (url.pathname === '/api/llama-device' || url.pathname === '/api/llama-update' || url.pathname === '/api/llama-update/install') {
@@ -45,7 +46,7 @@ export async function veraFetch(input: RequestInfo, init: RequestInit = {}): Pro
                 action = { type: 'runtime_release', cuda };
             } else if (method === 'POST' && url.pathname.endsWith('/install') && typeof init.body === 'string') {
                 action = { type: 'install_runtime_release', cuda, tag: JSON.parse(init.body).tag };
-            } else return Response.json({ error: 'Неподдерживаемая операция обновления' }, { status: 405 });
+            } else return Response.json({ error: tr("Неподдерживаемая операция обновления") }, { status: 405 });
             return Response.json(await invoke('agent_task', { action }));
         } catch (error) {
             return Response.json({ status: 'error', error: describeError(error) }, { status: 400 });
@@ -64,7 +65,7 @@ export async function veraFetch(input: RequestInfo, init: RequestInit = {}): Pro
                     ? { action: method === 'PATCH' ? 'set_profile' : 'delete_profile', key: id, value: body.value }
                     : { action: method === 'PATCH' ? 'update_fact' : 'delete_fact', id, pinned: body.pinned, category: body.category, text: body.text };
             } else {
-                return Response.json({ error: 'Неподдерживаемая операция памяти' }, { status: 405 });
+                return Response.json({ error: tr("Неподдерживаемая операция памяти") }, { status: 405 });
             }
             return Response.json(await invoke('agent_profile', { action: { type: 'memory', operation } }));
         } catch (error) {
@@ -82,13 +83,13 @@ export async function veraFetch(input: RequestInfo, init: RequestInit = {}): Pro
     }
     if (method === 'POST' && url.pathname === '/api/upload') {
         try {
-            if (!(init.body instanceof FormData)) throw new Error('Ожидается вложение.');
+            if (!(init.body instanceof FormData)) throw new Error(tr("Ожидается вложение."));
             const file = init.body.get('file');
             if (!(file instanceof File) || file.size === 0 || file.size > 20 * 1024 * 1024) {
-                throw new Error('Поддерживаются непустые вложения до 20 МиБ.');
+                throw new Error(tr("Поддерживаются непустые вложения до 20 МиБ."));
             }
             const name = new TextEncoder().encode(file.name);
-            if (!name.length || name.length > 512) throw new Error('Укажите допустимое имя файла.');
+            if (!name.length || name.length > 512) throw new Error(tr("Укажите допустимое имя файла."));
             const headers = new Headers({ 'x-vera-name': btoa(String.fromCharCode(...name)) });
             const mode = init.body.get('image_mode');
             if (typeof mode === 'string' && mode !== 'default') headers.set('x-vera-image-mode', mode);
@@ -115,7 +116,7 @@ export async function veraFetch(input: RequestInfo, init: RequestInit = {}): Pro
                     }));
                 }
             }
-            return Response.json({ error: 'Действие доступно в обычном режиме Vera' }, { status: 501 });
+            return Response.json({ error: tr("Действие доступно в обычном режиме Vera") }, { status: 501 });
         } catch (error) {
             return Response.json({ error: describeError(error) }, { status: 400 });
         }
@@ -127,7 +128,7 @@ export async function veraFetch(input: RequestInfo, init: RequestInit = {}): Pro
             else if (method === 'POST' && typeof init.body === 'string') {
                 const payload = JSON.parse(init.body);
                 action = { type: 'save_heartbeat', tasks: Array.isArray(payload) ? payload : payload.tasks };
-            } else return Response.json({ error: 'Неподдерживаемая операция расписания' }, { status: 405 });
+            } else return Response.json({ error: tr("Неподдерживаемая операция расписания") }, { status: 405 });
             const tasks = await invoke('agent_profile', { action });
             return Response.json(tasks);
         } catch (error) {
@@ -152,7 +153,7 @@ export async function veraFetch(input: RequestInfo, init: RequestInit = {}): Pro
                         silence_timeout: body.silence_timeout,
                         tts: body.tts,
                     }, image_mode: body.attachments?.image_mode };
-            } else return Response.json({ error: 'Неподдерживаемая операция настроек' }, { status: 405 });
+            } else return Response.json({ error: tr("Неподдерживаемая операция настроек") }, { status: 405 });
             const result = await invoke('agent_profile', { action });
             init.signal?.throwIfAborted();
             return Response.json(result);
@@ -163,7 +164,7 @@ export async function veraFetch(input: RequestInfo, init: RequestInit = {}): Pro
     }
 
     const parts = url.pathname.match(/^\/api\/sessions(?:\/([^/]+)(\/messages)?)?$/);
-    if (!parts) return Response.json({ error: 'Действие доступно в обычном режиме Vera' }, { status: 501 });
+    if (!parts) return Response.json({ error: tr("Действие доступно в обычном режиме Vera") }, { status: 501 });
     const id = parts[1] && decodeURIComponent(parts[1]);
     let action: Record<string, unknown>;
     if (method === 'GET' && !id) {
@@ -174,7 +175,7 @@ export async function veraFetch(input: RequestInfo, init: RequestInit = {}): Pro
         const value = url.searchParams.get('before_id');
         const before = value === null ? null : Number(value);
         if (before !== null && (!Number.isSafeInteger(before) || before <= 0)) {
-            return Response.json({ error: 'Некорректный курсор истории' }, { status: 400 });
+            return Response.json({ error: tr("Некорректный курсор истории") }, { status: 400 });
         }
         action = { type: 'messages', session_id: id, before_id: before };
     } else if (method === 'GET' && id) {
@@ -184,7 +185,7 @@ export async function veraFetch(input: RequestInfo, init: RequestInit = {}): Pro
     } else if (method === 'DELETE' && id && !parts[2]) {
         action = { type: 'delete', session_id: id };
     } else {
-        return Response.json({ error: 'Неподдерживаемая операция сессии' }, { status: 405 });
+        return Response.json({ error: tr("Неподдерживаемая операция сессии") }, { status: 405 });
     }
     try {
         init.signal?.throwIfAborted();
@@ -241,7 +242,7 @@ export function connectAgent(handlers: AgentHandlers, reconnectMs: number): () =
                     void invoke('agent_task', { action: { type: 'browser_reply', owner: id, request_id, reply: {
                         code: reply.code, tabId: reply.tabId, title: reply.title, url: reply.url,
                         text: reply.text, error: reply.error,
-                    } } }).catch(error => console.warn('Ответ встроенного браузера не принят.', error));
+                    } } }).catch(error => console.warn(tr("Ответ встроенного браузера не принят."), error));
                     return;
                 }
                 if (message.type !== 'command' && message.type !== 'cancel') return;

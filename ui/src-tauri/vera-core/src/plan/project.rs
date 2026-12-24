@@ -5,10 +5,21 @@ use crate::{
     Tool,
 };
 
+// mkdir is a preparatory step unless the request itself is for a directory.
+pub(crate) fn folder_only(text: &str) -> bool {
+    let w = crate::tools::words_outside_quotes(text);
+    let mut tokens = w.iter().map(String::as_str).skip_while(|s| matches!(*s,
+        "мне" | "пожалуйста" | "please"));
+    matches!(tokens.next(), Some("создай" | "создайте" | "сделай" | "create" | "make"))
+        && matches!(tokens.find(|s| !matches!(*s, "a" | "new" | "the" | "мне" | "новую" | "новый" | "пожалуйста")),
+            Some("папку" | "каталог" | "директорию" | "folder" | "directory"))
+        && !tokens.any(|s| ["файл","напиш","реализ","добав","созда","сдела","затем","потом","код","скрипт","write","create","file","code","script","then","implement","add"].iter().any(|stem| s.starts_with(stem)))
+}
+
 pub(crate) fn stages(text: &str, intent: &Intent, fresh: bool) -> Vec<Stage> {
     let mut steps = Vec::new();
     if intent.write {
-        let (edit, paths) = targets(text);
+        let (edit, paths) = if folder_only(text) { (false, vec![]) } else { targets(text) };
         if edit && !fresh {
             if paths.is_empty() {
                 steps.push(Stage::Project);
@@ -209,6 +220,7 @@ mod tests {
         );
         let mut p = Plan {
             project_id: None,
+            language: crate::Language::Ru,
             goal: prompt.into(),
             root: None,
             stages: steps,

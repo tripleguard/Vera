@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { configureRustChat } from './agentTransport';
@@ -98,7 +99,7 @@ export async function initDesktop(): Promise<void> {
             const { importLegacyDesktop } = await import('./legacyImport');
             await importLegacyDesktop();
         } catch (error) {
-            console.error('Не удалось импортировать данные старой Vera:', error);
+            console.error(tr("Не удалось импортировать данные старой Vera:"), error);
         }
     }
 }

@@ -1,3 +1,4 @@
+import { tr } from "../services/i18n";
 import { getCategoryLabel, type MemoryFact, type MemoryPayload } from '../services/memory';
 
 export type Point = { x: number; y: number };
@@ -59,7 +60,7 @@ export function indexMemory(memory: MemoryPayload) {
             }
         }
     }
-    return { entries, groups, related, profile, total: entries.length + profile.length, name: memory.profile['имя']?.trim() || 'Обо мне' };
+    return { entries, groups, related, profile, total: entries.length + profile.length, name: memory.profile['имя']?.trim() || tr("Обо мне") };
 }
 
 export function layoutGraph(index: ReturnType<typeof indexMemory>, query: string, hidden: Set<string>, pinned: boolean, linked: boolean, distance: number) {
@@ -69,7 +70,7 @@ export function layoutGraph(index: ReturnType<typeof indexMemory>, query: string
         (!linked || related.has(e.id)) && (!search || normalize([e.label, e.text, groups.get(e.group)?.label].join(' ')).includes(search)));
     const visible = filtered.slice(0, limit);
     const profile = !pinned && !linked ? index.profile.filter(([key, text]) =>
-        !search || normalize([key, text, 'Профиль', 'Обо мне', name].join(' ')).includes(search)) : [];
+        !search || normalize([key, text, tr("Профиль"), tr("Обо мне"), name].join(' ')).includes(search)) : [];
     const root: GraphNode = { id: 'root', kind: 'root', group: '', label: name, degree: 0, x: 0, y: 0 };
     const nodes = [root];
     const edges: Edge[] = [];

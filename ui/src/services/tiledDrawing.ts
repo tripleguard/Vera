@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 // Allocate pixels only where a stroke exists; keep the original drawing resolution.
 const TILE_SIZE = 512;
 const PREFIX = 'vera-tiles:1:';
@@ -8,14 +9,14 @@ function loadImage(source: string): Promise<HTMLImageElement> {
     return new Promise((resolve, reject) => {
         const image = new Image();
         image.onload = () => resolve(image);
-        image.onerror = () => reject(new Error('Не удалось прочитать рисунок'));
+        image.onerror = () => reject(new Error(tr("Не удалось прочитать рисунок")));
         image.src = source;
     });
 }
 
 function encode(canvas: HTMLCanvasElement): Promise<string> {
     return new Promise((resolve, reject) => canvas.toBlob(blob => {
-        if (!blob) { reject(new Error('Не удалось сохранить рисунок')); return; }
+        if (!blob) { reject(new Error(tr("Не удалось сохранить рисунок"))); return; }
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result));
         reader.onerror = () => reject(reader.error);
@@ -113,12 +114,12 @@ export class TiledDrawing {
             if (source.startsWith(PREFIX)) {
                 const stored = JSON.parse(source.slice(PREFIX.length));
                 if (!Array.isArray(stored.tiles) || !Number.isSafeInteger(stored.width) || !Number.isSafeInteger(stored.height)
-                    || stored.width <= 0 || stored.height <= 0) throw new Error('Повреждён рисунок');
+                    || stored.width <= 0 || stored.height <= 0) throw new Error(tr("Повреждён рисунок"));
                 next.resize(stored.width, stored.height);
                 for (const [x, y, data] of stored.tiles) {
                     if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) || x < 0 || y < 0
                         || x * TILE_SIZE >= stored.width || y * TILE_SIZE >= stored.height
-                        || typeof data !== 'string' || !data.startsWith('data:image/png;base64,')) throw new Error('Повреждён фрагмент рисунка');
+                        || typeof data !== 'string' || !data.startsWith('data:image/png;base64,')) throw new Error(tr("Повреждён фрагмент рисунка"));
                     const image = await loadImage(data);
                     const tile = next.tile(x, y);
                     tile.canvas.getContext('2d')!.drawImage(image, 0, 0);

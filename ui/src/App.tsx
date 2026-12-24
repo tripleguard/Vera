@@ -1,10 +1,14 @@
-import { SettingsGlyph, type SettingsSection } from './components/SettingsGlyph';
+import { SettingsHome, SettingsSearch, settingsCatalog } from './components/SettingsRail';
+import { SettingsSelect, SettingsSwitch } from './components/SettingsControls';
+import { useInterfacePreferences, setInterfacePreference } from './services/interfacePreferences';
 import { SkillGlyph } from './components/SkillGlyph';
 import { VeraWordmark } from './components/VeraWordmark';
+import { tr, fmt, intlLocale, useVeraLocale, setVeraLocale, type VeraLocale } from './services/i18n';
+import { WorkspaceLogPanel, type LogEntry } from './components/WorkspaceLogPanel';
 import { WorkspaceFileMenu, WorkspaceFileNameDialog, type WorkspaceFileMenuPosition, type WorkspaceFileTarget } from './components/WorkspaceFileMenu';
 import { useSyncExternalStore, useEffect, useState, useRef, useCallback, useMemo, useLayoutEffect, useId, memo, lazy, Suspense, type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Zap, X, ExternalLink, FolderOpen, FileText, FileStack, FilePlus2, Mic, MicOff, ArrowUp, Check, ChevronDown, ChevronRight, Pin, Trash2, Search, Plus, Save, PanelRight, PanelLeft, Volume2, Globe2, Minus, Maximize2, Minimize2, TerminalSquare, UploadCloud, Folder, File as FileIcon, RefreshCw, BookOpen, Wrench, Settings, Square } from 'lucide-react';
+import { ArrowLeft, Menu, X, ExternalLink, FolderOpen, FileText, FileStack, FilePlus2, Mic, MicOff, ArrowUp, Check, ChevronDown, ChevronRight, Pin, Trash2, Search, Plus, Save, PanelRight, PanelLeft, Volume2, Globe2, Minus, Maximize2, Minimize2, TerminalSquare, UploadCloud, Folder, File as FileIcon, RefreshCw, BookOpen, Wrench, Settings, Square } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { version as appVersion } from '../package.json';
 import { attachmentImage, connectAgent, type AgentConnection, veraFetch, WORKSPACE_DIRECTORY_STORAGE_KEY, type AttachmentRef } from './services/agentTransport';
@@ -35,21 +39,21 @@ const WORKSPACE_MIN_CHAT_WIDTH = 300;
 const WORKSPACE_PANEL_WIDTH_PROPERTY = '--vera-workspace-panel-width';
 const WORKSPACE_FILE_DRAG_TYPE = 'application/x-vera-workspace-file';
 const IMAGE_MODE_OPTIONS = [
-    { value: 'auto', label: 'Авто', description: 'Изображение для vision-модели, OCR для текстовой' },
-    { value: 'ocr', label: 'Только текст — OCR', description: 'Прочитать надписи средствами Windows' },
-    { value: 'vision', label: 'Изображение — vision', description: 'Передать картинку модели без OCR' },
-    { value: 'both', label: 'Изображение и OCR', description: 'Картинка и отдельно распознанные надписи' },
+    { value: 'auto', get label() { return tr("Авто") }, get description() { return tr("Изображение для vision-модели, OCR для текстовой") } },
+    { value: 'ocr', get label() { return tr("Только текст — OCR") }, get description() { return tr("Прочитать надписи средствами Windows") } },
+    { value: 'vision', get label() { return tr("Изображение — vision") }, get description() { return tr("Передать картинку модели без OCR") } },
+    { value: 'both', get label() { return tr("Изображение и OCR") }, get description() { return tr("Картинка и отдельно распознанные надписи") } },
 ];
 const THINKING_LEVELS = [
-    { value: 'auto', label: 'Авто', description: 'Без размышлений' },
-    { value: 'low', label: 'Минимум', description: 'До 768 токенов' },
-    { value: 'medium', label: 'Среднее', description: 'До 1024 токенов' },
-    { value: 'high', label: 'Высокое', description: 'До 2048 токенов' },
+    { value: 'auto', get label() { return tr("Авто") }, get description() { return tr("Без размышлений") } },
+    { value: 'low', get label() { return tr("Минимум") }, get description() { return tr("До 768 токенов") } },
+    { value: 'medium', get label() { return tr("Среднее") }, get description() { return tr("До 1024 токенов") } },
+    { value: 'high', get label() { return tr("Высокое") }, get description() { return tr("До 2048 токенов") } },
 ];
 const VISION_SUPPORT_OPTIONS = [
-    { value: 'auto', label: 'Определять автоматически', description: 'По проектору или сведениям сервера' },
-    { value: 'disabled', label: 'Текстовая модель', description: 'Надписи на картинках доступны через OCR' },
-    { value: 'enabled', label: 'Модель поддерживает изображения', description: 'Для серверов без сведений о возможностях' },
+    { value: 'auto', get label() { return tr("Определять автоматически") }, get description() { return tr("По проектору или сведениям сервера") } },
+    { value: 'disabled', get label() { return tr("Текстовая модель") }, get description() { return tr("Надписи на картинках доступны через OCR") } },
+    { value: 'enabled', get label() { return tr("Модель поддерживает изображения") }, get description() { return tr("Для серверов без сведений о возможностях") } },
 ];
 
 type WorkspacePanelMode = 'files' | 'terminal' | 'browser';
@@ -85,56 +89,56 @@ type ParsedMessage = {
 };
 
 const TOOL_ACTIVITY_LABELS: Record<string, string> = {
-    project_context: 'Проверяет окружение проекта',
-    project_terminal: 'Работает в терминале проекта',
-    preview_click: 'Проверяет кнопку сайта',
-    project_write: 'Записывает файл проекта',
-    project_mkdir: 'Создаёт папку проекта',
-    preview_site: 'Проверяет сайт в браузере',
-    powershell: 'Выполняет команду PowerShell',
-    web_search: 'Ищет в интернете',
-    browser: 'Работает во встроенном браузере',
-    reminders: 'Обновляет напоминания и таймеры',
-    heartbeat: 'Обновляет периодические задачи',
-    power: 'Управляет питанием',
-    system_sound: 'Управляет звуком',
-    window: 'Управляет окнами',
-    recycle_bin: 'Работает с корзиной',
-    create_presentation: 'Создаёт презентацию',
-    create_document: 'Создаёт документ',
-    create_source: 'Создаёт исходный файл',
-    run_source: 'Выполняет Python-файл',
-    check_source: 'Проверяет синтаксис',
-    code_interpreter: 'Выполняет код',
-    read_document: 'Читает документ',
-    memory_save: 'Сохраняет в память',
-    memory_search: 'Ищет в памяти',
-    calculator: 'Вычисляет',
-    read_text_file: 'Читает текстовый файл',
-    create_text_file: 'Создаёт текстовый файл',
-    recognize_image_text: 'Распознаёт текст на изображении',
-    find_local_path: 'Проверяет путь',
-    open_local_path: 'Открывает файл или папку',
-    search_apps: 'Ищет приложение',
-    search_local_files: 'Ищет локальные файлы',
-    resolve_alias: 'Проверяет алиас',
-    weather: 'Получает погоду',
-    currency: 'Проверяет курс валют',
-    extract_web_page: 'Читает страницу',
-    telegram: 'Работает с Telegram',
-    open_app: 'Открывает приложение',
-    close_app: 'Закрывает приложение',
-    manage_files: 'Работает с файлами',
+    get project_context() { return tr("Проверяет окружение проекта") },
+    get project_terminal() { return tr("Работает в терминале проекта") },
+    get preview_click() { return tr("Проверяет кнопку сайта") },
+    get project_write() { return tr("Записывает файл проекта") },
+    get project_mkdir() { return tr("Создаёт папку проекта") },
+    get preview_site() { return tr("Проверяет сайт в браузере") },
+    get powershell() { return tr("Выполняет команду PowerShell") },
+    get web_search() { return tr("Ищет в интернете") },
+    get browser() { return tr("Работает во встроенном браузере") },
+    get reminders() { return tr("Обновляет напоминания и таймеры") },
+    get heartbeat() { return tr("Обновляет периодические задачи") },
+    get power() { return tr("Управляет питанием") },
+    get system_sound() { return tr("Управляет звуком") },
+    get window() { return tr("Управляет окнами") },
+    get recycle_bin() { return tr("Работает с корзиной") },
+    get create_presentation() { return tr("Создаёт презентацию") },
+    get create_document() { return tr("Создаёт документ") },
+    get create_source() { return tr("Создаёт исходный файл") },
+    get run_source() { return tr("Выполняет Python-файл") },
+    get check_source() { return tr("Проверяет синтаксис") },
+    get code_interpreter() { return tr("Выполняет код") },
+    get read_document() { return tr("Читает документ") },
+    get memory_save() { return tr("Сохраняет в память") },
+    get memory_search() { return tr("Ищет в памяти") },
+    get calculator() { return tr("Вычисляет") },
+    get read_text_file() { return tr("Читает текстовый файл") },
+    get create_text_file() { return tr("Создаёт текстовый файл") },
+    get recognize_image_text() { return tr("Распознаёт текст на изображении") },
+    get find_local_path() { return tr("Проверяет путь") },
+    get open_local_path() { return tr("Открывает файл или папку") },
+    get search_apps() { return tr("Ищет приложение") },
+    get search_local_files() { return tr("Ищет локальные файлы") },
+    get resolve_alias() { return tr("Проверяет алиас") },
+    get weather() { return tr("Получает погоду") },
+    get currency() { return tr("Проверяет курс валют") },
+    get extract_web_page() { return tr("Читает страницу") },
+    get telegram() { return tr("Работает с Telegram") },
+    get open_app() { return tr("Открывает приложение") },
+    get close_app() { return tr("Закрывает приложение") },
+    get manage_files() { return tr("Работает с файлами") },
 };
 
 function getToolActivityLabel(toolName: string): string {
-    return TOOL_ACTIVITY_LABELS[toolName] || `Выполняет: ${toolName.replace(/_/g, ' ')}`;
+    return TOOL_ACTIVITY_LABELS[toolName] || fmt("Выполняет: {0}", [toolName.replace(/_/g, ' ')]);
 }
 
 async function loadSkillCatalog(signal?: AbortSignal): Promise<SkillEntry[]> {
     const response = await veraFetch('/api/skills', { signal });
     const payload = await response.json();
-    if (!response.ok) throw new Error(payload?.error || 'Не удалось загрузить навыки.');
+    if (!response.ok) throw new Error(payload?.error || tr("Не удалось загрузить навыки."));
     return Array.isArray(payload?.skills) ? payload.skills : [];
 }
 
@@ -189,9 +193,9 @@ function getDomain(url: string): string {
 }
 
 function getFileExtension(fileName: string | undefined): string {
-    if (!fileName) return 'ФАЙЛ';
+    if (!fileName) return tr("ФАЙЛ");
     const parts = fileName.split('.');
-    if (parts.length < 2) return 'ФАЙЛ';
+    if (parts.length < 2) return tr("ФАЙЛ");
     return parts[parts.length - 1].toUpperCase();
 }
 
@@ -218,9 +222,9 @@ function isImageFile(file: File): boolean {
 
 function formatFileSize(bytes: number | undefined): string {
     if (!bytes || bytes <= 0) return '';
-    if (bytes < 1024) return `${bytes} Б`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} КБ`;
-    return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} МБ`;
+    if (bytes < 1024) return fmt("{0} Б", [bytes]);
+    if (bytes < 1024 * 1024) return fmt("{0} КБ", [(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)]);
+    return fmt("{0} МБ", [(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)]);
 }
 
 interface AudioDeviceSelector {
@@ -279,9 +283,9 @@ function CodeBlock({ code, language, isLightMode }: { code: string, language: st
                         ? 'hover:bg-gray-200 text-gray-600'
                         : 'hover:bg-white/10 text-white/70'
                         }`}
-                    title="Скопировать код"
+                    title={tr("Скопировать код")}
                 >
-                    {copied ? 'Скопировано' : 'Копировать'}
+                    {copied ? tr("Скопировано") : tr("Копировать")}
                 </button>
             </div>
             <pre className={`m-0 p-3 overflow-x-auto text-[13px] leading-relaxed ${isLightMode ? 'text-gray-800' : 'text-gray-100'}`}>
@@ -351,10 +355,10 @@ function AssistantMessageText({ text, isLightMode }: { text: string, isLightMode
 }
 
 function formatProcessingDuration(ms: number): string {
-    if (ms < 1000) return 'менее 1 сек';
+    if (ms < 1000) return tr("менее 1 сек");
     const seconds = Math.round(ms / 1000);
     const minutes = Math.floor(seconds / 60);
-    return minutes ? `${minutes} мин ${seconds % 60} сек` : `${seconds} сек`;
+    return minutes ? fmt("{0} мин {1} сек", [minutes, seconds % 60]) : fmt("{0} сек", [seconds]);
 }
 
 function ThinkingBlock({ thoughts, streaming, durationMs }: {
@@ -368,9 +372,9 @@ function ThinkingBlock({ thoughts, streaming, durationMs }: {
     const prefix = streaming && body.length < 48
         ? body.trimStart().replace(/^(?:#{1,6}[ \t]+)?(?:\*{1,2}|_{1,2})?/, '').toLowerCase() : null;
     if (!body.trim() || (prefix !== null && 'thinking process'.startsWith(prefix))) return null;
-    const label = streaming ? 'Думает…' : durationMs === undefined
-        ? 'Ход мысли'
-        : `Обработка заняла ${formatProcessingDuration(durationMs)}`;
+    const label = streaming ? tr("Думает…") : durationMs === undefined
+        ? tr("Ход мысли")
+        : fmt("Обработка заняла {0}", [formatProcessingDuration(durationMs)]);
 
     return (
         <div className="reasoning-disclosure">
@@ -399,39 +403,6 @@ function ThinkingBlock({ thoughts, streaming, durationMs }: {
                 {isExpanded ? body : null}
             </div>
         </div>
-    );
-}
-
-function SettingsToggle({
-    checked,
-    disabled,
-    onChange,
-    label,
-    description,
-}: {
-    checked: boolean;
-    disabled?: boolean;
-    onChange: (checked: boolean) => void;
-    label: string;
-    description?: string;
-}) {
-    return (
-        <button
-            type="button"
-            role="switch"
-            aria-checked={checked}
-            disabled={disabled}
-            onClick={() => onChange(!checked)}
-            className={`settings-toggle-row ${checked ? 'active' : ''}`}
-        >
-            <span className="settings-toggle-copy">
-                <strong>{label}</strong>
-                {description && <span>{description}</span>}
-            </span>
-            <span className="settings-switch" aria-hidden="true">
-                <span className="settings-switch-thumb" />
-            </span>
-        </button>
     );
 }
 
@@ -554,12 +525,24 @@ function SettingsChoiceMenu({
     );
 }
 
+function PreferenceGroup({ title, description, id, children }: { title: string; description?: string; id?: string; children: ReactNode }) {
+    return <section className="settings-page-section" id={id}>
+        <div className="settings-group-heading"><h3>{title}</h3>{description && <p>{description}</p>}</div>
+        <div className="settings-page-card">{children}</div>
+    </section>;
+}
+
+function PreferenceRow({ label, description, children, id, stack = false }: {
+    label: string; description?: string; children: ReactNode; id?: string; stack?: boolean;
+}) {
+    return <div id={id} className={`settings-row${stack ? ' settings-row-stack' : ''}`}>
+        <div className="settings-row-copy"><strong>{label}</strong>{description && <small>{description}</small>}</div>
+        <div className="settings-row-control">{children}</div>
+    </div>;
+}
+
 function AudioDeviceMenu({
-    devices,
-    value,
-    systemLabel,
-    disabled,
-    onChange,
+    devices, value, systemLabel, disabled, onChange,
 }: {
     devices: AudioDeviceInfo[];
     value?: AudioDeviceSelector | null;
@@ -567,74 +550,23 @@ function AudioDeviceMenu({
     disabled?: boolean;
     onChange: (selector: AudioDeviceSelector | null) => void;
 }) {
-    const { open, setOpen, rootRef } = useDropdownMenu();
-    const selected = value
-        ? devices.find(device => (
-            device.name === value.name && device.host_api === value.host_api
-        )) || value
-        : null;
-
-    const choose = (selector: AudioDeviceSelector | null) => {
-        onChange(selector);
-        setOpen(false);
-    };
-
-    return (
-        <div className={`audio-device-menu ${open ? 'open' : ''}`} ref={rootRef}>
-            <button
-                type="button"
-                className="audio-device-trigger"
-                aria-haspopup="listbox"
-                aria-expanded={open}
-                disabled={disabled}
-                onClick={() => setOpen(current => !current)}
-            >
-                <span className="audio-device-trigger-copy">
-                    <strong>{selected?.name || systemLabel}</strong>
-                    <span>{selected ? selected.host_api : 'Автоматический выбор Windows'}</span>
-                </span>
-                <ChevronDown size={16} />
-            </button>
-            {open && (
-                <div className="audio-device-options" role="listbox">
-                    <button
-                        type="button"
-                        role="option"
-                        aria-selected={!value}
-                        className={!value ? 'selected' : ''}
-                        onClick={() => choose(null)}
-                    >
-                        <span className="audio-device-option-main">
-                            <strong>{systemLabel}</strong>
-                            <span>Следовать настройкам Windows</span>
-                        </span>
-                    </button>
-                    {devices.map(device => {
-                        const isSelected = value?.name === device.name
-                            && value?.host_api === device.host_api;
-                        return (
-                            <button
-                                key={`${device.host_api}:${device.index}`}
-                                type="button"
-                                role="option"
-                                aria-selected={isSelected}
-                                className={isSelected ? 'selected' : ''}
-                                onClick={() => choose({ name: device.name, host_api: device.host_api })}
-                            >
-                                <span className="audio-device-option-main">
-                                    <strong>{device.name}</strong>
-                                    <span>
-                                        {device.host_api} · {Math.round(device.default_samplerate / 1000)} кГц
-                                        {device.is_default ? ' · системное' : ''}
-                                    </span>
-                                </span>
-                            </button>
-                        );
-                    })}
-                </div>
-            )}
-        </div>
-    );
+    const key = (item: AudioDeviceSelector) => JSON.stringify([item.name, item.host_api]);
+    const choices = [
+        { value: '', label: systemLabel, description: tr("Следовать настройкам Windows") },
+        ...devices.map(device => ({
+            value: key(device), label: device.name,
+            description: `${device.host_api} · ${Math.round(device.default_samplerate / 1000)} ${tr("кГц")}${device.is_default ? tr(" · системное") : ''}`,
+        })),
+    ];
+    if (value && !choices.some(option => option.value === key(value))) {
+        choices.push({ value: key(value), label: value.name, description: tr("Устройство сейчас недоступно") });
+    }
+    return <SettingsSelect className="audio-device-menu" ariaLabel={systemLabel}
+        options={choices} value={value ? key(value) : ''} disabled={disabled}
+        onChange={next => {
+            if (!next) onChange(null);
+            else { const [name, host_api] = JSON.parse(next); onChange({ name, host_api }); }
+        }}/>;
 }
 
 function SettingsModal({
@@ -652,8 +584,16 @@ function SettingsModal({
     initialSection?: string;
     pendingLlama?: string;
 }) {
+    const { locale, t, saving: languageSaving, saveError: languageSaveError } = useVeraLocale();
+    const interfacePreferences = useInterfacePreferences();
+    function updatePreference<K extends keyof typeof interfacePreferences>(key: K, value: (typeof interfacePreferences)[K]) {
+        try { setInterfacePreference(key, value); }
+        catch { setMessage(t('Ошибка сохранения параметра интерфейса.', 'Could not save interface preference.')); }
+    }
     const [config, setConfig] = useState<any>(null);
     const [tasks, setTasks] = useState<any[]>([]);
+    const [tasksLoaded, setTasksLoaded] = useState(false);
+    const savedTaskIds = useRef(new Set<string>());
     const [memory, setMemory] = useState<MemoryPayload | null>(null);
     const [settingsRuntimeInfo, setSettingsRuntimeInfo] = useState<RuntimeInfo | null>(null);
     const [imageCapability, setImageCapability] = useState<{ vision: boolean | null; warning?: string } | null>(null);
@@ -680,39 +620,49 @@ function SettingsModal({
     const promptDirty = promptSettings !== null && (
         promptDraft !== promptSettings.content || promptCustom !== promptSettings.is_custom
     );
-    const [activeSettingsSection, setActiveSettingsSection] = useState('appearance');
+    const [activeSettingsSection, setActiveSettingsSection] = useState('home');
+    const [settingsTarget, setSettingsTarget] = useState<string | null>(null);
     const [widgetVisible, setWidgetVisibleState] = useState(true);
     const [widgetAutonomy, setWidgetAutonomy] = useState(false);
     const [widgetAutonomySaving, setWidgetAutonomySaving] = useState(false);
     const settingsContentRef = useRef<HTMLDivElement>(null);
     const settingsDialogRef = useRef<HTMLDivElement>(null);
     const closeButtonRef = useRef<HTMLButtonElement>(null);
-    const closeSettingsRef = useRef(onClose);
-    const unsavedSettingsRef = useRef(false);
+
     const savingSettingsRef = useRef(false);
-    closeSettingsRef.current = onClose;
-    savingSettingsRef.current = loading;
-    unsavedSettingsRef.current = configDirty || tasksDirty || promptDirty;
+    const revisions = useRef({ config: 0, tasks: 0, prompt: 0 });
+    const blockedRevisions = useRef<Partial<Record<'config' | 'tasks' | 'prompt', number>>>({});
+    const [savingDomain, setSavingDomain] = useState<'config' | 'tasks' | 'prompt' | null>(null);
+    const [saveIssue, setSaveIssue] = useState<{ domain: 'config' | 'tasks' | 'prompt'; text: string } | null>(null);
+    const [savedNotice, setSavedNotice] = useState('');
+    const [editingControl, setEditingControl] = useState(false);
+    const [restartPending, setRestartPending] = useState(false);
+    const runtimePerformance = useRef('balanced');
+    const [draftTaskId, setDraftTaskId] = useState<string | null>(null);
+    const liveDraftId = useRef<string | null>(null);
+    liveDraftId.current = draftTaskId;
+    const [retryEpoch, setRetryEpoch] = useState(0);
+    const saveLatest = useRef<(domain: 'config' | 'tasks' | 'prompt') => Promise<boolean>>(async () => false);
+    const closeAction = useRef<() => Promise<void>>(async () => {});
 
-    const settingsSections = ([
-        { id: 'appearance', label: 'Оформление' },
-        { id: 'memory', label: 'Память' },
-        { id: 'general', label: 'Общие' },
-        { id: 'model', label: 'Модель' },
-        { id: 'voice', label: 'Голос' },
-        { id: 'automation', label: 'Автоматизация' },
-    ] satisfies { id: SettingsSection; label: string }[]).filter(section => ['appearance', 'memory', 'general', 'model', 'voice'].includes(section.id));
-
-    const goToSettingsSection = (sectionId: string) => {
+    const sectionInfo = settingsCatalog(t).flatMap(group => group.sections).find(section => section.id === activeSettingsSection);
+    const goToSettingsSection = (sectionId: string, target?: string) => {
         setActiveSettingsSection(sectionId);
+        setSettingsTarget(target ?? null);
         if (settingsContentRef.current) settingsContentRef.current.scrollTop = 0;
     };
 
-    const closeSettings = () => {
-        if (loading) return;
-        if ((configDirty || tasksDirty || promptDirty) && !window.confirm('Есть несохранённые изменения. Закрыть настройки без сохранения?')) return;
-        onClose();
-    };
+    useLayoutEffect(() => {
+        if (!settingsTarget || !isOpen) return;
+        const el = document.getElementById(settingsTarget);
+        if (el && settingsContentRef.current?.contains(el)) {
+            if (el instanceof HTMLDetailsElement) el.open = true;
+            el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+        }
+        setSettingsTarget(null);
+    }, [activeSettingsSection, settingsTarget, isOpen]);
+
+    const closeSettings = () => { void closeAction.current(); };
 
     const loadPromptSettings = useCallback(async (signal?: AbortSignal) => {
         setPromptLoading(true);
@@ -721,7 +671,7 @@ function SettingsModal({
         try {
             const response = await veraFetch('/api/system-prompt', { signal });
             const data = await response.json();
-            if (!response.ok) throw new Error(data.error || 'Не удалось загрузить промпт.');
+            if (!response.ok) throw new Error(data.error || tr("Не удалось загрузить промпт."));
             if (signal?.aborted) return;
             setPromptSettings(data);
             setPromptDraft(data.content);
@@ -765,9 +715,7 @@ function SettingsModal({
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
                 event.preventDefault();
-                if (savingSettingsRef.current) return;
-                if (unsavedSettingsRef.current && !window.confirm('Есть несохранённые изменения. Закрыть настройки без сохранения?')) return;
-                closeSettingsRef.current();
+                void closeAction.current();
             } else if (event.key === 'Tab' && settingsDialogRef.current) {
                 const controls = Array.from(settingsDialogRef.current.querySelectorAll<HTMLElement>(
                     'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -793,11 +741,21 @@ function SettingsModal({
 
     useEffect(() => {
         if (isOpen) {
-            setActiveSettingsSection(initialSection || 'appearance');
+            setActiveSettingsSection(initialSection || 'home');
+            setSettingsTarget(null);
             setMessage('');
             setConfigLoaded(false);
             setConfigDirty(false);
+            setSaveIssue(null);
+            setSavedNotice('');
+            setEditingControl(false);
+            setDraftTaskId(null);
+            blockedRevisions.current = {};
+            revisions.current = { config: 0, tasks: 0, prompt: 0 };
             setTasksDirty(false);
+            setTasksLoaded(false);
+            setTasks([]);
+            savedTaskIds.current.clear();
             setConfig({ model: {}, audio: {}, tts: {} });
             setSettingsRuntimeInfo(null);
             setAudioDevices(null);
@@ -817,7 +775,7 @@ function SettingsModal({
                     const normalizedConfig = {
                         ...cfgData,
                         ...({
-                            activation_word: cfgData?.activation_word ?? 'Вера',
+                            activation_word: cfgData?.activation_word ?? tr("Вера"),
                             silence_timeout: cfgData?.silence_timeout ?? 2,
                         }),
                         audio: {
@@ -834,9 +792,12 @@ function SettingsModal({
                         },
                     };
                     initialDevice.current = normalizedConfig.model?.device;
+                    if (!restartPending) runtimePerformance.current = normalizedConfig.ui?.performance_mode || 'balanced';
                     setConfig(normalizedConfig);
                     setConfigLoaded(true);
                     setTasks(Array.isArray(tasksData) ? tasksData : []);
+                    setTasksLoaded(Array.isArray(tasksData));
+                    savedTaskIds.current = new Set(Array.isArray(tasksData) ? tasksData.map(task => task.id) : []);
                     setMemory({
                         profile: memoryData?.profile || {},
                         facts: Array.isArray(memoryData?.facts) ? memoryData.facts : [],
@@ -850,7 +811,7 @@ function SettingsModal({
                     setWidgetVisibleState(currentWidgetVisible !== false);
                     setProfileDrafts(memoryData?.profile || {});
                 })
-                .catch(err => setMessage('Ошибка загрузки настроек: ' + err.message));
+                .catch(err => setMessage(tr("Ошибка загрузки настроек: ") + err.message));
         }
     }, [initialSection, isOpen]);
 
@@ -905,14 +866,12 @@ function SettingsModal({
         return () => { cancelled = true; };
     }, [isOpen, activeSettingsSection, configLoaded, config?.model?.use_external_server]);
 
-    if (!isOpen) return null;
-
     const device = config?.model?.device || 'auto';
     const manual = customDevice || !['auto', 'none', 'vulkan', 'cuda'].includes(device);
     const missingCuda = !config?.model?.use_external_server && device === 'cuda' && initialDevice.current !== 'cuda' && (!accelerator?.installed || !accelerator.driver);
     const cudaAction = async () => {
         setCudaBusy(true);
-        setCudaMessage(cudaPackage ? 'Скачиваю и проверяю файлы CUDA…' : 'Проверяю совместимые версии…');
+        setCudaMessage(cudaPackage ? tr("Скачиваю и проверяю файлы CUDA…") : tr("Проверяю совместимые версии…"));
         try {
             const response = await veraFetch('/api/llama-update' +
                 (cudaPackage ? '/install' : '') + '?engine=cuda', cudaPackage ? {
@@ -920,20 +879,20 @@ function SettingsModal({
                 body: JSON.stringify({ tag: cudaPackage.tag })
             } : {});
             const result: LlamaUpdateInfo = await response.json();
-            if (!response.ok || result.status === 'error') throw new Error(result.error || 'Не удалось получить CUDA.');
+            if (!response.ok || result.status === 'error') throw new Error(result.error || tr("Не удалось получить CUDA."));
             if (result.installed) {
                 setAccelerator(previous => previous && { ...previous, installed: true });
                 setCudaPackage(null);
-                setCudaMessage('CUDA установлена. Для применения сохраните выбор и перезапустите Веру.');
+                setCudaMessage(tr("CUDA установлена. Для применения сохраните выбор и перезапустите Веру."));
             } else if (result.update_available) {
                 if (!result.latest?.tag || typeof result.latest.bytes !== 'number' || result.latest.bytes <= 0) {
-                    throw new Error('В релизе CUDA отсутствуют данные о загрузке.');
+                    throw new Error(tr("В релизе CUDA отсутствуют данные о загрузке."));
                 }
                 setCudaPackage({ tag: result.latest.tag, bytes: result.latest.bytes });
-                setCudaMessage('Доступна сборка ' + result.latest.tag + '.');
+                setCudaMessage(tr("Доступна сборка ") + result.latest.tag + '.');
             } else {
                 setCudaPackage(null);
-                setCudaMessage(noLlamaUpdateMessage(result, 'llama.cpp для CUDA'));
+                setCudaMessage(noLlamaUpdateMessage(result, tr("llama.cpp для CUDA")));
             }
         } catch (error) {
             setCudaPackage(null);
@@ -945,85 +904,152 @@ function SettingsModal({
     const llamaCppRawVersion = String(settingsRuntimeInfo?.llama_cpp?.raw || '').split('\n')[0].trim();
     const llamaCppVersionLabel = typeof llamaCppBuild === 'number' && Number.isFinite(llamaCppBuild)
         ? `b${llamaCppBuild}`
-        : (llamaCppRawVersion || (settingsRuntimeInfo ? 'Не определена' : 'Проверяю...'));
+        : (llamaCppRawVersion || (settingsRuntimeInfo ? tr("Не определена") : tr("Проверяю...")));
 
-    const handleSave = async () => {
-        const numericDrafts = [
-            config?.silence_timeout,
-            config?.model?.ctx_size,
-            config?.model?.temperature,
-            config?.model?.top_p,
-            config?.tts?.volume,
-            config?.tts?.speed,
-            config?.tts?.total_steps,
+    type SaveDomain = 'config' | 'tasks' | 'prompt';
+    const markChanged = (domain: 'config' | 'tasks') => {
+        revisions.current[domain] += 1;
+        setSaveIssue(issue => issue?.domain === domain ? null : issue);
+        setSavedNotice('');
+        if (domain === 'config') setConfigDirty(true);
+        else setTasksDirty(true);
+    };
+
+    const validateTask = (task: any) => Boolean(task.task_text?.trim())
+        && (task.recurring === 'interval'
+            ? Number.isInteger(task.interval_minutes) && task.interval_minutes >= 1 && task.interval_minutes <= 43200
+            : /^(?:[01]?[0-9]|2[0-3]):[0-5][0-9]$/.test(task.time || ''));
+
+    const validateConfig = () => {
+        if (!configLoaded) return t('Настройки ещё загружаются.', 'Settings are still loading.');
+        const fields = [
+            [config?.silence_timeout, 0, 3600], [config?.model?.ctx_size, 1024, 262144],
+            [config?.model?.temperature, 0, 5], [config?.model?.top_p, 0, 1],
+            [config?.model?.max_tokens, 0, 4096], [config?.model?.top_k, 0, 1000],
+            [config?.model?.min_p, 0, 1], [config?.model?.repeat_penalty, .1, 3],
+            [config?.model?.threads, 0, 256], [config?.model?.threads_batch, 0, 256],
+            [config?.tts?.volume, 0, 100], [config?.tts?.speed, .7, 2], [config?.tts?.total_steps, 1, 10],
         ];
-        if (numericDrafts.includes('')) {
-            setMessage('Заполните очищенные числовые поля.');
-            return;
+        if (fields.some(([value, min, max]) => value != null && (value === '' ||
+                !Number.isFinite(Number(value)) || Number(value) < Number(min) || Number(value) > Number(max)))) {
+            return t('Проверьте числовые поля: значение должно попадать в указанный диапазон.', 'Check numeric fields: values must be within the stated range.');
         }
-        if (!configLoaded) {
-            setMessage('Настройки агента пока недоступны. Дождитесь подключения к серверу.');
-            return;
+        if (missingCuda || cudaBusy) return t('Завершите подготовку CUDA или выберите другой движок.', 'Complete CUDA setup or choose another engine.');
+        return '';
+    };
+
+    // Serialize background saves. A response never clears edits made after dispatch.
+    const saveDomain = async (domain: SaveDomain): Promise<boolean> => {
+        if (savingSettingsRef.current) return false;
+        const rev = revisions.current[domain];
+        const issue = domain === 'config' ? validateConfig()
+            : domain === 'tasks' ? (!tasksLoaded || tasks.filter(task => task.id !== draftTaskId).some(task => !validateTask(task))
+                ? t('Проверьте текст, время и интервал расписания (1–43200 минут).', 'Check the schedule text, time, and interval (1–43200 minutes).') : '')
+            : (!promptDraft.trim() || promptDraft.length > (promptSettings?.max_chars ?? 16000)
+                ? t('Инструкции должны содержать текст и укладываться в лимит.', 'Instructions must contain text and fit the character limit.') : '');
+        if (issue) {
+            blockedRevisions.current[domain] = rev;
+            setSaveIssue({ domain, text: issue });
+            return false;
         }
-        if (promptDirty && (!promptDraft.trim() || promptDraft.length > (promptSettings?.max_chars ?? 16000))) {
-            setMessage('Ошибка: промпт должен содержать текст и укладываться в лимит символов.');
-            return;
-        }
+        savingSettingsRef.current = true;
         setLoading(true);
+        setSavingDomain(domain);
+        setSaveIssue(issue => issue?.domain === domain ? null : issue);
+        setSavedNotice('');
         try {
-            let restart = configDirty;
-            if (promptDirty) {
+            if (domain === 'config') {
+                const response = await veraFetch('/api/config', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(config),
+                });
+                const saved = await response.json();
+                if (!response.ok) throw new Error(saved.error || t('Не удалось сохранить настройки.', 'Could not save settings.'));
+                const resourceMode = config?.ui?.performance_mode || 'balanced';
+                setRestartPending(saved.restart_required === true || resourceMode !== runtimePerformance.current);
+                if (revisions.current.config === rev) setConfigDirty(false);
+            } else if (domain === 'tasks') {
+                const snapshot = tasks.filter(task => task.id !== draftTaskId);
+                const response = await veraFetch('/api/heartbeat-tasks', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ tasks: snapshot }),
+                });
+                const saved = await response.json();
+                if (!response.ok) throw new Error(saved.error || t('Не удалось сохранить расписание.', 'Could not save the schedule.'));
+                const persistedTasks = Array.isArray(saved) ? saved : saved.tasks;
+                if (!Array.isArray(persistedTasks)) throw new Error(t('Сервер не подтвердил сохранение расписания.', 'The schedule save was not confirmed.'));
+                savedTaskIds.current = new Set(persistedTasks.map(task => task.id));
+                if (revisions.current.tasks === rev) {
+                    setTasks(previous => [...persistedTasks, ...previous.filter(task => task.id === liveDraftId.current)]);
+                    setTasksDirty(false);
+                }
+            } else {
                 const response = await veraFetch('/api/system-prompt', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ content: promptCustom ? promptDraft : null }),
                 });
-                const data = await response.json();
-                if (!response.ok) throw new Error(data.error || 'Не удалось сохранить промпт.');
-                setPromptSettings(data);
-                setPromptDraft(data.content);
-                setPromptCustom(data.is_custom);
-            }
-            if (configDirty) {
-                const response = await veraFetch('/api/config', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(config)
-                });
-                {
-                    const saved = await response.json();
-                    if (!response.ok) throw new Error(saved.error || 'Не удалось сохранить настройки.');
-                    restart = saved.restart_required === true;
+                const saved = await response.json();
+                if (!response.ok) throw new Error(saved.error || t('Не удалось сохранить инструкции.', 'Could not save instructions.'));
+                setPromptSettings(saved);
+                if (revisions.current.prompt === rev) {
+                    setPromptDraft(saved.content);
+                    setPromptCustom(saved.is_custom);
                 }
-                setConfigDirty(false);
             }
-            if (tasksDirty) {
-                const response = await veraFetch('/api/heartbeat-tasks', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ tasks: tasks })
-                });
-                if (!response.ok) throw new Error(`Сервер не сохранил задачи (HTTP ${response.status}).`);
-                setTasksDirty(false);
-            }
+            delete blockedRevisions.current[domain];
+            setSavedNotice(domain === 'tasks' ? t('Расписание сохранено', 'Schedule saved')
+                : domain === 'prompt' ? t('Инструкции применены', 'Instructions applied')
+                    : t('Изменения сохранены', 'Changes saved'));
+            return true;
+        } catch (error) {
+            blockedRevisions.current[domain] = rev;
+            setSaveIssue({ domain, text: error instanceof Error ? error.message : String(error) });
+            return false;
+        } finally {
+            savingSettingsRef.current = false;
             setLoading(false);
-            if (restart) {
-                setMessage('Настройки сохранены. Приложение перезапустится для их применения.');
-                window.setTimeout(() => {
-                    onClose();
-                    if (ipcRenderer) ipcRenderer.send('restart-app');
-                    else window.location.reload();
-                }, 400);
-            } else {
-                setMessage(configDirty ? 'Настройки сохранены.' :
-                    promptDirty ? 'Промпт сохранён. Применится со следующего запроса.' : 'Задачи сохранены.');
-            }
-
-        } catch (err: any) {
-            setMessage('Ошибка сохранения: ' + err.message);
-            setLoading(false);
+            setSavingDomain(null);
         }
     };
+
+    saveLatest.current = saveDomain;
+    // Debounce committed controls, not incomplete focused text fields or a new
+    // schedule draft. Prompt edits require their own local Apply action.
+    useEffect(() => {
+        if (!isOpen || !configLoaded || loading || editingControl) return;
+        const domain = configDirty && blockedRevisions.current.config !== revisions.current.config && !missingCuda && !cudaBusy
+            ? 'config' : tasksDirty && blockedRevisions.current.tasks !== revisions.current.tasks ? 'tasks' : null;
+        if (!domain) return;
+        const timer = window.setTimeout(() => { void saveLatest.current(domain); }, 550);
+        return () => window.clearTimeout(timer);
+    }, [isOpen, configLoaded, config, configDirty, tasks, tasksDirty, draftTaskId, loading, editingControl, missingCuda, cudaBusy, retryEpoch]);
+
+    useEffect(() => {
+        if (!savedNotice) return;
+        const timer = window.setTimeout(() => setSavedNotice(''), 1800);
+        return () => window.clearTimeout(timer);
+    }, [savedNotice]);
+
+    closeAction.current = async () => {
+        if (savingSettingsRef.current || languageSaving || applyingAudio || widgetAutonomySaving || cudaBusy || testingAudio) return;
+        const before = { ...revisions.current };
+        const beforeDraft = liveDraftId.current;
+        const configOk = !configDirty || await saveDomain('config');
+        const tasksOk = !tasksDirty || await saveDomain('tasks');
+        if (before.config !== revisions.current.config || before.tasks !== revisions.current.tasks ||
+            before.prompt !== revisions.current.prompt || beforeDraft !== liveDraftId.current) return;
+        if ((!configOk || !tasksOk || promptDirty || draftTaskId) &&
+            !window.confirm(t('Остались несохранённые изменения. Закрыть настройки без них?', 'Some edits are still unsaved. Leave settings without them?'))) return;
+        onClose();
+    };
+
+    function restartForSettings() {
+        if (loading || configDirty || tasksDirty || promptDirty || draftTaskId) return;
+        if (!window.confirm(t('Перезапустить Веру, чтобы применить новую конфигурацию модели?', 'Restart Vera to apply the new model configuration?'))) return;
+        onClose();
+        if (ipcRenderer) ipcRenderer.send('restart-app');
+        else window.location.reload();
+    }
 
     const handleChange = (section: string, field: string, value: any, type: string, markDirty = true) => {
         let val = value;
@@ -1047,7 +1073,7 @@ function SettingsModal({
             }
             return newConfig;
         });
-        if (markDirty) setConfigDirty(true);
+        if (markDirty) markChanged('config');
     };
 
     const applyWidgetVisibility = async (visible: boolean) => {
@@ -1062,7 +1088,7 @@ function SettingsModal({
             setWidgetVisibleState(result?.visible !== false);
         } catch (error: any) {
             setWidgetVisibleState(previous);
-            setMessage(`Не удалось изменить видимость виджета: ${error.message}`);
+            setMessage(fmt("Не удалось изменить видимость виджета: {0}", [error.message]));
         }
     };
 
@@ -1072,7 +1098,7 @@ function SettingsModal({
         try {
             setWidgetAutonomy(await ipcRenderer.invoke<boolean>('set-widget-autonomy', enabled));
         } catch (error) {
-            setMessage(`Не удалось изменить активность мини-Веры: ${String(error)}`);
+            setMessage(fmt("Не удалось изменить активность мини-Веры: {0}", [String(error)]));
         } finally {
             setWidgetAutonomySaving(false);
         }
@@ -1083,17 +1109,22 @@ function SettingsModal({
         const pad = (n: number) => n.toString().padStart(2, '0');
         const created_at = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}-${pad(now.getMinutes())}`;
 
+        if (draftTaskId) return;
+        const id = crypto.randomUUID();
+        setDraftTaskId(id);
         setTasks(prev => [...prev, {
-            task_text: "Новая задача",
+            task_text: '',
             time: "12:00",
             recurring: "daily",
             created_at: created_at,
             last_run: null,
-            enabled: true,
+            enabled: false,
+            notify_only: true,
             target_date: null,
-            interval_minutes: 0
+            interval_minutes: 0,
+            id
         }]);
-        setTasksDirty(true);
+        setSavedNotice('');
     };
 
     const handleTaskChange = (index: number, field: string, value: any) => {
@@ -1102,13 +1133,26 @@ function SettingsModal({
             newTasks[index] = { ...newTasks[index], [field]: value };
             return newTasks;
         });
-        setTasksDirty(true);
+        if (tasks[index]?.id !== draftTaskId) markChanged('tasks');
     };
 
     const handleRemoveTask = (index: number) => {
-        setTasks(prev => prev.filter((_, i) => i !== index));
-        setTasksDirty(true);
+        const id = tasks[index]?.id;
+        setTasks(prev => prev.filter((_task, i) => i !== index));
+        if (id === draftTaskId) setDraftTaskId(null);
+        else markChanged('tasks');
     };
+
+    const commitTaskDraft = () => {
+        const draft = tasks.find(task => task.id === draftTaskId);
+        if (!draft || !validateTask(draft)) {
+            setMessage(t('Укажите текст задачи, время и интервал.', 'Enter task text, time and repeat interval.'));
+            return;
+        }
+        setMessage('');
+        setDraftTaskId(null);
+        markChanged('tasks');
+    };;
 
     const handleToggleFactPin = async (fact: MemoryFact) => {
         const nextPinned = !fact.pinned;
@@ -1123,7 +1167,7 @@ function SettingsModal({
                 body: JSON.stringify({ pinned: nextPinned }),
             });
         } catch (err: any) {
-            setMessage('Ошибка памяти: ' + err.message);
+            setMessage(tr("Ошибка памяти: ") + err.message);
             setMemory(prev => prev ? {
                 ...prev,
                 facts: prev.facts.map(item => item.id === fact.id ? { ...item, pinned: fact.pinned } : item),
@@ -1142,7 +1186,7 @@ function SettingsModal({
                 method: 'DELETE',
             });
         } catch (err: any) {
-            setMessage('Ошибка памяти: ' + err.message);
+            setMessage(tr("Ошибка памяти: ") + err.message);
             setMemory(previous);
         }
     };
@@ -1161,7 +1205,7 @@ function SettingsModal({
     const handleSaveProfileField = async (key: string) => {
         const value = (profileDrafts[key] || '').trim();
         if (!value) {
-            setMessage('Поле профиля не может быть пустым.');
+            setMessage(tr("Поле профиля не может быть пустым."));
             return;
         }
 
@@ -1178,7 +1222,7 @@ function SettingsModal({
                 body: JSON.stringify({ value }),
             });
         } catch (err: any) {
-            setMessage('Ошибка профиля: ' + err.message);
+            setMessage(tr("Ошибка профиля: ") + err.message);
             setMemory(prev => prev ? { ...prev, profile: previousProfile } : prev);
             setProfileDrafts(previousProfile);
         }
@@ -1203,7 +1247,7 @@ function SettingsModal({
                 method: 'DELETE',
             });
         } catch (err: any) {
-            setMessage('Ошибка профиля: ' + err.message);
+            setMessage(tr("Ошибка профиля: ") + err.message);
             setMemory(prev => prev ? { ...prev, profile: previousProfile } : prev);
             setProfileDrafts(previousProfile);
         }
@@ -1236,20 +1280,20 @@ function SettingsModal({
                 body: JSON.stringify({ kind, device: selector }),
             });
             const payload = await response.json();
-            if (!response.ok) throw new Error(payload?.error || 'Устройство не применено');
+            if (!response.ok) throw new Error(payload?.error || tr("Устройство не применено"));
             setAudioDevices(current => current ? {
                 ...current,
                 selected: { ...current.selected, [kind]: selector },
                 active: { ...current.active, [kind]: payload.active },
             } : current);
-            const label = payload.active?.name || (kind === 'input' ? 'системный микрофон' : 'системный выход');
+            const label = payload.active?.name || (kind === 'input' ? tr("системный микрофон") : tr("системный выход"));
             setAudioTest({
                 kind,
-                text: payload.warning || `${kind === 'input' ? 'Микрофон' : 'Выход'} переключён: ${label}`,
+                text: payload.warning || fmt("{0} переключён: {1}", [kind === 'input' ? tr("Микрофон") : tr("Выход"), label]),
             });
         } catch (error: any) {
             handleChange('audio', field, previous, 'object', false);
-            setAudioTest({ kind, text: `Ошибка: ${error.message}` });
+            setAudioTest({ kind, text: fmt("Ошибка: {0}", [error.message]) });
         } finally {
             setApplyingAudio(null);
         }
@@ -1263,19 +1307,21 @@ function SettingsModal({
                 method: 'POST',
             });
             const payload = await response.json();
-            if (!response.ok) throw new Error(payload?.error || 'Проверка не выполнена');
+            if (!response.ok) throw new Error(payload?.error || tr("Проверка не выполнена"));
             const text = kind === 'input'
                 ? (payload.signal_detected
-                    ? `Микрофон работает · пик ${Math.round(Number(payload.peak || 0) * 100)}%`
-                    : 'Сигнал не обнаружен. Скажите что-нибудь громче и повторите проверку.')
-                : 'Тестовая фраза отправлена на выбранное устройство.';
+                    ? fmt("Микрофон работает · пик {0}%", [Math.round(Number(payload.peak || 0) * 100)])
+                    : tr("Сигнал не обнаружен. Скажите что-нибудь громче и повторите проверку."))
+                : tr("Тестовая фраза отправлена на выбранное устройство.");
             setAudioTest({ kind, text });
         } catch (error: any) {
-            setAudioTest({ kind, text: `Ошибка: ${error.message}` });
+            setAudioTest({ kind, text: fmt("Ошибка: {0}", [error.message]) });
         } finally {
             setTestingAudio(null);
         }
     };
+
+    if (!isOpen) return null;
 
     return (
         <div className="settings-overlay absolute inset-0 flex items-center justify-center text-[var(--vera-text)]">
@@ -1287,90 +1333,147 @@ function SettingsModal({
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                className="vera-settings w-full h-full flex flex-col overflow-hidden"
+                className="vera-settings settings-workspace w-full h-full flex flex-col overflow-hidden"
             >
-                {/* Header */}
-                <div className="settings-header flex items-center justify-between px-5 border-b no-drag-region">
-                    <div className="text-lg font-medium flex items-center gap-2">
-                        Vera
+                <header className="settings-header settings-topbar no-drag-region">
+                    <div className="settings-breadcrumb">
+                        {activeSettingsSection === 'home'
+                            ? <div className="settings-top-title"><strong>Vera</strong><ChevronRight size={14} aria-hidden="true"/><span>{t('Настройки','Settings')}</span></div>
+                            : <>
+                                <button type="button" className="settings-home-button" onClick={() => goToSettingsSection('home')}
+                                    title={t('Все настройки', 'All settings')} aria-label={t('Все настройки', 'All settings')}><ArrowLeft size={17}/><span>{t('Настройки','Settings')}</span></button>
+                                <ChevronRight className="settings-breadcrumb-separator" size={14} aria-hidden="true"/>
+                                <SettingsSelect className="settings-section-jump" ariaLabel={t('Раздел настроек','Settings section')}
+                                    value={activeSettingsSection} options={settingsCatalog(t).flatMap(group => group.sections.map(section => ({value:section.id,label:section.label})))}
+                                    onChange={id => goToSettingsSection(id)}/>
+                            </>}
                     </div>
-                    <button ref={closeButtonRef} onClick={closeSettings} aria-label="Закрыть настройки" className="settings-close-button">
-                        <X size={20} />
-                    </button>
-                </div>
-
+                    <div className="settings-top-actions">
+                        <SettingsSearch onSelect={goToSettingsSection} localModel={!config?.model?.use_external_server}/>
+                        <button ref={closeButtonRef} onClick={closeSettings} type="button"
+                            disabled={loading || languageSaving || !!applyingAudio || widgetAutonomySaving || cudaBusy || !!testingAudio}
+                            aria-label={tr("Закрыть настройки")} title={tr("Закрыть настройки")} className="settings-close-button"><X size={19}/></button>
+                    </div>
+                </header>
                 <div className="settings-layout min-h-0 flex-1 no-drag-region">
-                    <aside className="settings-nav">
-                        <div className="settings-nav-label">Разделы</div>
-                        {settingsSections.map(({ id, label }) => (
-                            <button
-                                key={id}
-                                type="button"
-                                onClick={() => goToSettingsSection(id)}
-                                aria-current={activeSettingsSection === id ? 'page' : undefined}
-                                className={`settings-nav-item ${activeSettingsSection === id ? 'active' : ''}`}
-                            >
-                                <SettingsGlyph section={id} />
-                                <span>{label}</span>
-                            </button>
-                        ))}
-                    </aside>
-
-                    {/* Body (Scrollable fields) */}
-                    <div ref={settingsContentRef} className="settings-content flex-1 overflow-y-auto p-6 space-y-8">
+                    <div ref={settingsContentRef} className="settings-content flex-1 overflow-y-auto"
+                        onFocusCapture={event => {
+                            if (event.target instanceof HTMLInputElement && ['text','number','time','date'].includes(event.target.type)
+                                    && event.target.closest('#settings-model,#settings-general,#settings-voice,#settings-automation')) setEditingControl(true);
+                        }}
+                        onBlurCapture={event => {
+                            if (event.target instanceof HTMLInputElement) setEditingControl(false);
+                        }}
+                        onKeyDownCapture={event => {
+                            if (event.key === 'Enter' && event.target instanceof HTMLInputElement && ['text','number','time','date'].includes(event.target.type)) {
+                                event.preventDefault();
+                                event.target.blur();
+                            }
+                        }}>
                     {!config ? (
                         <div className="flex h-32 items-center justify-center opacity-50">
-                            Загрузка...
+                            {tr("Загрузка...")}
                         </div>
                     ) : (
                         <div className="space-y-6">
                             <header className="settings-intro">
-                                <h2 id="vera-settings-title">Настройки</h2>
-                                <p>{({
-                                    appearance: 'Выберите цветовую тему для чата и рабочих панелей.',
-                                    memory: 'Просматривайте и редактируйте то, что Вера о вас помнит.',
-                                    general: 'Настройте поведение приложения и мини-Веры.',
-                                    model: 'Выберите модель и укажите, какие ресурсы она может использовать.',
-                                    voice: 'Настройте микрофон, распознавание речи и озвучивание ответов.',
-                                    automation: 'Управляйте расписанием и повторяющимися задачами.',
-                                } as Record<string, string>)[activeSettingsSection]}</p>
+                                <h2 id="vera-settings-title">{activeSettingsSection === 'home' ? t('Настройки','Settings') : sectionInfo?.label}</h2>
+                                <p>{activeSettingsSection === 'home' ? t('Управляйте приложением и настройками своего агента.', 'Manage your application and agent preferences.') : sectionInfo?.description}</p>
                             </header>
+                            {restartPending && <div className="settings-notice restart">
+                                <div><strong>{t('Изменения вступят в силу после перезапуска', 'Restart to apply changes')}</strong>
+                                    <small>{t('Конфигурация уже сохранена. Перезапустите Веру, когда будет удобно.', 'Your configuration is saved. Restart Vera when convenient.')}</small></div>
+                                <button type="button" data-settings-restart onClick={restartForSettings}
+                                    disabled={loading || configDirty || tasksDirty || promptDirty || !!draftTaskId} className="settings-action-button"><RefreshCw size={14}/>{t('Перезапустить', 'Restart')}</button>
+                            </div>}
+                            {saveIssue && <div className="settings-notice error" role="alert">
+                                <div><strong>{t('Не удалось применить изменения', 'Could not apply changes')}</strong><small>{saveIssue.text}</small></div>
+                                <button type="button" disabled={loading} className="settings-action-button" onClick={() => {
+                                    delete blockedRevisions.current[saveIssue.domain];
+                                    setSaveIssue(null);
+                                    if (saveIssue.domain === 'prompt') void saveLatest.current('prompt');
+                                    else setRetryEpoch(value => value + 1);
+                                }}>{t('Повторить', 'Retry')}</button>
+                            </div>}
+                            {message && <div className="settings-notice error" role="status"><small>{message}</small><button type="button" aria-label={t('Закрыть уведомление','Dismiss notice')} onClick={() => setMessage('')}><X size={14}/></button></div>}
+                            <div className="settings-save-state" data-settings-save-state={savingDomain ? 'saving' : saveIssue ? 'error' : configDirty || tasksDirty ? 'pending' : savedNotice ? 'saved' : 'idle'} role="status" aria-live="polite">
+                                {savingDomain ? t('Применяю изменения…', 'Applying changes…') : configDirty || tasksDirty
+                                    ? t('Изменения ожидают сохранения', 'Changes pending') : savedNotice}
+                            </div>
+                            {activeSettingsSection === 'home' && <SettingsHome onSelect={goToSettingsSection}/>}
                             <section id="settings-appearance" className={`settings-anchor ${activeSettingsSection === 'appearance' ? 'active' : ''}`}>
-                                <h3 className="settings-section-title">Оформление</h3>
-                                <div className="theme-list">
-                                    {VERA_THEMES.map(theme => (
-                                        <button
-                                            key={theme.id}
-                                            type="button"
-                                            onClick={() => onThemeChange(theme.id)}
-                                            aria-pressed={currentThemeId === theme.id}
-                                            className={`theme-option ${currentThemeId === theme.id ? 'active' : ''}`}
-                                        >
-                                            <span className="theme-swatches" aria-hidden="true">
-                                                {theme.swatches.map(color => <i key={color} style={{ backgroundColor: color }} />)}
-                                            </span>
-                                            <span className="theme-caption">{theme.name}<small>{theme.description}</small></span>
-                                            {currentThemeId === theme.id && <Check size={17} aria-label="Выбрано" />}
-                                        </button>
-                                    ))}
-                                </div>
+                                <PreferenceGroup id="settings-themes" title={t('Цветовая тема', 'Color theme')}
+                                    description={t('Выберите настроение рабочего пространства.', 'Choose the look and feel of your workspace.')}>
+                                    <div className="settings-theme-grid theme-list">
+                                        {VERA_THEMES.map(theme => (
+                                            <button key={theme.id} type="button" onClick={() => onThemeChange(theme.id)}
+                                                aria-pressed={currentThemeId === theme.id}
+                                                className={`theme-option settings-theme-tile ${currentThemeId === theme.id ? 'active' : ''}`}>
+                                                <span className="settings-theme-preview" aria-hidden="true"
+                                                    style={{ '--mini-bg': theme.swatches[0], '--mini-panel': theme.swatches[1], '--mini-accent': theme.swatches[2] } as React.CSSProperties}>
+                                                    <span className="settings-theme-mini-rail"><i/><i/><i/></span>
+                                                    <span className="settings-theme-mini-chat"><i/><b/><span/></span>
+                                                </span>
+                                                <span className="settings-theme-caption"><span>{theme.name}</span>
+                                                    {currentThemeId === theme.id && <Check size={15} aria-label={tr("Выбрано")}/>}
+                                                </span>
+                                                <small>{theme.description}</small>
+                                            </button>
+                                        ))}
+                                    </div>
+                                </PreferenceGroup>
+                                <PreferenceGroup id="settings-language" title={t('Предпочтения', 'Preferences')}>
+                                    <PreferenceRow label={t('Язык интерфейса', 'Interface language')} description={t('Применяется сразу и сохраняется в профиле.', 'Applied immediately and saved in your profile.')}>
+                                        <SettingsSelect ariaLabel={t('Язык интерфейса', 'Interface language')} value={locale}
+                                            disabled={languageSaving} options={[{ value: 'ru', label: 'Русский' }, { value: 'en', label: 'English' }]}
+                                            onChange={value => void setVeraLocale(value as VeraLocale)}/>
+                                    </PreferenceRow>
+                                    {languageSaveError && <p className="settings-inline-error" role="alert">{t('Не удалось сохранить язык.', 'Could not save your language.')}</p>}
+                                </PreferenceGroup>
                             </section>
 
-                            <div className="settings-separator" />
+                            <section id="settings-chat" className={`settings-anchor ${activeSettingsSection === 'chat' ? 'active' : ''}`}>
+                                <PreferenceGroup title={t('Текст и пространство', 'Text and spacing')}>
+                                    <PreferenceRow id="settings-chat-font" label={t('Размер текста', 'Text size')} description={t('Размер текста сообщений в беседе.', 'Text size of conversation messages.')}>
+                                        <SettingsSelect ariaLabel={t('Размер текста', 'Text size')} value={String(interfacePreferences.fontSize)}
+                                            options={[13, 15, 17, 19].map(size => ({ value: String(size), label: `${size} ${t('пкс', 'px')}` }))}
+                                            onChange={value => updatePreference('fontSize', Number(value) as typeof interfacePreferences.fontSize)}/>
+                                    </PreferenceRow>
+                                    <PreferenceRow id="settings-chat-density" label={t('Плотность сообщений', 'Message density')} description={t('Расстояние между репликами.', 'Spacing between messages.')}>
+                                        <SettingsSelect ariaLabel={t('Плотность сообщений', 'Message density')} value={interfacePreferences.density}
+                                            options={[
+                                                {value:'compact',label:t('Компактная','Compact')},
+                                                {value:'default',label:t('Обычная','Default')},
+                                                {value:'comfortable',label:t('Свободная','Comfortable')},
+                                            ]} onChange={value => updatePreference('density', value as typeof interfacePreferences.density)}/>
+                                    </PreferenceRow>
+                                    <div className="settings-preview" aria-label={t('Предпросмотр беседы', 'Conversation preview')}>
+                                        <div className="settings-preview-user">{t('Привет, Вера! Что нового?', 'Hi Vera! What’s new?')}</div>
+                                        <div className="settings-preview-agent">{t('Привет! Я готова помочь с твоими задачами.', 'Hi! I’m ready to help with your tasks.')}</div>
+                                    </div>
+                                </PreferenceGroup>
+                                <PreferenceGroup title={t('Инструменты и диагностика', 'Tools and diagnostics')}>
+                                    <div id="settings-chat-logs">
+                                        <SettingsSwitch checked={interfacePreferences.logsOnStart} onChange={checked => updatePreference('logsOnStart', checked)}
+                                            label={t('Показывать логи при запуске', 'Show logs on startup')}
+                                            description={t('Открывает журнал вызовов инструментов автоматически.', 'Open the tool journal by default.')}/>
+                                    </div>
+                                </PreferenceGroup>
+                            </section>
 
                             <section id="settings-memory" className={`settings-anchor ${activeSettingsSection === 'memory' ? 'active' : ''}`}>
                                 <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                                     <h3 className="settings-section-title mb-0 flex items-center gap-2">
-                                        Память
+                                        {tr("Память")}
                                     </h3>
-                                    <div className="memory-view-switch" role="group" aria-label="Вид памяти">
-                                        <button type="button" aria-pressed={memoryView === 'map'} onClick={() => setMemoryView('map')}>Карта</button>
-                                        <button type="button" aria-pressed={memoryView === 'list'} onClick={() => setMemoryView('list')}>Список</button>
+                                    <div className="memory-view-switch" role="group" aria-label={tr("Вид памяти")}>
+                                        <button type="button" aria-pressed={memoryView === 'map'} onClick={() => setMemoryView('map')}>{tr("Карта")}</button>
+                                        <button type="button" aria-pressed={memoryView === 'list'} onClick={() => setMemoryView('list')}>{tr("Список")}</button>
                                     </div>
                                 </div>
                                 {activeSettingsSection === 'memory' && memoryView === 'map' && (
-                                    <Suspense fallback={<div className="memory-empty">Загрузка карты…</div>}>
-                                        {memory ? <MemoryMap memory={memory} /> : <div className="memory-empty">Загрузка памяти…</div>}
+                                    <Suspense fallback={<div className="memory-empty">{tr("Загрузка карты…")}</div>}>
+                                        {memory ? <MemoryMap memory={memory} /> : <div className="memory-empty">{tr("Загрузка памяти…")}</div>}
                                     </Suspense>
                                 )}
                                 {activeSettingsSection === 'memory' && memoryView === 'list' && (
@@ -1391,7 +1494,7 @@ function SettingsModal({
                                                                 type="button"
                                                                 onClick={() => handleSaveProfileField(key)}
                                                                 className="memory-icon-button"
-                                                                title="Сохранить поле"
+                                                                title={tr("Сохранить поле")}
                                                             >
                                                                 <Save size={14} />
                                                             </button>
@@ -1399,7 +1502,7 @@ function SettingsModal({
                                                                 type="button"
                                                                 onClick={() => handleDeleteProfileField(key)}
                                                                 className="memory-icon-button danger"
-                                                                title="Удалить поле"
+                                                                title={tr("Удалить поле")}
                                                             >
                                                                 <Trash2 size={14} />
                                                             </button>
@@ -1415,34 +1518,34 @@ function SettingsModal({
                                                     type="text"
                                                     value={memorySearch}
                                                     onChange={e => setMemorySearch(e.target.value)}
-                                                    placeholder="Поиск по фактам"
-                                                    aria-label="Поиск по фактам"
+                                                    placeholder={tr("Поиск по фактам")}
+                                                    aria-label={tr("Поиск по фактам")}
                                                     className="memory-search-input"
                                                 />
                                             </div>
                                             <div className="memory-category-filter">
-                                                <SettingsChoiceMenu
+                                                <SettingsSelect
                                                     value={memoryCategory}
                                                     onChange={setMemoryCategory}
-                                                    ariaLabel="Категория памяти"
-                                                    options={[{ value: 'all', label: 'Все категории' },
+                                                    ariaLabel={tr("Категория памяти")}
+                                                    options={[{ value: 'all', label: tr("Все категории") },
                                                         ...(memory?.categories || []).map(category => ({ value: category, label: getCategoryLabel(category) }))]}
                                                 />
                                             </div>
                                         </div>
                                         <div className="memory-facts-list">
                                             {!memory ? (
-                                                <div className="memory-empty">Загрузка памяти...</div>
+                                                <div className="memory-empty">{tr("Загрузка памяти...")}</div>
                                             ) : filteredMemoryFacts.length === 0 ? (
-                                                <div className="memory-empty">Факты не найдены</div>
+                                                <div className="memory-empty">{tr("Факты не найдены")}</div>
                                             ) : (
                                                 filteredMemoryFacts.map(fact => (
                                                     <div key={fact.id} className={`memory-fact ${fact.pinned ? 'pinned' : ''}`}>
                                                         <div className="min-w-0 flex-1">
                                                             <div className="flex flex-wrap items-center gap-2 mb-1">
                                                                 <span className="memory-category">{getCategoryLabel(fact.category)}</span>
-                                                                {fact.pinned && <span className="memory-pinned">закреплено</span>}
-                                                                {fact.source && <span className="memory-meta">источник: {getMemorySourceLabel(fact.source)}</span>}
+                                                                {fact.pinned && <span className="memory-pinned">{tr("закреплено")}</span>}
+                                                                {fact.source && <span className="memory-meta">{tr("источник:")} {getMemorySourceLabel(fact.source)}</span>}
                                                                 {fact.timestamp && <span className="memory-meta">{formatFactDate(fact.timestamp)}</span>}
                                                             </div>
                                                             <div className="text-sm leading-relaxed">{fact.text}</div>
@@ -1452,7 +1555,7 @@ function SettingsModal({
                                                                 type="button"
                                                                 onClick={() => handleToggleFactPin(fact)}
                                                                 className="memory-icon-button"
-                                                                title={fact.pinned ? 'Открепить' : 'Закрепить'}
+                                                                title={fact.pinned ? tr("Открепить") : tr("Закрепить")}
                                                             >
                                                                 <Pin size={14} />
                                                             </button>
@@ -1460,7 +1563,7 @@ function SettingsModal({
                                                                 type="button"
                                                                 onClick={() => handleDeleteFact(fact)}
                                                                 className="memory-icon-button danger"
-                                                                title="Удалить"
+                                                                title={tr("Удалить")}
                                                             >
                                                                 <Trash2 size={14} />
                                                             </button>
@@ -1476,248 +1579,164 @@ function SettingsModal({
                             <div className="settings-separator" />
                             {/* General */}
                             <section id="settings-general" className={`settings-anchor ${activeSettingsSection === 'general' ? 'active' : ''}`}>
-                                <h3 className="settings-section-title">Общие</h3>
-                                <div className="space-y-4">
-                                    <SettingsToggle
-                                        checked={widgetVisible}
-                                        onChange={applyWidgetVisibility}
-                                        label="Показывать плавающий виджет"
-                                        description="Щелчок открывает чат, правый щелчок запускает пробежку."
-                                    />
-                                    <SettingsToggle
-                                        checked={widgetAutonomy}
-                                        disabled={widgetAutonomySaving}
-                                        onChange={applyWidgetAutonomy}
-                                        label="Самостоятельные занятия мини-Веры"
-                                        description="В свободное время Вера бегает, прыгает и иногда дремлет."
-                                    />
-                                    <div>
-                                        <label className="block text-sm opacity-80 mb-1">{'Имя для голосового обращения'}</label>
-                                        <input
-                                            type="text"
-                                            value={config.activation_word || ''}
-                                            onChange={e => handleChange('', 'activation_word', e.target.value, 'string')}
-                                            className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className="block text-sm opacity-80 mb-1">{'Ожидание фразы после обращения (сек)'}</label>
-                                        <input
-                                            type="number"
-                                            min={0}
-                                            step={0.1}
-                                            value={config.silence_timeout ?? 0}
-                                            onChange={e => handleChange('', 'silence_timeout', e.target.value, 'float')}
-                                            className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
-                                        />
-                                    </div>
-                                </div>
+                                <PreferenceGroup title={t('Мини-Вера', 'Mini-Vera')}
+                                    description={t('Настройка персонажа, который находится на рабочем столе.', 'Configure the character on your desktop.')}>
+                                    <SettingsSwitch checked={widgetVisible} onChange={applyWidgetVisibility}
+                                        label={tr("Показывать плавающий виджет")} description={tr("Щелчок открывает чат, правый щелчок запускает пробежку.")}/>
+                                    <SettingsSwitch checked={widgetAutonomy} disabled={widgetAutonomySaving} onChange={applyWidgetAutonomy}
+                                        label={tr("Самостоятельные занятия мини-Веры")} description={tr("В свободное время Вера бегает, прыгает и иногда дремлет.")}/>
+                                </PreferenceGroup>
+                                <PreferenceGroup title={t('Приложение', 'Application')}>
+                                    <PreferenceRow label={t('Версия Vera', 'Vera version')} description={t('Настольное приложение на Rust и Tauri.', 'Desktop application built on Rust and Tauri.')}>
+                                        <span className="settings-value-chip">{appVersion}</span>
+                                    </PreferenceRow>
+                                </PreferenceGroup>
                             </section>
 
-                            <div className="h-px bg-white/5 w-full" />
-
-                            {/* LLM Model */}
                             <section id="settings-model" className={`settings-anchor ${activeSettingsSection === 'model' ? 'active' : ''}`}>
-                                <h3 className="settings-section-title">Модель</h3>
-                                <div className="space-y-4">
-                                    <div>
-                                        <label className="block text-sm opacity-80 mb-1">Профиль ресурсов</label>
-                                        <SettingsChoiceMenu
-                                            ariaLabel="Профиль ресурсов"
-                                            value={config.ui?.performance_mode === 'economy' ? 'economy' : 'balanced'}
-                                            options={[
-                                                { value: 'balanced', label: 'Сбалансированный' },
-                                                { value: 'economy', label: 'Экономный' },
-                                            ]}
-                                            onChange={value => handleChange('ui', 'performance_mode', value, 'string')}
-                                        />
-                                        <p className="text-xs opacity-65 mt-1">В экономном режиме модель, озвучивание и поиск файлов используют меньше потоков. Нужен перезапуск.</p>
-                                    </div>
-                                    <div>
-                                        <label className="block text-sm opacity-80 mb-1">Размер контекста</label>
-                                        <input
-                                            type="number"
-                                            value={config.model?.ctx_size ?? 0}
-                                            onChange={e => handleChange('model', 'ctx_size', e.target.value, 'number')}
-                                            className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
-                                        />
-                                    </div>
-                                    <details className="settings-group">
-                                        <summary>Изображения и OCR</summary>
-                                        <p className="text-xs opacity-75" aria-live="polite">
-                                            {!imageCapability ? 'Проверяю возможности текущей модели…'
-                                                : imageCapability.vision === true ? 'Сейчас доступен визуальный анализ изображений.'
-                                                : imageCapability.vision === false ? 'Сейчас доступно чтение надписей через OCR, без визуального анализа.'
-                                                : 'Сервер не сообщил поддержку vision. Выберите тип модели вручную, если он вам известен.'}
-                                        </p>
-                                        {imageCapability?.warning && <p className="text-xs opacity-75">{imageCapability.warning}</p>}
-                                        <SettingsChoiceMenu
-                                            value={config.model?.vision_support || 'auto'}
-                                            options={VISION_SUPPORT_OPTIONS}
-                                            ariaLabel="Поддержка изображений моделью"
-                                            onChange={value => handleChange('model', 'vision_support', value, 'string')}
-                                        />
-                                        <SettingsChoiceMenu
-                                            value={config.attachments?.image_mode || 'auto'}
-                                            options={IMAGE_MODE_OPTIONS}
-                                            ariaLabel="Обработка изображений по умолчанию"
-                                            onChange={value => handleChange('attachments', 'image_mode', value, 'string')}
-                                        />
-                                        <p className="text-xs opacity-70">OCR читает текст. Для анализа объектов нужна мультимодальная модель, а локально ещё и проектор. В режиме «Авто» серверу с неизвестными возможностями передаётся только текст OCR.</p>
-                                        {!config.model?.use_external_server && <>
-                                            <label className="block text-sm opacity-80">Путь к проектору (mmproj)
-                                                <input type="text" value={config.model?.vision_projector_path || ('')}
-                                                    onChange={e => handleChange('model', 'vision_projector_path', e.target.value, 'string')}
-                                                    className="settings-text-input" placeholder="auto или полный путь к совместимому .gguf" />
-                                            </label>
-                                            <SettingsChoiceMenu value={config.model?.vision_projector_offload || 'cpu'}
+                                <PreferenceGroup title={t('Ресурсы и контекст','Resources and context')}>
+                                    <PreferenceRow label={tr("Профиль ресурсов")} description={tr("В экономном режиме модель, озвучивание и поиск файлов используют меньше потоков. Нужен перезапуск.")}>
+                                        <SettingsSelect ariaLabel={tr("Профиль ресурсов")}
+                                            value={config.ui?.performance_mode === 'economy' ? 'economy':'balanced'}
+                                            options={[{value:'balanced',label:tr("Сбалансированный")},{value:'economy',label:tr("Экономный")}]}
+                                            onChange={value => handleChange('ui','performance_mode',value,'string')}/>
+                                    </PreferenceRow>
+                                    <PreferenceRow label={tr("Размер контекста")} description={t('Число токенов, доступных модели. Изменение требует перезапуска.','Context tokens available to the model. Requires restart.')}>
+                                        <div className="settings-unit-control"><input aria-label={tr("Размер контекста")} type="number" min={1024} max={262144}
+                                            value={config.model?.ctx_size ?? 8192} onChange={e => handleChange('model','ctx_size',e.target.value,'number')}
+                                            className="settings-value-input"/><span>{t('токенов','tokens')}</span></div>
+                                    </PreferenceRow>
+                                </PreferenceGroup>
+                                {!config.model?.use_external_server && <details id="settings-acceleration" className="settings-disclosure settings-group">
+                                    <summary><span><strong>{tr("Устройство и KV-кэш")}</strong><small>{t('Движок, ускоритель и ресурсы llama.cpp','Engine, accelerator and llama.cpp resources')}</small></span></summary>
+                                    <div className="settings-page-card">
+                                        <PreferenceRow label={tr("Версия llama.cpp")}>
+                                            <span className="settings-value-chip">{pendingLlama ? fmt("Сейчас {0} · после перезапуска {1}",[llamaCppVersionLabel,pendingLlama]) : llamaCppVersionLabel}</span>
+                                        </PreferenceRow>
+                                        <PreferenceRow label={tr("Движок модели")} description={accelerator?.active ? t('Сейчас используется: ','Currently using: ') + accelerator.active : t('При автоматическом выборе Вера подбирает доступное устройство.','Automatic selection uses an available device.')}>
+                                            <SettingsSelect ariaLabel={tr("Движок модели")} value={manual?'custom':device}
                                                 options={[
-                                                    { value: 'cpu', label: 'Projector на CPU', description: 'Сохранять видеопамять для основной модели' },
-                                                    { value: 'gpu', label: 'Projector на GPU', description: 'Если хватает VRAM вместе с моделью и контекстом' },
-                                                ]}
-                                                ariaLabel="Устройство визуального кодирования"
-                                                onChange={value => handleChange('model', 'vision_projector_offload', value, 'string')} />
-                                            <div className="grid grid-cols-2 gap-3">
-                                                {([['threads', 'Потоки генерации'], ['threads_batch', 'Потоки обработки контекста']] as const).map(([key, label]) => (
-                                                    <label key={key} className="text-xs">{label}
-                                                        <input type="number" min="0" step="1" value={config.model?.[key] || 0}
-                                                            onChange={e => handleChange('model', key, e.target.value, 'number')}
-                                                            className="settings-text-input" />
-                                                    </label>
-                                                ))}
-                                            </div>
-                                            <p className="text-xs opacity-65">0 — по профилю ресурсов. Изменения проектора и потоков применяются после перезапуска. Выбор «Текстовая модель» исключает загрузку проектора.</p>
-                                        </>}
-                                    </details>
-                                    {!config.model?.use_external_server && <details className="settings-group">
-                                        <summary>Устройство и KV-кэш</summary>
-                                        <label className="block text-sm opacity-80 mb-1">Версия llama.cpp</label>
-                                        <div className="text-sm font-medium text-[color:var(--vera-text)]">
-                                            {pendingLlama ? `Сейчас ${llamaCppVersionLabel} · после перезапуска ${pendingLlama}` : llamaCppVersionLabel}
-                                        </div>
-                                        {<div className="space-y-2 mt-3">
-                                            <div className="flex items-center justify-between gap-2 text-sm">
-                                                <span>Движок модели</span>
-                                                {accelerator?.active && <span className="text-xs opacity-70">Сейчас · {accelerator.active}</span>}
-                                            </div>
-                                            <SettingsChoiceMenu ariaLabel="Движок модели" value={manual ? 'custom' : device}
-                                                options={[
-                                                    { value: 'auto', label: 'Авто', description: 'Vulkan, при недоступности — процессор' },
-                                                    { value: 'vulkan', label: 'Vulkan', description: 'AMD, Intel и NVIDIA' },
-                                                    { value: 'cuda', label: 'CUDA', description: 'Только NVIDIA · отдельная установка' },
-                                                    { value: 'none', label: 'CPU', description: 'Только процессор' },
-                                                    { value: 'custom', label: 'Вручную', description: 'Выбрать конкретный адаптер' },
-                                                ]}
-                                                onChange={value => {
-                                                    setCustomDevice(value === 'custom');
-                                                    if (value !== 'custom') handleChange('model', 'device', value, 'string');
-                                                }} />
-                                            {!manual && device === 'cuda' && <>
-                                                <p className="text-xs opacity-75" role="status">{cudaMessage || (!accelerator
-                                                    ? (probeFailed ? 'Не удалось проверить драйвер NVIDIA.' : 'Проверяю драйвер NVIDIA…') : !accelerator.driver
-                                                    ? 'Драйвер NVIDIA не найден. Выберите Vulkan или CPU.'
-                                                    : 'Драйвер поддерживает CUDA ' + accelerator.driver + (accelerator.installed ? ' · установлена' : ' · требуется загрузка'))}</p>
-                                                {accelerator?.driver && <button type="button" className="settings-footer-button secondary"
-                                                    disabled={cudaBusy} onClick={() => void cudaAction()}>
-                                                    {cudaBusy ? 'Подождите…' : cudaPackage
-                                                        ? 'Скачать CUDA · ' + Math.ceil(cudaPackage.bytes / 1048576) + ' МиБ'
-                                                        : accelerator.installed ? 'Проверить обновления CUDA' : 'Проверить размер загрузки'}
-                                                </button>}
-                                            </>}
+                                                    {value:'auto',label:tr("Авто"),description:tr("Vulkan, при недоступности — процессор")},
+                                                    {value:'vulkan',label:'Vulkan',description:tr("AMD, Intel и NVIDIA")},
+                                                    {value:'cuda',label:'CUDA',description:tr("Только NVIDIA · отдельная установка")},
+                                                    {value:'none',label:'CPU',description:tr("Только процессор")},
+                                                    {value:'custom',label:tr("Вручную"),description:tr("Выбрать конкретный адаптер")},
+                                                ]} onChange={value => {
+                                                    setCustomDevice(value==='custom');
+                                                    if(value !== 'custom') handleChange('model','device',value,'string');
+                                                }}/>
+                                        </PreferenceRow>
+                                        {!manual && device === 'cuda' && <div className="settings-device-feedback">
+                                            <p role="status">{cudaMessage || (!accelerator
+                                                ? (probeFailed ? tr("Не удалось проверить драйвер NVIDIA.") : tr("Проверяю драйвер NVIDIA…")) : !accelerator.driver
+                                                ? tr("Драйвер NVIDIA не найден. Выберите Vulkan или CPU.")
+                                                : tr("Драйвер поддерживает CUDA ") + accelerator.driver + (accelerator.installed ? tr(" · установлена") : tr(" · требуется загрузка")))}</p>
+                                            {accelerator?.driver && <button type="button" className="settings-action-button" disabled={cudaBusy} onClick={() => void cudaAction()}>
+                                                {cudaBusy ? tr("Подождите…") : cudaPackage
+                                                    ? tr("Скачать CUDA · ") + Math.ceil(cudaPackage.bytes/1048576) + tr(" МиБ")
+                                                    : accelerator.installed ? tr("Проверить обновления CUDA") : tr("Проверить размер загрузки")}
+                                            </button>}
                                         </div>}
-                                        {(manual) && <>
-                                        <label className="mt-3 block text-sm opacity-80">Устройство для модели
-                                            <input type="text" value={config.model?.device ?? 'auto'}
-                                                onChange={e => handleChange('model', 'device', e.target.value, 'string')}
-                                                className="settings-text-input" placeholder="auto, none, Vulkan1" />
-                                        </label>
-                                        <p className="text-xs opacity-65">auto — автовыбор, none — только CPU. Имя GPU берётся из списка llama-server --list-devices.</p>
-                                        </>}
-                                        <SettingsChoiceMenu value={config.model?.kv_cache || 'f16'}
-                                            options={[
-                                                { value: 'f16', label: 'KV-кэш F16', description: 'Стандартный вариант' },
-                                                { value: 'q8_0', label: 'KV-кэш Q8', description: 'Экономит память на совместимом устройстве' },
-                                            ]}
-                                            ariaLabel="Точность KV-кэша модели"
-                                            onChange={value => handleChange('model', 'kv_cache', value, 'string')} />
-                                        <p className="text-xs opacity-65">Устройство и KV-кэш применяются после перезапуска.</p>
-                                    </details>}
-                                    <details className="settings-group">
-                                        <summary>Параметры генерации</summary>
-                                        <div className="grid grid-cols-2 gap-4">
-                                            <div>
-                                                <label className="block text-sm opacity-80 mb-1">Температура</label>
-                                                <input
-                                                    type="number" step="0.1"
-                                                    value={config.model?.temperature ?? 0}
-                                                    onChange={e => handleChange('model', 'temperature', e.target.value, 'float')}
-                                                    className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
-                                                />
-                                            </div>
-                                            <div>
-                                                <label className="block text-sm opacity-80 mb-1">Разнообразие (Top-p)</label>
-                                                <input
-                                                    type="number" step="0.05"
-                                                    value={config.model?.top_p ?? 0}
-                                                    onChange={e => handleChange('model', 'top_p', e.target.value, 'float')}
-                                                    className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
-                                                />
-                                            </div>
-                                        </div>
-
-                                    </details>
-                                    <div className="space-y-4">
-                                        <SettingsToggle
-                                            checked={config.model?.use_external_server}
-                                            onChange={checked => handleChange('model', 'use_external_server', checked, 'boolean')}
-                                            label="Внешний LLM-сервер"
-                                            description="Ollama, LM Studio или другой OpenAI-совместимый API"
-                                        />
-                                        {config.model?.use_external_server && (
-                                            <div className="space-y-3">
-                                                <div>
-                                                <label className="block text-sm opacity-80 mb-1">API Base URL</label>
-                                                <input
-                                                    type="text"
-                                                    value={config.model?.external_api_url || ''}
-                                                    onChange={e => handleChange('model', 'external_api_url', e.target.value, 'string')}
-                                                    placeholder="http://127.0.0.1:11434/v1"
-                                                    className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
-                                                />
-                                                <p className="text-xs opacity-70 mt-1">
-                                                    Например: http://localhost:11434/v1 (Ollama) или http://localhost:1234/v1 (LM Studio)
-                                                </p>
-                                                </div>
-                                                <div>
-                                                    <label htmlFor="external-model-id" className="block text-sm opacity-80 mb-1">ID модели на сервере</label>
-                                                    <input
-                                                        id="external-model-id"
-                                                        type="text"
-                                                        value={config.model?.external_model || ''}
-                                                        onChange={e => handleChange('model', 'external_model', e.target.value, 'string')}
-                                                        placeholder="Автоматически по списку сервера"
-                                                        className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
-                                                    />
-                                                    <p className="text-xs opacity-70 mt-1">
-                                                        Оставьте поле пустым для выбора первой доступной модели. Для конкретной модели скопируйте её ID из списка сервера.
-                                                    </p>
-                                                </div>
-                                            </div>
-                                        )}
+                                        {manual && <PreferenceRow label={tr("Устройство для модели")}
+                                            description={tr("auto — автовыбор, none — только CPU. Имя GPU берётся из списка llama-server --list-devices.")}>
+                                            <input aria-label={tr("Устройство для модели")} type="text" value={config.model?.device ?? 'auto'}
+                                                onChange={e=>handleChange('model','device',e.target.value,'string')} className="settings-value-input" placeholder="auto, none, Vulkan1"/>
+                                        </PreferenceRow>}
+                                        <PreferenceRow label={tr("Точность KV-кэша модели")} description={t('Меньшая точность экономит видеопамять.','Lower precision saves GPU memory.')}>
+                                            <SettingsSelect value={config.model?.kv_cache || 'f16'} ariaLabel={tr("Точность KV-кэша модели")}
+                                                options={[{value:'f16',label:tr("KV-кэш F16"),description:tr("Стандартный вариант")},{value:'q8_0',label:tr("KV-кэш Q8"),description:tr("Экономит память на совместимом устройстве")}]}
+                                                onChange={value => handleChange('model','kv_cache',value,'string')}/>
+                                        </PreferenceRow>
+                                        <PreferenceRow label={t('Потоки генерации CPU','CPU generation threads')} description={t('0 — автоматический выбор.','0 = automatic selection.')}>
+                                            <input aria-label={t('Потоки генерации CPU','CPU generation threads')} type="number" min={0} max={256}
+                                                value={config.model?.threads ?? 0} onChange={e=>handleChange('model','threads',e.target.value,'number')} className="settings-value-input"/>
+                                        </PreferenceRow>
+                                        <PreferenceRow label={t('Потоки обработки контекста','Context processing threads')} description={t('Применяется после перезапуска.','Applies after restart.')}>
+                                            <input aria-label={t('Потоки обработки контекста','Context processing threads')} type="number" min={0} max={256}
+                                                value={config.model?.threads_batch ?? 0} onChange={e=>handleChange('model','threads_batch',e.target.value,'number')} className="settings-value-input"/>
+                                        </PreferenceRow>
                                     </div>
-                                </div>
-                                <details id="settings-prompt" className="model-system-prompt settings-group">
-                                    <summary>Системный промпт</summary>
-                                    {promptLoading ? <p role="status">Загружаю инструкции…</p> : promptError ? (
+                                </details>}
+                                <details id="settings-vision" className="settings-disclosure settings-group">
+                                    <summary><span><strong>{tr("Изображения и OCR")}</strong><small>{t('Обработка изображений и визуальный проектор','Image processing and vision projector')}</small></span></summary>
+                                    <div className="settings-page-card">
+                                        <div className="settings-device-feedback" aria-live="polite">
+                                            <p>{!imageCapability ? tr("Проверяю возможности текущей модели…")
+                                                : imageCapability.vision === true ? tr("Сейчас доступен визуальный анализ изображений.")
+                                                : imageCapability.vision === false ? tr("Сейчас доступно чтение надписей через OCR, без визуального анализа.")
+                                                : tr("Сервер не сообщил поддержку vision. Выберите тип модели вручную, если он вам известен.")}</p>
+                                            {imageCapability?.warning && <p>{imageCapability.warning}</p>}
+                                        </div>
+                                        <PreferenceRow label={tr("Поддержка изображений моделью")}>
+                                            <SettingsSelect ariaLabel={tr("Поддержка изображений моделью")} value={config.model?.vision_support || 'auto'}
+                                                options={VISION_SUPPORT_OPTIONS} onChange={value=>handleChange('model','vision_support',value,'string')}/>
+                                        </PreferenceRow>
+                                        <PreferenceRow label={tr("Обработка изображений по умолчанию")}
+                                            description={t('OCR читает текст; для визуального анализа нужна мультимодальная модель.','OCR reads text; visual analysis requires a multimodal model.')}>
+                                            <SettingsSelect ariaLabel={tr("Обработка изображений по умолчанию")} value={config.attachments?.image_mode || 'auto'}
+                                                options={IMAGE_MODE_OPTIONS} onChange={value=>handleChange('attachments','image_mode',value,'string')}/>
+                                        </PreferenceRow>
+                                        {!config.model?.use_external_server && <>
+                                            <PreferenceRow label={tr("Путь к проектору (mmproj)")} description={t('Совместимый с моделью файл проектора.','A projector file compatible with the model.')} stack>
+                                                <input aria-label={tr("Путь к проектору (mmproj)")} type="text"
+                                                    value={config.model?.vision_projector_path || ''} onChange={e=>handleChange('model','vision_projector_path',e.target.value,'string')}
+                                                    className="settings-value-input" placeholder={tr("auto или полный путь к совместимому .gguf")}/>
+                                            </PreferenceRow>
+                                            <PreferenceRow label={tr("Устройство визуального кодирования")}>
+                                                <SettingsSelect value={config.model?.vision_projector_offload || 'cpu'} ariaLabel={tr("Устройство визуального кодирования")}
+                                                    options={[{value:'cpu',label:tr("Projector на CPU"),description:tr("Сохранять видеопамять для основной модели")},{value:'gpu',label:tr("Projector на GPU"),description:tr("Если хватает VRAM вместе с моделью и контекстом")}]}
+                                                    onChange={value=>handleChange('model','vision_projector_offload',value,'string')}/>
+                                            </PreferenceRow>
+                                        </>}
+                                    </div>
+                                </details>
+                                <details id="settings-generation" className="settings-disclosure settings-group">
+                                    <summary><span><strong>{tr("Параметры генерации")}</strong><small>{t('Креативность, разнообразие и лимит ответа','Creativity, sampling and response limits')}</small></span></summary>
+                                    <div className="settings-page-card">
+                                        {([
+                                            ['temperature',tr("Температура"),t('Выше — разнообразнее ответы.','Higher produces more varied answers.'),.3,0,5,.05,'float'],
+                                            ['top_p',tr("Разнообразие (Top-p)"),t('Порог вероятности выборки.','Sampling probability cutoff.'),.8,0,1,.05,'float'],
+                                            ['max_tokens',t('Лимит токенов ответа','Response token limit'),t('0 — стандартный бюджет Веры.','0 = Vera’s default budget.'),0,0,4096,1,'number'],
+                                            ...(!config.model?.use_external_server ? [
+                                                ['top_k','Top-k',t('0 — без ограничения.','0 = unrestricted.'),20,0,1000,1,'number'],
+                                                ['min_p','Min-p',t('0 — отключён.','0 = off.'),0,0,1,.01,'float'],
+                                                ['repeat_penalty',t('Штраф за повторение','Repetition penalty'),t('Помогает избежать повторов.','Helps avoid repeated text.'),1.1,.1,3,.05,'float'],
+                                            ] : []),
+                                        ] as [string,string,string,number,number,number,number,string][]).map(([field,label,description,fallback,min,max,step,type]) => (
+                                            <PreferenceRow key={field} label={label} description={description}>
+                                                <input aria-label={label} type="number" min={min} max={max} step={step} value={config.model?.[field] ?? fallback}
+                                                    onChange={e=>handleChange('model',field,e.target.value,type)} className="settings-value-input"/>
+                                            </PreferenceRow>
+                                        ))}
+                                    </div>
+                                </details>
+                                <PreferenceGroup title={t('Локальное подключение','Local connection')}>
+                                    <SettingsSwitch checked={!!config.model?.use_external_server} onChange={checked=>handleChange('model','use_external_server',checked,'boolean')}
+                                        label={tr("Внешний LLM-сервер")} description={tr("Ollama, LM Studio или другой OpenAI-совместимый API")}/>
+                                    {config.model?.use_external_server && <>
+                                        <PreferenceRow label="API Base URL" description={t('Адрес локального сервера Ollama или LM Studio.','Address of the local Ollama or LM Studio server.')} stack>
+                                            <input aria-label="API Base URL" type="text" value={config.model?.external_api_url || ''}
+                                                onChange={e=>handleChange('model','external_api_url',e.target.value,'string')} placeholder="http://127.0.0.1:11434/v1" className="settings-value-input"/>
+                                        </PreferenceRow>
+                                        <PreferenceRow label={tr("ID модели на сервере")} description={tr("Оставьте поле пустым для выбора первой доступной модели. Для конкретной модели скопируйте её ID из списка сервера.")} stack>
+                                            <input id="external-model-id" aria-label={tr("ID модели на сервере")} type="text"
+                                                value={config.model?.external_model || ''} onChange={e=>handleChange('model','external_model',e.target.value,'string')}
+                                                className="settings-value-input" placeholder={tr("Автоматически по списку сервера")}/>
+                                        </PreferenceRow>
+                                    </>}
+                                </PreferenceGroup>
+                                <details id="settings-prompt" className="settings-disclosure model-system-prompt settings-group">
+                                    <summary><span><strong>{tr("Системный промпт")}</strong><small>{t("Инструкции и характер Веры","Vera instructions and personality")}</small></span></summary>
+                                    {promptLoading ? <p role="status">{tr("Загружаю инструкции…")}</p> : promptError ? (
                                         <div className="prompt-load-error" role="alert">
                                             <p>{promptError}</p>
-                                            <button type="button" className="settings-footer-button secondary" onClick={() => void loadPromptSettings()}>Повторить загрузку</button>
+                                            <button type="button" className="settings-footer-button secondary" onClick={() => void loadPromptSettings()}>{tr("Повторить загрузку")}</button>
                                         </div>
                                     ) : promptSettings && (<>
                                         <div className="prompt-editor-shell">
                                             <div className="prompt-editor-toolbar">
-                                                <label htmlFor="system-prompt-editor"><FileText size={15} aria-hidden="true" />Инструкции для модели</label>
-                                                <span className={`prompt-mode-badge ${promptCustom ? 'custom' : ''}`}>{promptCustom ? 'Свой промпт' : 'По умолчанию'}</span>
+                                                <label htmlFor="system-prompt-editor"><FileText size={15} aria-hidden="true" />{tr("Инструкции для модели")}</label>
+                                                <span className={`prompt-mode-badge ${promptCustom ? 'custom' : ''}`}>{promptCustom ? tr("Свой промпт") : tr("По умолчанию")}</span>
                                             </div>
                                             <textarea
                                                 id="system-prompt-editor"
@@ -1728,30 +1747,34 @@ function SettingsModal({
                                                 spellCheck={false}
                                                 aria-describedby="system-prompt-count"
                                                 aria-invalid={!promptDraft.trim()}
-                                                placeholder="Опишите, какой должна быть Vera и как ей отвечать…"
+                                                placeholder={tr("Опишите, какой должна быть Vera и как ей отвечать…")}
                                                 onChange={event => {
+                                                    revisions.current.prompt += 1;
                                                     setPromptDraft(event.target.value);
                                                     setPromptCustom(true);
                                                     setMessage('');
                                                 }}
                                             />
                                             <div className="prompt-editor-status">
-                                                <span>{promptDirty ? 'Есть несохранённые изменения' : 'Применяется к новым запросам'}</span>
-                                                <span id="system-prompt-count">{promptDraft.length.toLocaleString('ru-RU')} / {promptSettings.max_chars.toLocaleString('ru-RU')}</span>
+                                                <span>{promptDirty ? tr("Есть несохранённые изменения") : tr("Применяется к новым запросам")}</span>
+                                                <span id="system-prompt-count">{promptDraft.length.toLocaleString(intlLocale())} / {promptSettings.max_chars.toLocaleString(intlLocale())}</span>
                                             </div>
                                         </div>
-                                        {!promptDraft.trim() && <p className="prompt-validation" role="alert">Введите инструкции или восстановите промпт по умолчанию.</p>}
+                                        {!promptDraft.trim() && <p className="prompt-validation" role="alert">{tr("Введите инструкции или восстановите промпт по умолчанию.")}</p>}
                                         <div className="prompt-editor-actions">
                                             <button
                                                 type="button"
                                                 className="settings-footer-button secondary"
                                                 disabled={loading || (!promptCustom && promptDraft === promptSettings.default_content)}
                                                 onClick={() => {
+                                                    revisions.current.prompt += 1;
                                                     setPromptDraft(promptSettings.default_content);
                                                     setPromptCustom(false);
-                                                    setMessage('Промпт по умолчанию подготовлен. Нажмите «Сохранить», чтобы применить.');
+                                                    setMessage('');
                                                 }}
-                                            ><RefreshCw size={14} aria-hidden="true" />Вернуть по умолчанию</button>
+                                            ><RefreshCw size={14} aria-hidden="true" />{tr("Вернуть по умолчанию")}</button>
+                                            {promptDirty && <button type="button" className="settings-action-button primary"
+                                                disabled={loading || !promptDraft.trim()} onClick={() => void saveLatest.current('prompt')}>{t('Применить инструкции','Apply instructions')}</button>}
                                             {promptDirty && <button
                                                 type="button"
                                                 className="prompt-undo-button"
@@ -1761,286 +1784,210 @@ function SettingsModal({
                                                     setPromptCustom(promptSettings.is_custom);
                                                     setMessage('');
                                                 }}
-                                            >Отменить изменения</button>}
+                                            >{tr("Отменить изменения")}</button>}
                                         </div>
                                     </>)}
                                 </details>
                             </section>
 
                             <section id="settings-voice" className={`settings-anchor ${activeSettingsSection === 'voice' ? 'active' : ''}`}>
-                                <h3 className="settings-section-title">Голос и аудио</h3>
-                                <div className="space-y-4">
-                                    <SettingsToggle
-                                        checked={config.audio?.voice_enabled !== false}
-                                        onChange={checked => handleChange('audio', 'voice_enabled', checked, 'boolean')}
-                                        label="Голосовой режим"
-                                        description={'Включает приём голосовых запросов и позволяет озвучивать ответы.'}
-                                    />
-                                    {<SettingsToggle
-                                        checked={config.audio?.wake_enabled === true}
-                                        onChange={checked => handleChange('audio', 'wake_enabled', checked, 'boolean')}
-                                        label="Фоновая активация по имени"
-                                        description="Скажите «Вера» или «Вера, стоп», чтобы прервать ответ. После обращения по имени Вера ждёт следующую фразу."
-                                    />}
-                                    <div className="grid grid-cols-2 gap-4">
-                                        <div>
-                                            <label className="block text-sm opacity-80 mb-1">Микрофон</label>
-                                            <AudioDeviceMenu
-                                                devices={audioDevices?.inputs || []}
-                                                value={config.audio?.input_device}
-                                                systemLabel="Системный микрофон"
-                                                disabled={applyingAudio !== null}
-                                                onChange={selector => void applyAudioDevice('input', selector)}
-                                            />
+                                {audioDevices?.error && <div className="settings-notice error" role="alert">{tr("Не удалось получить список устройств:")} {audioDevices.error}</div>}
+                                <PreferenceGroup title={t('Ввод и распознавание','Input and recognition')} id="settings-voice-input"
+                                    description={t('Устройства ввода и приём голосовых запросов.','Input devices and speech recognition.')}>
+                                    <SettingsSwitch checked={config.audio?.voice_enabled !== false}
+                                        onChange={checked => handleChange('audio','voice_enabled',checked,'boolean')}
+                                        label={tr("Голосовой режим")} description={tr("Включает приём голосовых запросов и позволяет озвучивать ответы.")}/>
+                                    <PreferenceRow label={tr("Микрофон")} description={t('Устройство для записи речи. Выбор сохраняется сразу.','Speech input device. Selection is saved immediately.')}>
+                                        <div className="settings-device-actions">
+                                            <AudioDeviceMenu devices={audioDevices?.inputs || []} value={config.audio?.input_device}
+                                                systemLabel={tr("Системный микрофон")} disabled={applyingAudio !== null}
+                                                onChange={selector => void applyAudioDevice('input',selector)}/>
+                                            <button type="button" className="settings-action-button" onClick={() => runAudioTest('input')}
+                                                disabled={testingAudio !== null || applyingAudio !== null}>
+                                                <Mic size={14}/>{testingAudio === 'input' ? tr("Слушаю 2 секунды…") : t('Проверить микрофон','Test microphone')}
+                                            </button>
                                         </div>
-                                        <div>
-                                            <label className="block text-sm opacity-80 mb-1">Устройство вывода</label>
-                                            <AudioDeviceMenu
-                                                devices={audioDevices?.outputs || []}
-                                                value={config.audio?.output_device}
-                                                systemLabel="Системный выход"
-                                                disabled={applyingAudio !== null}
-                                                onChange={selector => void applyAudioDevice('output', selector)}
-                                            />
+                                    </PreferenceRow>
+                                    {(audioDevices?.active?.input?.fallback_reason || audioTest?.kind === 'input') && <div className="settings-device-feedback" role="status">
+                                        {audioDevices?.active?.input?.fallback_reason && <p>{audioDevices.active.input.fallback_reason}</p>}
+                                        {audioTest?.kind === 'input' && <p>{audioTest.text}</p>}
+                                    </div>}
+                                </PreferenceGroup>
+                                <PreferenceGroup id="settings-voice-activation" title={t('Голосовая активация','Hands-free activation')}
+                                    description={t('Обращение по имени и ожидание запроса.','Wake word and speech timeout.')}>
+                                    <SettingsSwitch checked={config.audio?.wake_enabled === true}
+                                        onChange={checked => handleChange('audio','wake_enabled',checked,'boolean')}
+                                        label={tr("Фоновая активация по имени")}
+                                        description={tr("Скажите «Вера» или «Вера, стоп», чтобы прервать ответ. После обращения по имени Вера ждёт следующую фразу.")}/>
+                                    <PreferenceRow id="settings-wake-word" label={tr("Имя для голосового обращения")}
+                                        description={t('Короткое слово, на которое Вера откликается.','The short word that wakes Vera.')}>
+                                        <input aria-label={tr("Имя для голосового обращения")} type="text" maxLength={64}
+                                            value={config.activation_word || ''} onChange={e => handleChange('','activation_word',e.target.value,'string')} className="settings-value-input"/>
+                                    </PreferenceRow>
+                                    <PreferenceRow label={t('Ожидание фразы','Speech timeout')}
+                                        description={t('Сколько секунд ждать речь после обращения.','Seconds to wait for speech after the wake word.')}>
+                                        <div className="settings-unit-control"><input aria-label={tr("Ожидание фразы после обращения (сек)")} type="number" min={0} step={0.1}
+                                            value={config.silence_timeout ?? 0} onChange={e => handleChange('','silence_timeout',e.target.value,'float')} className="settings-value-input"/>
+                                            <span>{t('сек','sec')}</span></div>
+                                    </PreferenceRow>
+                                </PreferenceGroup>
+                                <PreferenceGroup id="settings-voice-output" title={t('Озвучивание ответов','Speech output')}
+                                    description={t('Устройство вывода, условия озвучивания и голос.','Output device, speech behavior and voice.')}>
+                                    <PreferenceRow label={tr("Устройство вывода")} description={t('Куда Вера будет выводить свой голос.','Where Vera plays her speech.')}>
+                                        <div className="settings-device-actions">
+                                            <AudioDeviceMenu devices={audioDevices?.outputs || []} value={config.audio?.output_device}
+                                                systemLabel={tr("Системный выход")} disabled={applyingAudio !== null}
+                                                onChange={selector => void applyAudioDevice('output',selector)}/>
+                                            <button type="button" className="settings-action-button" onClick={() => runAudioTest('output')}
+                                                disabled={testingAudio !== null || applyingAudio !== null}>
+                                                <Volume2 size={14}/>{testingAudio === 'output' ? tr("Запускаю…") : tr("Проверить звук")}
+                                            </button>
                                         </div>
-                                    </div>
-                                    {audioDevices?.error && (
-                                        <p className="text-xs text-red-300">Не удалось получить список устройств: {audioDevices.error}</p>
-                                    )}
-                                    {(audioDevices?.active?.input?.fallback_reason || audioDevices?.active?.output?.fallback_reason) && (
-                                        <div className="rounded-lg border border-amber-300/20 bg-amber-300/5 px-3 py-2 text-xs text-amber-100/80 space-y-1">
-                                            {audioDevices.active.input?.fallback_reason && <p>{audioDevices.active.input.fallback_reason}</p>}
-                                            {audioDevices.active.output?.fallback_reason && <p>{audioDevices.active.output.fallback_reason}</p>}
-                                        </div>
-                                    )}
-                                    <div className="flex flex-wrap items-center gap-2">
-                                        <button
-                                            type="button"
-                                            onClick={() => runAudioTest('input')}
-                                            disabled={testingAudio !== null || applyingAudio !== null}
-                                            className="settings-add-button disabled:opacity-40"
-                                        >
-                                            <Mic size={13} />
-                                            {testingAudio === 'input' ? 'Слушаю 2 секунды…' : 'Проверить микрофон'}
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => runAudioTest('output')}
-                                            disabled={testingAudio !== null || applyingAudio !== null}
-                                            className="settings-add-button disabled:opacity-40"
-                                        >
-                                            <Volume2 size={13} />
-                                            {testingAudio === 'output' ? 'Запускаю…' : 'Проверить звук'}
-                                        </button>
-                                        {audioTest && (
-                                            <span className={`text-xs ${audioTest.text.startsWith('Ошибка:') ? 'text-red-300' : 'opacity-60'}`}>
-                                                {audioTest.text}
-                                            </span>
-                                        )}
-                                    </div>
-                                    <p className="device-save-note">
-                                        {'Выбор сохранится сразу и вступит в силу при следующем включении устройства.'}
-                                    </p>
-                                    <div>
-                                        <label className="block text-sm opacity-80 mb-1">Когда озвучивать ответы</label>
-                                        <SettingsChoiceMenu
-                                            value={config.tts?.speak_responses || 'voice_only'}
-                                            ariaLabel="Когда озвучивать ответы"
+                                    </PreferenceRow>
+                                    {(audioDevices?.active?.output?.fallback_reason || audioTest?.kind === 'output') && <div className="settings-device-feedback" role="status">
+                                        {audioDevices?.active?.output?.fallback_reason && <p>{audioDevices.active.output.fallback_reason}</p>}
+                                        {audioTest?.kind === 'output' && <p>{audioTest.text}</p>}
+                                    </div>}
+                                    <PreferenceRow label={tr("Когда озвучивать ответы")} description={t('Выберите, какие ответы читать вслух.','Choose which answers Vera reads aloud.')}>
+                                        <SettingsSelect value={config.tts?.speak_responses || 'voice_only'} ariaLabel={tr("Когда озвучивать ответы")}
                                             options={[
-                                                { value: 'voice_only', label: 'Только на голосовые запросы', description: 'Озвучивать ответы после голосового обращения' },
-                                                { value: 'all', label: 'На голосовые и текстовые запросы', description: 'Озвучивать каждый ответ агента' },
-                                                { value: 'off', label: 'Не озвучивать ответы', description: 'Ответы остаются только в чате' },
-                                            ]}
-                                            onChange={value => handleChange('tts', 'speak_responses', value, 'string')}
-                                        />
-                                    </div>
-                                    <div className="tts-volume-card">
-                                        <div className="tts-volume-header">
-                                            <div>
-                                                <strong>Громкость голоса</strong>
-                                            </div>
-                                            <div className="tts-volume-value">
-                                                <input
-                                                    type="number"
-                                                    min="0"
-                                                    max="100"
-                                                    step="1"
-                                                    value={ttsVolumePercent}
-                                                    onChange={e => handleTtsVolumePercent(Number(e.target.value))}
-                                                    aria-label="Громкость голоса в процентах"
-                                                />
-                                                <span>%</span>
-                                            </div>
+                                                {value:'voice_only',label:tr("Только на голосовые запросы"),description:tr("Озвучивать ответы после голосового обращения")},
+                                                {value:'all',label:tr("На голосовые и текстовые запросы"),description:tr("Озвучивать каждый ответ агента")},
+                                                {value:'off',label:tr("Не озвучивать ответы"),description:tr("Ответы остаются только в чате")},
+                                            ]} onChange={value => handleChange('tts','speak_responses',value,'string')}/>
+                                    </PreferenceRow>
+                                    <PreferenceRow label={tr("Голос")} description={t('Стандартные голоса локального синтезатора Supertonic.','Built-in voices of the local Supertonic synthesizer.')}>
+                                        <SettingsSelect value={['Lily','F1','F2','F3','F4','F5'].includes(config.tts?.voice_name)?config.tts.voice_name:'Lily'}
+                                            ariaLabel={tr("Голос")} options={[
+                                                {value:'Lily',label:tr("Вера"),description:tr("Рекомендуется")},
+                                                {value:'F1',label:tr("Алиса"),description:tr("Женский голос")},
+                                                {value:'F2',label:tr("Мира"),description:tr("Женский голос")},
+                                                {value:'F3',label:tr("София"),description:tr("Женский голос")},
+                                                {value:'F4',label:tr("Ника"),description:tr("Женский голос")},
+                                                {value:'F5',label:tr("Ева"),description:tr("Женский голос")},
+                                            ]} onChange={value => handleChange('tts','voice_name',value,'string')}/>
+                                    </PreferenceRow>
+                                </PreferenceGroup>
+                                <PreferenceGroup id="settings-tts" title={t('Параметры синтеза','Synthesis settings')}
+                                    description={t('Комфортная громкость, темп и качество речи.','Listening volume, speech rate and quality.')}>
+                                    <PreferenceRow label={tr("Громкость голоса")}>
+                                        <div className="settings-volume-control">
+                                            <input aria-label={tr("Громкость голоса")} type="range" min={0} max={100} step={1} value={ttsVolumePercent}
+                                                onChange={e => handleTtsVolumePercent(Number(e.target.value))} className="tts-volume-slider"
+                                                style={{ '--tts-volume': `${ttsVolumePercent}%` } as React.CSSProperties}/>
+                                            <div className="settings-unit-control volume"><input aria-label={tr("Громкость голоса в процентах")} type="number" min={0} max={100} step={1}
+                                                value={config.tts?.volume === '' ? '' : ttsVolumePercent}
+                                                onChange={e => e.target.value === '' ? handleChange('tts','volume','','number') : handleTtsVolumePercent(Number(e.target.value))}
+                                                className="settings-value-input"/><span>%</span></div>
                                         </div>
-                                        <div className="tts-volume-slider-row">
-                                            <Volume2 size={18} />
-                                            <input
-                                                type="range"
-                                                min="0"
-                                                max="100"
-                                                step="1"
-                                                value={ttsVolumePercent}
-                                                onChange={e => handleTtsVolumePercent(Number(e.target.value))}
-                                                className="tts-volume-slider"
-                                                style={{ '--tts-volume': `${ttsVolumePercent}%` } as React.CSSProperties}
-                                            />
-                                        </div>
-                                        <div className="tts-volume-presets">
-                                            {[
-                                                { label: 'Тихо', value: 25 },
-                                                { label: 'Обычно', value: 50 },
-                                                { label: 'Громко', value: 70 },
-                                            ].map(preset => (
-                                                <button
-                                                    key={preset.value}
-                                                    type="button"
-                                                    onClick={() => handleTtsVolumePercent(preset.value)}
-                                                    className={Math.abs(ttsVolumePercent - preset.value) <= 2 ? 'active' : ''}
-                                                >
-                                                    {preset.label}
-                                                </button>
-                                            ))}
-                                        </div>
-
-                                    </div>
-                                    <div className="grid grid-cols-2 gap-4">
-                                        <div>
-                                            <label className="block text-sm opacity-80 mb-1">Скорость речи</label>
-                                            <input
-                                                type="number" min={0.7} max="2" step="0.05"
-                                                value={config.tts?.speed ?? 1.15}
-                                                onChange={e => handleChange('tts', 'speed', e.target.value, 'float')}
-                                                className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="block text-sm opacity-80 mb-1">Голос</label>
-                                            <SettingsChoiceMenu
-                                                value={['Lily', 'F1', 'F2', 'F3', 'F4', 'F5'].includes(config.tts?.voice_name) ? config.tts.voice_name : 'Lily'}
-                                                ariaLabel="Голос"
-                                                options={[
-                                                    { value: 'Lily', label: 'Вера', description: 'Рекомендуется' },
-                                                    { value: 'F1', label: 'Алиса', description: 'Женский голос' },
-                                                    { value: 'F2', label: 'Мира', description: 'Женский голос' },
-                                                    { value: 'F3', label: 'София', description: 'Женский голос' },
-                                                    { value: 'F4', label: 'Ника', description: 'Женский голос' },
-                                                    { value: 'F5', label: 'Ева', description: 'Женский голос' },
-                                                ]}
-                                                onChange={value => handleChange('tts', 'voice_name', value, 'string')}
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="block text-sm opacity-80 mb-1">Качество синтеза</label>
-                                            <input
-                                                type="number" min="1" max="10"
-                                                value={config.tts?.total_steps ?? 5}
-                                                onChange={e => handleChange('tts', 'total_steps', e.target.value, 'number')}
-                                                className="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
-                                            />
-                                        </div>
-                                    </div>
-                                </div>
+                                    </PreferenceRow>
+                                    <PreferenceRow label={tr("Скорость речи")} description={t('1,0 — обычный темп.','1.0 is the normal speech rate.')}>
+                                        <div className="settings-unit-control"><input aria-label={tr("Скорость речи")} type="number" min={0.7} max={2} step={0.05}
+                                            value={config.tts?.speed ?? 1.15} onChange={e => handleChange('tts','speed',e.target.value,'float')} className="settings-value-input"/><span>×</span></div>
+                                    </PreferenceRow>
+                                    <PreferenceRow label={tr("Качество синтеза")} description={t('Число шагов Supertonic (1–10); больше шагов — дольше генерация.','Supertonic steps (1–10); more steps take longer to generate.')}>
+                                        <div className="settings-unit-control"><input aria-label={tr("Качество синтеза")} type="number" min={1} max={10}
+                                            value={config.tts?.total_steps ?? 5} onChange={e => handleChange('tts','total_steps',e.target.value,'number')} className="settings-value-input"/></div>
+                                    </PreferenceRow>
+                                </PreferenceGroup>
                             </section>
 
-                            <div className="h-px bg-white/5 w-full" />
-
-                            {/* Periodic Tasks */}
-                            <section id="settings-automation" className={`settings-anchor ${activeSettingsSection === 'automation' ? 'active' : ''}`}>
-                                <div className="flex items-center justify-between mb-4">
-                                    <h3 className="settings-section-title mb-0">Периодические задачи</h3>
-                                    <button
-                                        onClick={handleAddTask}
-                                        className="settings-add-button"
-                                    >
-                                        <Plus size={13} />
-                                        Добавить задачу
-                                    </button>
-                                </div>
-                                <div className="space-y-4">
-                                    {tasks.map((task, idx) => (
-                                        <div key={idx} className={`settings-task-card ${task.enabled ? 'active' : ''}`}>
-                                            <div className="flex items-center justify-between gap-2">
-                                                <input
-                                                    type="text"
-                                                    value={task.task_text}
-                                                    onChange={e => handleTaskChange(idx, 'task_text', e.target.value)}
-                                                    className="flex-1 bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-white/30"
-                                                    placeholder="Текст задачи (например, выпей воду)"
-                                                />
-                                                <div className="flex items-center gap-2">
-                                                    <button
-                                                        type="button"
-                                                        role="switch"
-                                                        aria-checked={task.enabled}
-                                                        onClick={() => handleTaskChange(idx, 'enabled', !task.enabled)}
-                                                        className={`settings-switch compact ${task.enabled ? 'active' : ''}`}
-                                                        title={task.enabled ? 'Отключить задачу' : 'Включить задачу'}
-                                                    >
-                                                        <span className="settings-switch-thumb" />
-                                                    </button>
-                                                    <button
+                            <section id="settings-automation" className={'settings-anchor ' + (activeSettingsSection === 'automation' ? 'active' : '')}>
+                                <PreferenceGroup title={tr("Периодические задачи")}
+                                    description={t('Уже созданные задачи сохраняются при изменении. Новая задача создаётся отдельно.', 'Existing task edits are saved automatically. New tasks are created separately.')}>
+                                    <div className="settings-row">
+                                        <div className="settings-row-copy">
+                                            <strong>{t('Расписание Веры', 'Vera’s schedule')}</strong>
+                                            <small>{t('Напоминания и регулярные действия.', 'Reminders and recurring actions.')}</small>
+                                        </div>
+                                        <div className="settings-row-control">
+                                            <button type="button" onClick={handleAddTask}
+                                                disabled={!tasksLoaded || loading || tasks.length >= 200 || !!draftTaskId}
+                                                className="settings-add-button"><Plus size={14} aria-hidden="true"/>{tr("Добавить задачу")}</button>
+                                        </div>
+                                    </div>
+                                    {tasks.map((task, idx) => {
+                                        const isDraft = task.id === draftTaskId;
+                                        const type = task.monitor ? 'monitor' : task.notify_only ? 'reminder' : 'action';
+                                        const taskName = task.task_text || t('Новая задача', 'New task');
+                                        return <div key={task.id || idx} className={'settings-task-card settings-row-stack ' + (isDraft ? 'task-draft' : '')}>
+                                            <div className="settings-task-title">
+                                                <strong>{isDraft ? t('Новая задача', 'New task') : taskName}</strong>
+                                                <div className="settings-task-actions">
+                                                    <SettingsSwitch compact checked={task.enabled}
+                                                        label={t('Задача включена', 'Task enabled')}
+                                                        onChange={checked => handleTaskChange(idx, 'enabled', checked)}/>
+                                                    <button type="button" className="settings-task-remove"
                                                         onClick={() => handleRemoveTask(idx)}
-                                                        className="p-1.5 opacity-50 hover:opacity-100 hover:bg-red-500/20 text-red-400 rounded-lg transition-all"
-                                                        title="Удалить задачу"
-                                                    >
-                                                        <X size={16} />
+                                                        aria-label={isDraft ? t('Отменить создание задачи', 'Cancel new task') : tr("Удалить задачу")}
+                                                        title={isDraft ? t('Отмена', 'Cancel') : tr("Удалить задачу")}>
+                                                        <X size={15} aria-hidden="true"/>
                                                     </button>
                                                 </div>
                                             </div>
-                                            <div className="settings-task-schedule-row">
-                                                <div className="settings-select-shell compact">
-                                                    <select
-                                                        value={task.recurring}
-                                                        onChange={e => handleTaskChange(idx, 'recurring', e.target.value)}
-                                                        className="settings-select-control"
-                                                    >
-                                                        <option value="once">Один раз</option>
-                                                        <option value="daily">Ежедневно</option>
-                                                        <option value="weekdays">По будням</option>
-                                                        <option value="weekends">По выходным</option>
-                                                        <option value="interval">С интервалом</option>
-                                                    </select>
-                                                </div>
-
-                                                {task.recurring !== 'interval' && (
-                                                    <input
-                                                        type="time"
-                                                        value={task.time ? task.time.split(':').map((p: string) => p.padStart(2, '0')).join(':') : ''}
-                                                        onChange={e => handleTaskChange(idx, 'time', e.target.value)}
-                                                        className="bg-black/30 border border-white/10 rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:border-white/30"
-                                                    />
-                                                )}
-
-                                                {task.recurring === 'once' && (
-                                                    <input
-                                                        type="date"
-                                                        value={task.target_date || ''}
-                                                        onChange={e => handleTaskChange(idx, 'target_date', e.target.value)}
-                                                        className="bg-black/30 border border-white/10 rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:border-white/30"
-                                                    />
-                                                )}
-
-                                                {task.recurring === 'interval' && (
-                                                    <div className="settings-interval-input">
-                                                        <input
-                                                            type="number"
-                                                            min="1"
-                                                            value={task.interval_minutes}
-                                                            onChange={e => handleTaskChange(idx, 'interval_minutes', parseInt(e.target.value) || 0)}
-                                                            className="settings-interval-number"
-                                                        />
-                                                        <span>минут</span>
-                                                    </div>
-                                                )}
+                                            <PreferenceRow label={t('Описание', 'Description')} stack>
+                                                <input type="text" value={task.task_text} maxLength={600}
+                                                    aria-label={t('Текст задачи', 'Task text')}
+                                                    onChange={e => handleTaskChange(idx, 'task_text', e.target.value)}
+                                                    className="settings-task-text"
+                                                    placeholder={tr("Текст задачи (например, выпей воду)")}/>
+                                            </PreferenceRow>
+                                            <div className="settings-task-mode">
+                                                <PreferenceRow label={t('Тип задачи', 'Task type')}
+                                                    description={!isDraft ? t('Чтобы изменить тип, создайте новую задачу.', 'Create a new task to change its type.') : undefined}>
+                                                    <SettingsSelect ariaLabel={t('Тип задачи', 'Task type')}
+                                                        disabled={!isDraft} value={type}
+                                                        onChange={mode => {
+                                                            if (!isDraft) return;
+                                                            setTasks(prev => prev.map(item => item.id === task.id ? { ...item, monitor: mode === 'monitor', notify_only: mode === 'reminder' } : item));
+                                                        }}
+                                                        options={[
+                                                            {value:'reminder',label:t('Напоминание', 'Reminder'), description:t('Только напомнить.', 'Send a reminder only.')},
+                                                            {value:'action',label:t('Выполнить задачу', 'Run a task'), description:t('Выполнить заданное действие.', 'Execute the specified task.')},
+                                                            ...(task.monitor ? [{value:'monitor',label:t('Наблюдение', 'Monitoring')}] : []),
+                                                        ]}/>
+                                                </PreferenceRow>
                                             </div>
-                                        </div>
-                                    ))}
-                                    {tasks.length === 0 && (
-                                        <div className="text-sm opacity-50 px-2 py-4 border border-dashed border-white/10 rounded-lg text-center">
-                                            Нет активных задач
-                                        </div>
-                                    )}
-                                </div>
+                                            <PreferenceRow label={t('Повтор', 'Repeat')}>
+                                                <SettingsSelect ariaLabel={t('Повтор', 'Repeat')} value={task.recurring}
+                                                    onChange={recurring => handleTaskChange(idx, 'recurring', recurring)}
+                                                    options={[
+                                                        {value:'once',label:tr("Один раз")},
+                                                        {value:'daily',label:tr("Ежедневно")},
+                                                        {value:'weekdays',label:tr("По будням")},
+                                                        {value:'weekends',label:tr("По выходным")},
+                                                        {value:'interval',label:tr("С интервалом")},
+                                                    ]}/>
+                                            </PreferenceRow>
+                                            {task.recurring !== 'interval' && <PreferenceRow label={t('Время', 'Time')}>
+                                                <input type="time" aria-label={t('Время', 'Time')}
+                                                    value={task.time ? task.time.split(':').map((p: string) => p.padStart(2, '0')).join(':') : ''}
+                                                    onChange={e => handleTaskChange(idx, 'time', e.target.value)}
+                                                    className="settings-task-time"/>
+                                            </PreferenceRow>}
+                                            {task.recurring === 'once' && <PreferenceRow label={t('Дата', 'Date')}>
+                                                <input type="date" aria-label={t('Дата', 'Date')} value={task.target_date || ''}
+                                                    onChange={e => handleTaskChange(idx, 'target_date', e.target.value)}/>
+                                            </PreferenceRow>}
+                                            {task.recurring === 'interval' && <PreferenceRow label={t('Интервал', 'Interval')}>
+                                                <div className="settings-interval-input">
+                                                    <input type="number" aria-label={t('Интервал в минутах', 'Interval in minutes')}
+                                                        min="1" max="43200" value={task.interval_minutes}
+                                                        onChange={e => handleTaskChange(idx, 'interval_minutes', parseInt(e.target.value) || 0)}
+                                                        className="settings-interval-number"/>
+                                                    <span>{tr("минут")}</span>
+                                                </div>
+                                            </PreferenceRow>}
+                                            {isDraft && <div className="settings-task-draft-actions">
+                                                <span>{t('Черновик ещё не сохранён.', 'This draft hasn’t been saved yet.')}</span>
+                                                <button type="button" className="settings-add-button" data-task-create
+                                                    disabled={!validateTask(task)} onClick={commitTaskDraft}>{t('Создать задачу', 'Create task')}</button>
+                                            </div>}
+                                        </div>;
+                                    })}
+                                    {!tasksLoaded && <div className="settings-task-empty" role="status">{t('Расписание пока недоступно.', 'The schedule is not available yet.')}</div>}
+                                    {tasksLoaded && tasks.length === 0 && <div className="settings-task-empty">{tr("Нет активных задач")}</div>}
+                                </PreferenceGroup>
                             </section>
 
                         </div>
@@ -2048,24 +1995,6 @@ function SettingsModal({
                     </div>
                 </div>
 
-                {/* Footer */}
-                <div className="settings-footer no-drag-region">
-                    <div className={`settings-message ${/^(?:ошибка|не удалось|заполните)/i.test(message) ? 'error' : ''}`} role={/^(?:ошибка|не удалось|заполните)/i.test(message) ? 'alert' : 'status'}>
-                        {message}
-                    </div>
-                    <div className="flex gap-2">
-                        <button onClick={closeSettings} disabled={loading} className="settings-footer-button secondary">
-                            Закрыть
-                        </button>
-                        <button
-                            onClick={handleSave}
-                            disabled={loading || cudaBusy || missingCuda || !configLoaded || (!configDirty && !tasksDirty && !promptDirty) || (promptDirty && !promptDraft.trim())}
-                            className="settings-footer-button primary"
-                        >
-                            {loading ? 'Сохранение...' : 'Сохранить'}
-                        </button>
-                    </div>
-                </div>
             </motion.div>
         </div>
     );
@@ -2134,14 +2063,6 @@ function mergeAssistantMessage(messages: Message[], message: Message): Message[]
     return next;
 }
 
-interface LogEntry {
-    id: number;
-    time: string;
-    level: 'info' | 'success' | 'error';
-    text: string;
-    detail?: string;
-}
-
 interface RuntimeInfo {
     version: string;
     model_name: string;
@@ -2172,13 +2093,13 @@ interface AgentRuntimeState {
 
 const AGENT_COMPONENT_LABELS: Record<AgentComponentName, string> = {
     llm: 'LLM',
-    tts: 'синтез речи (Supertonic)',
-    stt: 'распознавание речи (STT)',
-    audio: 'аудиовход',
+    get tts() { return tr("синтез речи (Supertonic)") },
+    get stt() { return tr("распознавание речи (STT)") },
+    get audio() { return tr("аудиовход") },
 };
 
 function formatAgentRuntimeTitle(runtime: AgentRuntimeState | null): string {
-    if (!runtime) return 'Состояние компонентов ещё не получено';
+    if (!runtime) return tr("Состояние компонентов ещё не получено");
     return (Object.keys(runtime.components) as AgentComponentName[])
         .map(name => {
             const component = runtime.components[name];
@@ -2213,10 +2134,10 @@ function noLlamaUpdateMessage(data: LlamaUpdateInfo, name = 'llama.cpp'): string
     const build = data.current?.build != null ? `b${data.current.build}` : data.latest?.tag;
     const version = build ? ` ${build}` : '';
     if (data.reason === 'no_compatible_update') {
-        const upstream = data.latest_release?.tag ? ` Последний релиз GitHub — ${data.latest_release.tag}.` : '';
-        return `Установлена версия ${name}${version}. Более новой совместимой сборки пока нет.${upstream}`;
+        const upstream = data.latest_release?.tag ? fmt(" Последний релиз GitHub — {0}.", [data.latest_release.tag]) : '';
+        return fmt("Установлена версия {0}{1}. Более новой совместимой сборки пока нет.{2}", [name, version, upstream]);
     }
-    return `Установлена актуальная версия ${name}${version}.`;
+    return fmt("Установлена актуальная версия {0}{1}.", [name, version]);
 }
 
 function SourceChips({ sources }: { sources: string[] }) {
@@ -2224,7 +2145,7 @@ function SourceChips({ sources }: { sources: string[] }) {
     const hosts = sources.map(getDomain);
     const counts = new Map<string, number>();
     return (
-        <div className="source-chip-wrap" role="group" aria-label="Источники">
+        <div className="source-chip-wrap" role="group" aria-label={tr("Источники")}>
             <Globe2 size={14} aria-hidden="true" />
             {sources.map((url, i) => {
                 const host = hosts[i];
@@ -2235,7 +2156,7 @@ function SourceChips({ sources }: { sources: string[] }) {
                 return (
                     <button key={url} type="button" title={url}
                         className={weather ? 'source-chip weather-source' : 'source-chip'}
-                        aria-label={`Открыть источник ${label}, ${url}`}
+                        aria-label={fmt("Открыть источник {0}, {1}", [label, url])}
                         onClick={() => void ipcRenderer?.openExternal(url)}>
                         <span dir="auto">{label}{index > 1 ? ' · ' + index : ''}</span>
                         <ExternalLink size={11} aria-hidden="true" />
@@ -2259,6 +2180,7 @@ const MessageBubble = memo(function MessageBubble({
     onImageOpen,
     onImageContextMenu,
 }: MessageProps) {
+    useVeraLocale();
     const parsedMessage = useMemo(
         () => (msg.role === 'assistant' ? parseMessage(msg.text) : null),
         [msg.role, msg.text],
@@ -2294,13 +2216,13 @@ const MessageBubble = memo(function MessageBubble({
                     <button
                         type="button"
                         className="user-message-image-button"
-                        onClick={() => onImageOpen(imagePreview, msg.file || 'Прикреплённое изображение', msg.imageAttachment)}
+                        onClick={() => onImageOpen(imagePreview, msg.file || tr("Прикреплённое изображение"), msg.imageAttachment)}
                         onContextMenu={event => onImageContextMenu(event, imagePreview)}
-                        title="Открыть изображение"
+                        title={tr("Открыть изображение")}
                     >
                         <img
                             src={imagePreview}
-                            alt={msg.file || 'Прикреплённое изображение'}
+                            alt={msg.file || tr("Прикреплённое изображение")}
                             className="user-message-image"
                         />
                     </button>
@@ -2352,13 +2274,11 @@ const MessageBubble = memo(function MessageBubble({
                                 <button
                                     onClick={async () => {
                                         try {
-                                            if (!ipcRenderer) throw new Error('Команда доступна в настольной Vera');
+                                            if (!ipcRenderer) throw new Error(tr("Команда доступна в настольной Vera"));
                                             await ipcRenderer.invoke('workspace-reveal-item', docPath);
                                         } catch (error) {
                                             window.alert(
-                                                `Не удалось открыть папку: ${
-                                                    error instanceof Error ? error.message : String(error)
-                                                }`,
+                                                fmt("Не удалось открыть папку: {0}", [error instanceof Error ? error.message : String(error)]),
                                             );
                                         }
                                     }}
@@ -2366,13 +2286,13 @@ const MessageBubble = memo(function MessageBubble({
                                     title={docPath}
                                 >
                                     <FolderOpen size={12} />
-                                    Открыть папку с файлом
+                                    {tr("Открыть папку с файлом")}
                                 </button>
                             </div>
                         )}
                         {msg.tokensPerSecond && msg.tokensPerSecond > 0 && (
-                            <div className="assistant-speed-meter" title="Скорость генерации по данным модели">
-                                {msg.tokensPerSecond.toFixed(1)} ток/с
+                            <div className="assistant-speed-meter" title={tr("Скорость генерации по данным модели")}>
+                                {msg.tokensPerSecond.toFixed(1)} {tr("ток/с")}
                             </div>
                         )}
                     </>
@@ -2440,15 +2360,15 @@ function ImagePreviewOverlay({
         return () => dialog.close();
     }, []);
     return (
-        <dialog ref={dialogRef} className="image-preview-overlay no-drag-region" aria-label="Просмотр изображения"
+        <dialog ref={dialogRef} className="image-preview-overlay no-drag-region" aria-label={tr("Просмотр изображения")}
             onClick={event => { if (event.target === event.currentTarget) onClose(); }}
             onCancel={event => { event.preventDefault(); onClose(); }}>
-            <button type="button" className="image-preview-close" onClick={onClose} title="Закрыть просмотр" aria-label="Закрыть просмотр">
+            <button type="button" className="image-preview-close" onClick={onClose} title={tr("Закрыть просмотр")} aria-label={tr("Закрыть просмотр")}>
                 <X size={20} />
             </button>
             <img
                 src={image.src}
-                alt={image.alt || 'Изображение'}
+                alt={image.alt || tr("Изображение")}
                 onContextMenu={event => onImageContextMenu(event, image.src)}
             />
             {children}
@@ -2488,7 +2408,7 @@ function ImageContextMenu({
                     onClose();
                 }}
             >
-                Скопировать
+                {tr("Скопировать")}
             </button>
         </div>
     );
@@ -2670,7 +2590,7 @@ function WorkspacePanel({
             setDirectoryChildren({});
             setExpandedPaths(new Set());
         } catch (error) {
-            setFileError(error instanceof Error ? error.message : 'Не удалось прочитать папку');
+            setFileError(error instanceof Error ? error.message : tr("Не удалось прочитать папку"));
         } finally {
             setLoadingPaths(previous => {
                 const next = new Set(previous);
@@ -2715,7 +2635,7 @@ function WorkspacePanel({
                 const entries = await loadDirectory(entry.path);
                 setDirectoryChildren(previous => ({ ...previous, [entry.path]: entries }));
             } catch (error) {
-                setFileError(error instanceof Error ? error.message : 'Не удалось прочитать папку');
+                setFileError(error instanceof Error ? error.message : tr("Не удалось прочитать папку"));
                 return;
             } finally {
                 setLoadingPaths(previous => {
@@ -2733,7 +2653,7 @@ function WorkspacePanel({
         try {
             await ipcRenderer.invoke('workspace-open-file', entry.path);
         } catch (error) {
-            setFileError(error instanceof Error ? error.message : 'Не удалось открыть файл');
+            setFileError(error instanceof Error ? error.message : tr("Не удалось открыть файл"));
         }
     };
 
@@ -2751,7 +2671,7 @@ function WorkspacePanel({
     };
 
     const createFile = async (target: WorkspaceFileTarget, name: string) => {
-        if (!ipcRenderer || currentDirectory() !== target.root) throw new Error('Рабочая папка изменилась.');
+        if (!ipcRenderer || currentDirectory() !== target.root) throw new Error(tr("Рабочая папка изменилась."));
         const created = await ipcRenderer.invoke<WorkspaceEntry>('workspace-create-file', { ...target, name });
         if (currentDirectory() !== target.root) return;
         setFileError('');
@@ -2762,7 +2682,7 @@ function WorkspacePanel({
             // Creation succeeded. Display the returned file even if the directory cannot be refreshed.
             const previous = target.directory === target.root ? rootEntries : directoryChildren[target.directory] || [];
             entries = [...previous.filter(entry => entry.path !== created.path), created];
-            setFileError('Файл создан. Не удалось обновить содержимое папки.');
+            setFileError(tr("Файл создан. Не удалось обновить содержимое папки."));
         }
         if (currentDirectory() !== target.root) return;
         if (target.directory === target.root) {
@@ -2778,7 +2698,7 @@ function WorkspacePanel({
     return (
         <aside ref={panel} className="workspace-panel no-drag-region"
             style={{ display: visible ? undefined : 'none' }}>
-            <div className="workspace-resize-handle" role="separator" aria-label="Ширина рабочей панели" aria-orientation="vertical" tabIndex={0}
+            <div className="workspace-resize-handle" role="separator" aria-label={tr("Ширина рабочей панели")} aria-orientation="vertical" tabIndex={0}
                 onPointerDown={event => {
                     if (event.button !== 0 || !panel.current || drag.current) return;
                     event.preventDefault();
@@ -2821,16 +2741,16 @@ function WorkspacePanel({
                     panel.current.style.setProperty(WORKSPACE_PANEL_WIDTH_PROPERTY, `${next}px`);
                     localStorage.setItem(WORKSPACE_PANEL_WIDTH_STORAGE_KEY, String(next));
                 }}>
-                <Zap size={14} strokeWidth={1.8} aria-hidden="true" />
+                <Menu size={14} strokeWidth={1.8} aria-hidden="true" />
             </div>
             <div className="workspace-panel-tabs">
-                <button type="button" className={mode === 'files' ? 'active' : ''} onClick={() => onModeChange('files')} title="Файлы">
+                <button type="button" className={mode === 'files' ? 'active' : ''} onClick={() => onModeChange('files')} title={tr("Файлы")}>
                     <FolderOpen size={16} />
                 </button>
                 <button type="button" className={mode === 'terminal' ? 'active' : ''} onClick={() => onModeChange('terminal')} title="CMD">
                     <TerminalSquare size={16} />
                 </button>
-                {ipcRenderer && <button type="button" className={mode === 'browser' ? 'active' : ''} onClick={() => onModeChange('browser')} title="Браузер" aria-label="Браузер">
+                {ipcRenderer && <button type="button" className={mode === 'browser' ? 'active' : ''} onClick={() => onModeChange('browser')} title={tr("Браузер")} aria-label={tr("Браузер")}>
                     <Globe2 size={16} />
                 </button>}
             </div>
@@ -2839,28 +2759,28 @@ function WorkspacePanel({
                 <div className="workspace-files-view" onContextMenu={event => showFileMenu(event, rootPath)}>
                     <div className="workspace-panel-heading">
                         <div>
-                            <strong>{rootName || 'Файлы'}</strong>
+                            <strong>{rootName || tr("Файлы")}</strong>
                         </div>
                         <div className="workspace-heading-actions">
                             {rootPath && (
                                 <>
                                     <button type="button" onClick={() => setCreateTarget({ root: rootPath, directory: rootPath })}
-                                        title="Создать файл" aria-label="Создать файл">
+                                        title={tr("Создать файл")} aria-label={tr("Создать файл")}>
                                         <FilePlus2 size={14} />
                                     </button>
-                                    <button type="button" onClick={refreshRoot} title="Обновить">
+                                    <button type="button" onClick={refreshRoot} title={tr("Обновить")}>
                                         <RefreshCw size={14} />
                                     </button>
                                     <button
                                         type="button"
                                         onClick={() => ipcRenderer?.invoke('workspace-open-file', rootPath)}
-                                        title="Открыть в проводнике"
+                                        title={tr("Открыть в проводнике")}
                                     >
                                         <ExternalLink size={14} />
                                     </button>
                                 </>
                             )}
-                            <button type="button" onClick={chooseDirectory} title="Выбрать папку">
+                            <button type="button" onClick={chooseDirectory} title={tr("Выбрать папку")}>
                                 <FolderOpen size={14} />
                             </button>
                         </div>
@@ -2868,7 +2788,7 @@ function WorkspacePanel({
                     {!rootPath && (
                         <button type="button" className="workspace-select-directory" onClick={chooseDirectory}>
                             <FolderOpen size={18} />
-                            <span>Выбрать папку</span>
+                            <span>{tr("Выбрать папку")}</span>
                         </button>
                     )}
                     {fileError && <div className="workspace-panel-error">{fileError}</div>}
@@ -2888,7 +2808,7 @@ function WorkspacePanel({
                             />
                         ))}
                     </div>
-                    {rootPath && <div className="workspace-files-hint">Перетащите файл в чат или откройте двойным щелчком</div>}
+                    {rootPath && <div className="workspace-files-hint">{tr("Перетащите файл в чат или откройте двойным щелчком")}</div>}
                     {fileMenu && <WorkspaceFileMenu position={fileMenu} onClose={closeFileMenu}
                         onCreate={() => {
                             setCreateTarget({ root: fileMenu.root, directory: fileMenu.directory });
@@ -2899,12 +2819,12 @@ function WorkspacePanel({
             {createTarget && <WorkspaceFileNameDialog target={createTarget} onClose={closeCreateFile}
                 onCreate={name => createFile(createTarget, name)} />}
             {terminalOpened && (
-                <Suspense fallback={<div className="workspace-panel-error">Загрузка терминала...</div>}>
+                <Suspense fallback={<div className="workspace-panel-error">{tr("Загрузка терминала...")}</div>}>
                     <WorkspaceTerminal active={visible && mode === 'terminal'} />
                 </Suspense>
             )}
             {mode === 'browser' && (
-                <Suspense fallback={<div className="workspace-panel-error">Загрузка панели…</div>}>
+                <Suspense fallback={<div className="workspace-panel-error">{tr("Загрузка панели…")}</div>}>
                     <WorkspaceBrowser visible={visible && browserVisible} session={session} onClose={onClose} />
                 </Suspense>
             )}
@@ -2925,7 +2845,7 @@ function ProjectsView({ onClose }: { onClose: () => void }) {
         try {
             setProjects(await ipcRenderer.invoke('projects-list') as ProjectEntry[]);
         } catch (loadError) {
-            setError(loadError instanceof Error ? loadError.message : 'Не удалось загрузить проекты');
+            setError(loadError instanceof Error ? loadError.message : tr("Не удалось загрузить проекты"));
         } finally {
             setLoading(false);
         }
@@ -2936,14 +2856,14 @@ function ProjectsView({ onClose }: { onClose: () => void }) {
     }, [refresh]);
 
     const trashProject = useCallback(async (project: ProjectEntry) => {
-        if (!ipcRenderer || !window.confirm(`Переместить «${project.name}» в корзину?`)) return;
+        if (!ipcRenderer || !window.confirm(fmt("Переместить «{0}» в корзину?", [project.name]))) return;
         setDeletingPath(project.path);
         setError('');
         try {
             await ipcRenderer.invoke('projects-trash', project.path);
             setProjects(current => current.filter(item => item.path !== project.path));
         } catch (deleteError) {
-            setError(deleteError instanceof Error ? deleteError.message : 'Не удалось удалить проект');
+            setError(deleteError instanceof Error ? deleteError.message : tr("Не удалось удалить проект"));
         } finally {
             setDeletingPath(null);
         }
@@ -2953,16 +2873,16 @@ function ProjectsView({ onClose }: { onClose: () => void }) {
         <section className="projects-view no-drag-region">
             {error && <div className="workspace-panel-error">{error}</div>}
             <div className="projects-inline-actions">
-                <button type="button" onClick={refresh} title="Обновить"><RefreshCw size={15} /></button>
-                <button type="button" onClick={onClose} title="Закрыть"><X size={16} /></button>
+                <button type="button" onClick={refresh} title={tr("Обновить")}><RefreshCw size={15} /></button>
+                <button type="button" onClick={onClose} title={tr("Закрыть")}><X size={16} /></button>
             </div>
             {loading ? (
-                <div className="projects-empty">Загрузка проектов...</div>
+                <div className="projects-empty">{tr("Загрузка проектов...")}</div>
             ) : projects.length === 0 ? (
                 <div className="projects-empty">
                     <FileStack size={28} />
-                    <strong>Проектов пока нет</strong>
-                    <span>Созданные презентации появятся здесь автоматически.</span>
+                    <strong>{tr("Проектов пока нет")}</strong>
+                    <span>{tr("Созданные презентации появятся здесь автоматически.")}</span>
                 </div>
             ) : (
                 <div className="projects-grid">
@@ -2971,14 +2891,14 @@ function ProjectsView({ onClose }: { onClose: () => void }) {
                             <div className="project-card-icon"><FileStack size={20} /></div>
                             <div className="project-card-copy">
                                 <strong title={project.name}>{project.name.replace(/\.pptx$/i, '')}</strong>
-                                <span>{formatFileSize(project.size)} · {new Date(project.updatedAt).toLocaleString('ru-RU')}</span>
+                                <span>{formatFileSize(project.size)} · {new Date(project.updatedAt).toLocaleString(intlLocale())}</span>
                             </div>
                             <div className="project-card-actions">
                                 <button type="button" onClick={() => ipcRenderer?.invoke('workspace-open-file', project.path)}>
-                                    Открыть
+                                    {tr("Открыть")}
                                 </button>
                                 <button type="button" onClick={() => ipcRenderer?.invoke('workspace-reveal-item', project.path)}>
-                                    В проводнике
+                                    {tr("В проводнике")}
                                 </button>
                                 <button
                                     type="button"
@@ -2987,7 +2907,7 @@ function ProjectsView({ onClose }: { onClose: () => void }) {
                                     onClick={() => void trashProject(project)}
                                 >
                                     <Trash2 size={12} />
-                                    {deletingPath === project.path ? 'Удаление...' : 'Удалить'}
+                                    {deletingPath === project.path ? tr("Удаление...") : tr("Удалить")}
                                 </button>
                             </div>
                         </article>
@@ -3009,7 +2929,7 @@ function SkillsView({ onClose }: { onClose: () => void }) {
         try {
             setSkills(await loadSkillCatalog());
         } catch (loadError) {
-            setError(loadError instanceof Error ? loadError.message : 'Не удалось загрузить skills');
+            setError(loadError instanceof Error ? loadError.message : tr("Не удалось загрузить skills"));
         } finally {
             setLoading(false);
         }
@@ -3023,22 +2943,22 @@ function SkillsView({ onClose }: { onClose: () => void }) {
         <section className="skills-view no-drag-region">
             <div className="skills-header">
                 <div>
-                    <h2>Навыки</h2>
-                    <span>{loading ? 'Загрузка...' : `${skills.length} установлено`}</span>
+                    <h2>{tr("Навыки")}</h2>
+                    <span>{loading ? tr("Загрузка...") : fmt("{0} установлено", [skills.length])}</span>
                 </div>
                 <div className="skills-header-actions">
-                    <button type="button" onClick={() => void refresh()} title="Обновить"><RefreshCw size={15} /></button>
-                    <button type="button" onClick={onClose} title="Закрыть"><X size={16} /></button>
+                    <button type="button" onClick={() => void refresh()} title={tr("Обновить")}><RefreshCw size={15} /></button>
+                    <button type="button" onClick={onClose} title={tr("Закрыть")}><X size={16} /></button>
                 </div>
             </div>
             {error && <div className="workspace-panel-error">{error}</div>}
             {loading ? (
-                <div className="skills-empty">Загрузка skills...</div>
+                <div className="skills-empty">{tr("Загрузка skills...")}</div>
             ) : skills.length === 0 ? (
                 <div className="skills-empty">
                     <BookOpen size={28} />
-                    <strong>Установленных skills пока нет</strong>
-                    <span>Добавьте навык в папку Vera/skills, чтобы он появился здесь.</span>
+                    <strong>{tr("Установленных skills пока нет")}</strong>
+                    <span>{tr("Добавьте навык в папку Vera/skills, чтобы он появился здесь.")}</span>
                 </div>
             ) : (
                 <div className="skills-grid">
@@ -3051,17 +2971,17 @@ function SkillsView({ onClose }: { onClose: () => void }) {
                                     <code>{skill.name}</code>
                                 </div>
                                 <span className={`skill-source ${skill.source}`}>
-                                    {skill.source === 'user' ? 'Пользовательский' : 'Встроенный'}
+                                    {skill.source === 'user' ? tr("Пользовательский") : tr("Встроенный")}
                                 </span>
                             </div>
-                            <p>{skill.description || 'Описание навыка не указано.'}</p>
+                            <p>{skill.description || tr("Описание навыка не указано.")}</p>
                             <div className="skill-card-meta">
-                                {skill.model_profile && <span>Модель: {skill.model_profile}</span>}
-                                {skill.activation && <span>Активация: {skill.activation}</span>}
+                                {skill.model_profile && <span>{tr("Модель:")} {skill.model_profile}</span>}
+                                {skill.activation && <span>{tr("Активация:")} {skill.activation}</span>}
                             </div>
                             {skill.allowed_tools.length > 0 && (
                                 <div className="skill-tools">
-                                    <span className="skill-tools-label"><Wrench size={12} /> Инструменты</span>
+                                    <span className="skill-tools-label"><Wrench size={12} /> {tr("Инструменты")}</span>
                                     {skill.allowed_tools.map(tool => <code key={tool}>{tool}</code>)}
                                 </div>
                             )}
@@ -3112,13 +3032,15 @@ function ChatView({
     const [agentRuntime, setAgentRuntime] = useState<AgentRuntimeState | null>(null);
     const [reminderNotice, setReminderNotice] = useState<{ timer: boolean; background?: boolean; message: string } | null>(null);
     const modelFailure = agentRuntime?.components.llm.status === 'error'
-        ? agentRuntime.components.llm.error || 'Не удалось запустить модель.'
+        ? agentRuntime.components.llm.error || tr("Не удалось запустить модель.")
         : null;
     const startupFailure = modelFailure;
     const modelStarting = isConnected && !startupFailure && agentRuntime?.components.llm.status === 'starting';
     const composerAvailable = isAgentReady || modelStarting;
     const [isMaximized, setIsMaximized] = useState(false);
-    const [logsOpen, setLogsOpen] = useState(false);
+    const chatPreferences = useInterfacePreferences();
+    const [logsOpen, setLogsOpen] = useState(chatPreferences.logsOnStart);
+    useEffect(() => setLogsOpen(chatPreferences.logsOnStart), [chatPreferences.logsOnStart]);
     const [logs, setLogs] = useState<LogEntry[]>([]);
     const [settingsInitialSection, setSettingsInitialSection] = useState('appearance');
     const [runtimeInfo, setRuntimeInfo] = useState<RuntimeInfo>(() => ({
@@ -3218,7 +3140,6 @@ function ChatView({
     const chunkFlushRafRef = useRef<number | null>(null);
     const ignoreLateChunksRef = useRef(false);
     const logSequenceRef = useRef(0);
-    const logsEndRef = useRef<HTMLDivElement | null>(null);
     const dragDepthRef = useRef(0);
     const agentReadyRef = useRef(false);
     const lastModelErrorRef = useRef<string | null>(null);
@@ -3247,7 +3168,7 @@ function ChatView({
     ) => {
         const entry: LogEntry = {
             id: ++logSequenceRef.current,
-            time: new Date().toLocaleTimeString('ru-RU', {
+            time: new Date().toLocaleTimeString(intlLocale(), {
                 hour: '2-digit',
                 minute: '2-digit',
                 second: '2-digit',
@@ -3259,11 +3180,7 @@ function ChatView({
         setLogs(prev => [...prev.slice(-299), entry]);
     }, []);
 
-    useEffect(() => {
-        if (logsOpen) {
-            logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-        }
-    }, [logs, logsOpen]);
+
 
     useEffect(() => {
         if (!ipcRenderer) return;
@@ -3273,7 +3190,7 @@ function ChatView({
             const tag = data.latest?.tag;
             if (data.update_available && tag && llamaUpdateNotifiedRef.current !== tag) {
                 llamaUpdateNotifiedRef.current = tag;
-                appendLog(`Доступно обновление llama.cpp ${tag}`, 'info');
+                appendLog(fmt("Доступно обновление llama.cpp {0}", [tag]), 'info');
             }
         };
         ipcRenderer.on('runtime-update', receiveUpdate);
@@ -3320,10 +3237,10 @@ function ChatView({
                 lastModified: Date.now(),
             });
             setAttachedFile(file);
-            appendLog('Файл прикреплён', 'success', result.name);
+            appendLog(tr("Файл прикреплён"), 'success', result.name);
         } catch (error) {
             appendLog(
-                'Не удалось прикрепить файл',
+                tr("Не удалось прикрепить файл"),
                 'error',
                 error instanceof Error ? error.message : String(error),
             );
@@ -3370,7 +3287,7 @@ function ChatView({
         const file = event.dataTransfer.files?.[0];
         if (!file) return;
         setAttachedFile(file);
-        appendLog('Файл прикреплён', 'success', file.name);
+        appendLog(tr("Файл прикреплён"), 'success', file.name);
     }, [appendLog, attachWorkspaceFile]);
 
     const pushSystemMessage = useCallback((text: string) => {
@@ -3592,7 +3509,7 @@ function ChatView({
 
             event.preventDefault();
             if (pastedFile.size === 0 || pastedFile.size > 20 * 1024 * 1024) {
-                pushSystemMessage('Можно прикрепить непустой файл размером до 20 МиБ.');
+                pushSystemMessage(tr("Можно прикрепить непустой файл размером до 20 МиБ."));
                 return;
             }
             const isClipboardImage = isImageFile(pastedFile);
@@ -3605,7 +3522,7 @@ function ChatView({
                 : pastedFile;
             setAttachedFile(file);
             appendLog(
-                isClipboardImage ? 'Изображение вставлено из буфера' : 'Файл вставлен из буфера',
+                isClipboardImage ? tr("Изображение вставлено из буфера") : tr("Файл вставлен из буфера"),
                 'success',
                 file.name,
             );
@@ -3620,7 +3537,7 @@ function ChatView({
             if (nextId) {
                 if (nextId === activeSessionIdRef.current) return;
                 selectSession(nextId).catch(error => {
-                    pushSystemMessage(`Ошибка переключения сессии: ${error.message}`);
+                    pushSystemMessage(fmt("Ошибка переключения сессии: {0}", [error.message]));
                 });
                 return;
             }
@@ -3683,7 +3600,7 @@ function ChatView({
             setHistoryCursor(page.next_before_id);
             setHasMoreHistory(page.has_more);
         } catch (error) {
-            appendLog(`Не удалось загрузить ранние сообщения: ${String(error)}`, 'error');
+            appendLog(fmt("Не удалось загрузить ранние сообщения: {0}", [String(error)]), 'error');
         } finally {
             setLoadingOlder(false);
         }
@@ -3694,16 +3611,16 @@ function ChatView({
     );
     const installLlamaUpdate = useCallback(async () => {
         if (!llamaUpdate?.update_available || llamaUpdateBusyRef.current) return;
-        const latest = llamaUpdate.latest?.tag || (llamaUpdate.latest?.build ? `b${llamaUpdate.latest.build}` : 'новая сборка');
+        const latest = llamaUpdate.latest?.tag || (llamaUpdate.latest?.build ? `b${llamaUpdate.latest.build}` : tr("новая сборка"));
         const confirmed = window.confirm(
-            `Установить llama.cpp ${latest}? Vera применит версию при следующем запуске.`,
+            fmt("Установить llama.cpp {0}? Vera применит версию при следующем запуске.", [latest]),
         );
         if (!confirmed) return;
 
         llamaUpdateBusyRef.current = true;
         setLlamaUpdating(true);
-        appendLog(`Обновляю llama.cpp до ${latest}`, 'info');
-        pushSystemMessage(`Обновляю llama.cpp до ${latest}. Это может занять пару минут.`);
+        appendLog(fmt("Обновляю llama.cpp до {0}", [latest]), 'info');
+        pushSystemMessage(fmt("Обновляю llama.cpp до {0}. Это может занять пару минут.", [latest]));
         try {
 
             const response = await veraFetch('/api/llama-update/install', {
@@ -3716,14 +3633,14 @@ function ChatView({
                 error: `HTTP ${response.status}`,
             }));
             if (!response.ok || data.status === 'error') {
-                throw new Error(data.error || 'Не удалось установить обновление.');
+                throw new Error(data.error || tr("Не удалось установить обновление."));
             }
             if (data.status === 'busy') {
-                throw new Error(data.error || 'Обновление уже выполняется.');
+                throw new Error(data.error || tr("Обновление уже выполняется."));
             }
             if (!data.installed && data.update_available) {
                 setLlamaUpdate(data);
-                pushSystemMessage(`Доступна другая сборка llama.cpp ${data.latest?.tag || ''}. Подтвердите установку ещё раз.`);
+                pushSystemMessage(fmt("Доступна другая сборка llama.cpp {0}. Подтвердите установку ещё раз.", [data.latest?.tag || '']));
                 return;
             }
             if (!data.installed && data.update_available === false) {
@@ -3734,15 +3651,15 @@ function ChatView({
             }
             setLlamaUpdate(data);
             {
-                appendLog(`llama.cpp ${latest} подготовлен к следующему запуску`, 'success');
-                pushSystemMessage(`llama.cpp ${latest} установлен. Перезапустите Vera, чтобы применить новую версию.`);
+                appendLog(fmt("llama.cpp {0} подготовлен к следующему запуску", [latest]), 'success');
+                pushSystemMessage(fmt("llama.cpp {0} установлен. Перезапустите Vera, чтобы применить новую версию.", [latest]));
                 return;
             }
         } catch (error: any) {
             const message = error?.message || String(error);
-            appendLog('Не удалось обновить llama.cpp', 'error', message);
-            pushSystemMessage(`Не удалось обновить llama.cpp: ${message}`);
-            window.alert(`Не удалось обновить llama.cpp:\n${message}`);
+            appendLog(tr("Не удалось обновить llama.cpp"), 'error', message);
+            pushSystemMessage(fmt("Не удалось обновить llama.cpp: {0}", [message]));
+            window.alert(fmt("Не удалось обновить llama.cpp:\n{0}", [message]));
         } finally {
             llamaUpdateBusyRef.current = false;
             setLlamaUpdating(false);
@@ -3752,8 +3669,8 @@ function ChatView({
         if (llamaUpdateBusyRef.current) return;
         if (llamaUpdate?.installed) {
             if (activeTaskId) {
-                pushSystemMessage('Дождитесь завершения ответа перед перезапуском Vera.');
-            } else if (ipcRenderer && window.confirm('Перезапустить Vera и применить обновление llama.cpp? Работающие терминалы будут закрыты.')) {
+                pushSystemMessage(tr("Дождитесь завершения ответа перед перезапуском Vera."));
+            } else if (ipcRenderer && window.confirm(tr("Перезапустить Vera и применить обновление llama.cpp? Работающие терминалы будут закрыты."))) {
                 ipcRenderer.send('restart-app');
             }
             return;
@@ -3771,7 +3688,7 @@ function ChatView({
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             setLlamaUpdate(null);
-            pushSystemMessage(`Не удалось проверить релиз llama.cpp. ${message}`);
+            pushSystemMessage(fmt("Не удалось проверить релиз llama.cpp. {0}", [message]));
         } finally {
             llamaUpdateBusyRef.current = false;
             setLlamaUpdating(false);
@@ -3842,12 +3759,12 @@ function ChatView({
                     setIsConnected(prev => (prev ? prev : true));
                     agentReadyRef.current = false;
                     setIsAgentReady(false);
-                    appendLog('Соединение с Vera установлено', 'success');
+                    appendLog(tr("Соединение с Vera установлено"), 'success');
                     const selectedSession = activeSessionIdRef.current;
                     if (selectedSession) {
                         sessionLoadRef.current = null;
                         void selectSession(selectedSession).catch(error => {
-                            appendLog('Не удалось восстановить историю после переподключения', 'error', String(error));
+                            appendLog(tr("Не удалось восстановить историю после переподключения"), 'error', String(error));
                         });
                     }
                 },
@@ -3855,7 +3772,7 @@ function ChatView({
                     setIsConnected(prev => (prev ? false : prev));
                     agentReadyRef.current = false;
                     setIsAgentReady(false);
-                    appendLog('Ошибка соединения с сервером', 'error');
+                    appendLog(tr("Ошибка соединения с сервером"), 'error');
                 },
                 onClose: () => {
                     voiceStartRef.current = false;
@@ -3872,7 +3789,7 @@ function ChatView({
                     runningTaskRef.current = null;
                     setStatus('idle');
                     clearStreamingResponse();
-                    appendLog('Соединение потеряно. Переподключаюсь...', 'error');
+                    appendLog(tr("Соединение потеряно. Переподключаюсь..."), 'error');
                 },
                 onMessage: (data) => {
                     try {
@@ -3880,7 +3797,7 @@ function ChatView({
                         const taskId = typeof data.task_id === 'string' ? data.task_id : '';
                         if (data.type === 'voice_session' && typeof data.session_id === 'string') {
                             if (!activeSessionIdRef.current) void selectSession(data.session_id).catch(error => {
-                                appendLog('Не удалось открыть сессию голосового запроса', 'error', String(error));
+                                appendLog(tr("Не удалось открыть сессию голосового запроса"), 'error', String(error));
                             });
                             return;
                         }
@@ -3901,7 +3818,7 @@ function ChatView({
                             const current = () => connection === agentRef.current && connection.connected
                                 && request.session_id === activeSessionIdRef.current && !stoppingTasksRef.current.has(taskId);
                             void (async () => {
-                                let reply: { code: string; error?: string } = { code: 'unavailable', error: 'Переключитесь на чат, который использует браузер.' };
+                                let reply: { code: string; error?: string } = { code: 'unavailable', error: tr("Переключитесь на чат, который использует браузер.") };
                                 try {
                                     if (current()) {
                                         const { executeBrowserRequest } = await import('./services/browser');
@@ -3989,12 +3906,12 @@ function ChatView({
                                 setActivityLabel(null);
                             }
                             const stateLabels: Record<string, string> = {
-                                thinking: 'Думает',
-                                speaking: 'Озвучивает ответ',
-                                listening: 'Готова к следующей задаче',
-                                idle: 'Ожидает задачу',
+                                thinking: tr("Думает"),
+                                speaking: tr("Озвучивает ответ"),
+                                listening: tr("Готова к следующей задаче"),
+                                idle: tr("Ожидает задачу"),
                             };
-                            appendLog(stateLabels[data.value] || `Состояние: ${data.value}`);
+                            appendLog(stateLabels[data.value] || fmt("Состояние: {0}", [data.value]));
                             return;
                         }
                         if (data.type === 'agent_status') {
@@ -4018,21 +3935,21 @@ function ChatView({
                             setIsAgentReady(ready);
                             setAgentRuntime(runtime);
                             const modelError = components?.llm.status === 'error'
-                                ? components.llm.error || 'Не удалось запустить модель.'
+                                ? components.llm.error || tr("Не удалось запустить модель.")
                                 : null;
                             if (modelError && modelError !== lastModelErrorRef.current) {
-                                appendLog('Ошибка запуска модели', 'error', modelError);
+                                appendLog(tr("Ошибка запуска модели"), 'error', modelError);
                             }
                             lastModelErrorRef.current = modelError;
                             if (becameReady) {
-                                appendLog('Vera готова принимать текстовые запросы', 'success');
+                                appendLog(tr("Vera готова принимать текстовые запросы"), 'success');
                             }
                             if (runtime) {
                                 const warnings = ([runtime.components.stt.error, runtime.components.audio.error, runtime.components.tts.error])
                                     .filter((warning): warning is string => Boolean(warning));
                                 for (const warning of new Set(warnings)) {
                                     if (!lastVoiceWarningsRef.current.includes(warning)) {
-                                        appendLog('Ошибка голосового компонента', 'error', warning);
+                                        appendLog(tr("Ошибка голосового компонента"), 'error', warning);
                                         pushSystemMessage(warning);
                                     }
                                 }
@@ -4065,14 +3982,14 @@ function ChatView({
                                 if (!stoppingTasksRef.current.has(taskId)) ignoreLateChunksRef.current = false;
                             }
                             const taskLabels: Record<string, string> = {
-                                queued: 'Задача добавлена в очередь',
-                                running: 'Задача запущена',
-                                completed: 'Задача завершена',
-                                failed: 'Задача завершилась с ошибкой',
-                                cancelled: 'Задача остановлена',
+                                queued: tr("Задача добавлена в очередь"),
+                                running: tr("Задача запущена"),
+                                completed: tr("Задача завершена"),
+                                failed: tr("Задача завершилась с ошибкой"),
+                                cancelled: tr("Задача остановлена"),
                             };
                             appendLog(
-                                taskLabels[data.state] || `Задача: ${data.state}`,
+                                taskLabels[data.state] || fmt("Задача: {0}", [data.state]),
                                 data.state === 'failed' ? 'error' : data.state === 'completed' ? 'success' : 'info',
                                 data.reason ? String(data.reason) : undefined,
                             );
@@ -4084,16 +4001,16 @@ function ChatView({
                                 setActivityLabel(null);
                             }
                             if (data.state === 'failed' && data.reason) {
-                                pushSystemMessage(`Задача завершилась с ошибкой: ${data.reason}`);
+                                pushSystemMessage(fmt("Задача завершилась с ошибкой: {0}", [data.reason]));
                             }
                             return;
                         }
                         if (data.type === 'action_explain') {
-                            appendLog(String(data.text || data.message || 'Выполняется действие'));
+                            appendLog(String(data.text || data.message || tr("Выполняется действие")));
                             return;
                         }
                         if (data.type === 'attachment_notice') {
-                            appendLog('Обработка изображения', 'info', String(data.message || ''));
+                            appendLog(tr("Обработка изображения"), 'info', String(data.message || ''));
                             return;
                         }
                         if (data.type === 'workspace_created') {
@@ -4110,18 +4027,18 @@ function ChatView({
                         }
                         if (data.type === 'tool_result') {
                             setActivityLabel(data.name === 'bash' && Number.isInteger(data.step)
-                                ? `Анализирует результат · шаг ${data.step}`
+                                ? fmt("Анализирует результат · шаг {0}", [data.step])
                                 : null);
                             const outcome = data.outcome || data.status;
                             if (outcome === 'ok' && ['project_write', 'project_mkdir'].includes(data.name)) {
                                 window.dispatchEvent(new Event('vera-workspace-files-changed'));
                             }
                             const labels: Record<string, string> = {
-                                ok: 'готово', error: 'ошибка', partial: 'выполнено частично',
-                                needs_input: 'нужно уточнение', cancelled: 'отменено',
+                                ok: tr("готово"), error: tr("ошибка"), partial: tr("выполнено частично"),
+                                needs_input: tr("нужно уточнение"), cancelled: tr("отменено"),
                             };
                             appendLog(
-                                `${data.name}: ${labels[outcome] || 'ошибка'}`,
+                                `${data.name}: ${labels[outcome] || tr("ошибка")}`,
                                 outcome === 'ok' ? 'success' : outcome === 'error' ? 'error' : 'info',
                                 data.result ? String(data.result) : undefined,
                             );
@@ -4144,20 +4061,20 @@ function ChatView({
                             return;
                         }
                         if (data.type === 'skill_loaded') {
-                            const label = 'Навык подключён · ' + String(data.title || data.name);
+                            const label = tr("Навык подключён · ") + String(data.title || data.name);
                             setActivityLabel(label);
                             appendLog(label, 'info');
                             return;
                         }
                         if (data.type === 'tool_call') {
                             const label = data.name === 'bash' && Number.isInteger(data.step)
-                                ? `Bash · шаг ${data.step}`
+                                ? fmt("Bash · шаг {0}", [data.step])
                                 : getToolActivityLabel(String(data.name || 'tool'));
                             setActivityLabel(label);
                             const args = data.args && Object.keys(data.args).length
                                 ? JSON.stringify(data.args, null, 2)
                                 : undefined;
-                            appendLog(`Запуск инструмента: ${data.name}`, 'info', args);
+                            appendLog(fmt("Запуск инструмента: {0}", [data.name]), 'info', args);
                         }
                     } catch (e) { }
                 },
@@ -4207,7 +4124,7 @@ function ChatView({
         };
     }, []);
 
-    const handleSend = useCallback(async (e: React.FormEvent, planCommand?: '/продолжить' | '/забыть-план') => {
+    const handleSend = useCallback(async (e: React.FormEvent, planCommand?: string) => {
         e.preventDefault();
         const connection = agentRef.current;
         if (planCommand && (input || attachedFile || activeTaskId)) return;
@@ -4220,8 +4137,8 @@ function ChatView({
                 if (activeSessionIdRef.current && !sessionHydratedRef.current) await reconcileActiveSession();
             } catch (error) {
                 const detail = error instanceof Error ? error.message : String(error);
-                appendLog('Не удалось загрузить историю сессии', 'error', detail);
-                pushSystemMessage('Не удалось загрузить предыдущий диалог. Сообщение не отправлено.');
+                appendLog(tr("Не удалось загрузить историю сессии"), 'error', detail);
+                pushSystemMessage(tr("Не удалось загрузить предыдущий диалог. Сообщение не отправлено."));
                 return;
             }
             let fullText = planCommand || input.trim();
@@ -4247,8 +4164,8 @@ function ChatView({
                     }
                 } catch (err) {
                     const detail = err instanceof Error ? err.message : String(err);
-                    appendLog('Не удалось прочитать вложение', 'error', detail);
-                    pushSystemMessage(`Не удалось прочитать «${selectedFile.name}»: ${detail}`);
+                    appendLog(tr("Не удалось прочитать вложение"), 'error', detail);
+                    pushSystemMessage(fmt("Не удалось прочитать «{0}»: {1}", [selectedFile.name, detail]));
                     return;
                 }
             }
@@ -4261,7 +4178,7 @@ function ChatView({
                 targetSessionId = created.id;
             }
             if (!sessionHydratedRef.current || hydratedSessionIdRef.current !== targetSessionId) {
-                pushSystemMessage('История диалога ещё загружается. Повторите отправку через несколько секунд.');
+                pushSystemMessage(tr("История диалога ещё загружается. Повторите отправку через несколько секунд."));
                 return;
             }
             if (connection !== agentRef.current || !connection.connected) return;
@@ -4297,12 +4214,12 @@ function ChatView({
             {
                 setChatTasks(prev => ({ ...prev, [payload.task_id]: { sessionId: targetSessionId } }));
             }
-            appendLog('Запрос отправлен', 'info', fullText || selectedFile?.name);
+            appendLog(tr("Запрос отправлен"), 'info', fullText || selectedFile?.name);
             setInput('');
         } catch (error) {
             const detail = error instanceof Error ? error.message : String(error);
-            appendLog('Не удалось отправить сообщение', 'error', detail);
-            pushSystemMessage('Не удалось отправить сообщение. Попробуйте ещё раз.');
+            appendLog(tr("Не удалось отправить сообщение"), 'error', detail);
+            pushSystemMessage(tr("Не удалось отправить сообщение. Попробуйте ещё раз."));
         } finally {
             sendInProgressRef.current = false;
         }
@@ -4397,7 +4314,7 @@ function ChatView({
 
     const speechActive = (agentRuntime?.components.tts.status === 'starting'
         || agentRuntime?.components.tts.status === 'ready');
-    const micLabel = (agentRuntime?.voiceBackground ? 'Выключить фоновую активацию' : micActive ? 'Остановить голосовой ввод' : 'Включить голосовой ввод');
+    const micLabel = (agentRuntime?.voiceBackground ? tr("Выключить фоновую активацию") : micActive ? tr("Остановить голосовой ввод") : tr("Включить голосовой ввод"));
 
     const imageMenu = <ImageContextMenu menu={imageContextMenu} onClose={() => setImageContextMenu(null)} />;
 
@@ -4426,7 +4343,7 @@ function ChatView({
                 <SessionPanelWindow
                     onHide={() => setSessionsPanelOpen(false)}
                     onTitle={setSessionTitle}
-                    onSettings={() => openSettingsSection('voice')}
+                    onSettings={() => openSettingsSection('home')}
                     settingsDisabled={!isConnected}
                     veraFetch={veraFetch}
                     onSkills={() => {
@@ -4474,7 +4391,7 @@ function ChatView({
                         <div className="file-drop-frame">
                             <div className="file-drop-copy">
                                 <UploadCloud size={19} />
-                                <span>Перетащите файл, чтобы прикрепить</span>
+                                <span>{tr("Перетащите файл, чтобы прикрепить")}</span>
                             </div>
                         </div>
                     </motion.div>
@@ -4482,38 +4399,38 @@ function ChatView({
             </AnimatePresence>
             <div className="vera-workspace-topbar drag-region">
                 {!sessionsPanelOpen && (
-                    <button className="vera-workspace-icon-button no-drag-region" title="Показать сессии"
-                        aria-label="Показать сессии" onClick={() => setSessionsPanelOpen(true)}>
+                    <button className="vera-workspace-icon-button no-drag-region" title={tr("Показать сессии")}
+                        aria-label={tr("Показать сессии")} onClick={() => setSessionsPanelOpen(true)}>
                         <PanelLeft size={17} />
                     </button>
                 )}
                 <div className="conversation-title">
                     {workspaceName && messages.length > 0 && <small>{workspaceName}</small>}
-                    <strong>{notesOpen ? 'Заметки' : skillsOpen ? 'Навыки' : projectsOpen ? 'Проекты'
-                        : activeSessionId && messages.length ? (sessionTitle?.id === activeSessionId ? sessionTitle.title : messages[0]?.role === 'user' && messages[0].text.slice(0, 100)) || 'Диалог' : 'Новая сессия'}</strong>
+                    <strong>{notesOpen ? tr("Заметки") : skillsOpen ? tr("Навыки") : projectsOpen ? tr("Проекты")
+                        : activeSessionId && messages.length ? (sessionTitle?.id === activeSessionId ? sessionTitle.title : messages[0]?.role === 'user' && messages[0].text.slice(0, 100)) || tr("Диалог") : tr("Новая сессия")}</strong>
                 </div>
                 <div className="vera-workspace-window-actions no-drag-region">
                     <button
                         onClick={() => setWorkspacePanelOpen(value => !value)}
                         className={workspacePanelOpen ? 'active' : ''}
-                        title={workspacePanelOpen ? 'Скрыть рабочую панель' : 'Показать рабочую панель'}
+                        title={workspacePanelOpen ? tr("Скрыть рабочую панель") : tr("Показать рабочую панель")}
                         aria-expanded={workspacePanelOpen}
                     >
                         <PanelRight size={17} />
                     </button>
                     {!sessionsPanelOpen && <button
-                        onClick={() => openSettingsSection('voice')}
-                        title="Настройки"
-                        aria-label="Настройки"
+                        onClick={() => openSettingsSection('home')}
+                        title={tr("Настройки")}
+                        aria-label={tr("Настройки")}
                         disabled={!isConnected}
                     >
                         <Settings size={17} />
                     </button>}
-                    <button onClick={handleMinimize} title="Свернуть" aria-label="Свернуть"><Minus size={18} /></button>
-                    <button onClick={handleToggleFullscreen} title={isMaximized ? "Восстановить" : "Развернуть"} aria-label={isMaximized ? "Восстановить" : "Развернуть"}>
+                    <button onClick={handleMinimize} title={tr("Свернуть")} aria-label={tr("Свернуть")}><Minus size={18} /></button>
+                    <button onClick={handleToggleFullscreen} title={isMaximized ? tr("Восстановить") : tr("Развернуть")} aria-label={isMaximized ? tr("Восстановить") : tr("Развернуть")}>
                         {isMaximized ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
                     </button>
-                    <button onClick={handleQuitApp} title="Закрыть приложение" aria-label="Закрыть приложение"><X size={18} /></button>
+                    <button onClick={handleQuitApp} title={tr("Закрыть приложение")} aria-label={tr("Закрыть приложение")}><X size={18} /></button>
                 </div>
             </div>
             <AnimatePresence>
@@ -4531,12 +4448,12 @@ function ChatView({
                             <div className="agent-connection-error">
                                 <p role="alert">{startupFailure}</p>
                                 {isConnected && (
-                                    <button type="button" onClick={() => openSettingsSection('model')}>Настройки модели</button>
+                                    <button type="button" onClick={() => openSettingsSection('model')}>{tr("Настройки модели")}</button>
                                 )}
                             </div>
                         ) : (
                             <div className="agent-connection-label" role="status">
-                                <span>Соединение</span>
+                                <span>{tr("Соединение")}</span>
                                 <span className="agent-connection-dots" aria-hidden="true" />
                             </div>
                         )}
@@ -4545,11 +4462,11 @@ function ChatView({
             </AnimatePresence>
             {projectsOpen && <ProjectsView onClose={() => setProjectsOpen(false)} />}
             {skillsOpen && <SkillsView onClose={() => setSkillsOpen(false)} />}
-            {notesOpen && <Suspense fallback={<div className="workspace-panel-error">Загрузка заметок...</div>}><NotesView /></Suspense>}
+            {notesOpen && <Suspense fallback={<div className="workspace-panel-error">{tr("Загрузка заметок...")}</div>}><NotesView /></Suspense>}
             <div ref={messagesPaneRef} className="vera-workspace-messages no-drag-region">
                 {!isSessionHydrated && (
                     <div className="vera-workspace-message-row flex justify-start" aria-live="polite" aria-busy="true">
-                        <div className={`thinking-status ${reduceMotion ? '' : 'is-animated'}`}>Загружаю диалог</div>
+                        <div className={`thinking-status ${reduceMotion ? '' : 'is-animated'}`}>{tr("Загружаю диалог")}</div>
                     </div>
                 )}
 
@@ -4569,7 +4486,7 @@ function ChatView({
                                 : 'bg-white/5 border-white/15 text-white/70 hover:bg-white/10'
                                 }`}
                         >
-                            {loadingOlder ? 'Загружаю...' : 'Показать ранние сообщения'}
+                            {loadingOlder ? tr("Загружаю...") : tr("Показать ранние сообщения")}
                         </button>
                     </div>
                 )}
@@ -4589,12 +4506,12 @@ function ChatView({
                         );
                     })}
                     {isStopping && (
-                        <div className="vera-workspace-message-row thinking-status" role="status">Останавливаю ответ…</div>
+                        <div className="vera-workspace-message-row thinking-status" role="status">{tr("Останавливаю ответ…")}</div>
                     )}
                     {!isStopping && (status === 'thinking' || (activeTaskId && activityLabel)) && (!hasActiveStreamingMessage || activityLabel) && (
                         <motion.div initial={reduceMotion ? false : { opacity: 0 }} animate={{ opacity: 1 }} className="vera-workspace-message-row flex justify-start">
                             <div className={`thinking-status ${reduceMotion ? '' : 'is-animated'}`}>
-                                {activityLabel || 'Думает'}
+                                {activityLabel || tr("Думает")}
                             </div>
                         </motion.div>
                     )}
@@ -4605,32 +4522,7 @@ function ChatView({
             {(composerAvailable || logsOpen) && (
             <div className={`vera-workspace-composer-wrap${composerAvailable ? '' : ' logs-before-ready'}`}>
                 <AnimatePresence initial={false}>
-                    {logsOpen && (
-                        <motion.div
-                            className="vera-workspace-log-panel"
-                            initial={reduceMotion ? false : { opacity: 0, y: 8, height: 0 }}
-                            animate={{ opacity: 1, y: 0, height: 210 }}
-                            exit={{ opacity: 0, y: 8, height: 0 }}
-                        >
-                            <div className="vera-workspace-log-header">
-                                <span>Логи</span>
-                                <button type="button" onClick={() => setLogs([])}>Очистить</button>
-                            </div>
-                            <div className="vera-workspace-log-list">
-                                {logs.length === 0 && <div className="vera-workspace-log-empty">Событий пока нет</div>}
-                                {logs.map(entry => (
-                                    <div key={entry.id} className={`vera-workspace-log-entry ${entry.level}`}>
-                                        <time>{entry.time}</time>
-                                        <div>
-                                            <div className="vera-workspace-log-message">{entry.text}</div>
-                                            {entry.detail && <pre>{entry.detail}</pre>}
-                                        </div>
-                                    </div>
-                                ))}
-                                <div ref={logsEndRef} />
-                            </div>
-                        </motion.div>
-                    )}
+                    {logsOpen && <WorkspaceLogPanel entries={logs} onClear={() => setLogs([])} reduceMotion={reduceMotion} />}
                 </AnimatePresence>
                 {composerAvailable && taskPlan && (
                     <div className="vera-task-plan">
@@ -4641,17 +4533,17 @@ function ChatView({
                                 e.currentTarget.querySelector('summary')?.focus();
                             }
                         }}>
-                            <summary>План задачи · {taskPlan.steps.filter(s => s.done).length} из {taskPlan.steps.length}</summary>
+                            <summary>{tr("План задачи ·")} {taskPlan.steps.filter(s => s.done).length} {tr("из")} {taskPlan.steps.length}</summary>
                             <div className="vera-task-plan-body">
                                 <p>{taskPlan.goal}</p>
                                 {taskPlan.steps.map((s, i) => <div key={i}>{s.done ? '✓' : '○'} {s.title}</div>)}
-                                {!activeTaskId && !taskPlan.resume && <p>Проверьте результат команды вручную. Автоповтор отключён.</p>}
+                                {!activeTaskId && !taskPlan.resume && <p>{tr("Проверьте результат команды вручную. Автоповтор отключён.")}</p>}
                                 {!activeTaskId && <button type="button" disabled={!!input || !!attachedFile}
-                                    onClick={e => void handleSend(e, '/забыть-план')}>Удалить план</button>}
+                                    onClick={e => void handleSend(e, tr("/забыть-план"))}>{tr("Удалить план")}</button>}
                             </div>
                         </details>
                         {!activeTaskId && taskPlan.resume && <button type="button" className="vera-plan-resume"
-                            disabled={!!input || !!attachedFile} onClick={e => void handleSend(e, '/продолжить')}>Продолжить</button>}
+                            disabled={!!input || !!attachedFile} onClick={e => void handleSend(e, tr("/продолжить"))}>{tr("Продолжить")}</button>}
                     </div>
                 )}
                 {composerAvailable && <>
@@ -4672,8 +4564,8 @@ function ChatView({
                                 type="button"
                                 onClick={handleRemoveFile}
                                 className="attachment-remove"
-                                title="Убрать файл"
-                                aria-label="Убрать файл"
+                                title={tr("Убрать файл")}
+                                aria-label={tr("Убрать файл")}
                             >
                                 <X size={14} />
                             </button>
@@ -4694,16 +4586,16 @@ function ChatView({
                     <div className="conversation-welcome">
                         <h1><VeraWordmark welcome /></h1>
                         {ipcRenderer && <button type="button" className="welcome-directory"
-                            onClick={chooseDirectory} title={workspacePath || 'Выбрать рабочую папку'}>
+                            onClick={chooseDirectory} title={workspacePath || tr("Выбрать рабочую папку")}>
                             <Folder size={15} />
-                            {workspacePath ? <>Работа в <strong>{workspaceName}</strong></> : 'Выбрать рабочую папку'}
+                            {workspacePath ? <>{tr("Работа в")} <strong>{workspaceName}</strong></> : tr("Выбрать рабочую папку")}
                             <ChevronDown size={14} />
                         </button>}
                     </div>
                 )}
                 <form onSubmit={handleSend} className="vera-workspace-composer">
                     {skillMenuOpen && (
-                        <div className="composer-skill-menu" id={skillListId} role="listbox" aria-label="Навыки Vera">
+                        <div className="composer-skill-menu" id={skillListId} role="listbox" aria-label={tr("Навыки Vera")}>
                             {skillMatches.map((skill, index) => (
                                 <button key={skill.name} id={skillListId + '-' + index} type="button"
                                     role="option" aria-selected={index === selectedSkillIndex} tabIndex={-1}
@@ -4718,18 +4610,18 @@ function ChatView({
                                 </button>
                             ))}
                             {!skillMatches.length && <div role="status" className="composer-skill-empty">
-                                {skillCatalogError ? 'Не удалось загрузить навыки' : skillCatalog ? 'Навыки не найдены' : 'Загружаем навыки…'}
+                                {skillCatalogError ? tr("Не удалось загрузить навыки") : skillCatalog ? tr("Навыки не найдены") : tr("Загружаем навыки…")}
                             </div>}
                         </div>
                     )}
                     {attachedFile && attachmentPreviewUrl && (
                         <div className="composer-image-attachment">
                             <button type="button" className="composer-image-open" title={attachedFile.name}
-                                aria-label="Открыть прикреплённое изображение" onClick={() => handleImageOpen(attachmentPreviewUrl, attachedFile.name)}>
+                                aria-label={tr("Открыть прикреплённое изображение")} onClick={() => handleImageOpen(attachmentPreviewUrl, attachedFile.name)}>
                                 <img src={attachmentPreviewUrl} alt="" onError={() => setDraftImage(null)} />
                             </button>
                             <button type="button" className="composer-image-remove" onClick={handleRemoveFile}
-                                title="Убрать изображение" aria-label="Убрать изображение">
+                                title={tr("Убрать изображение")} aria-label={tr("Убрать изображение")}>
                                 <X size={12} />
                             </button>
                         </div>
@@ -4740,8 +4632,8 @@ function ChatView({
                             onClick={() => fileInputRef.current?.click()}
                             className={`vera-workspace-composer-tool ${attachedFile ? 'active' : ''}`}
                             disabled={!isSessionHydrated}
-                            title="Прикрепить файл"
-                            aria-label="Прикрепить файл"
+                            title={tr("Прикрепить файл")}
+                            aria-label={tr("Прикрепить файл")}
                         >
                             <Plus size={18} />
                         </button>
@@ -4778,16 +4670,16 @@ function ChatView({
                                 }
                             }}
                             role="combobox"
-                            aria-label="Сообщение"
+                            aria-label={tr("Сообщение")}
                             aria-autocomplete="list"
                             aria-expanded={skillMenuOpen}
                             aria-controls={skillMenuOpen ? skillListId : undefined}
                             aria-activedescendant={skillMatches.length ? skillListId + '-' + selectedSkillIndex : undefined}
                             disabled={!isSessionHydrated}
                             placeholder={!isSessionHydrated
-                                ? "Загрузка предыдущего диалога..."
-                                : modelStarting ? "Сообщение отправится после загрузки модели"
-                                : (attachmentPreviewUrl ? "Спросите об изображении…" : attachedFile ? "Спросите о прикреплённом файле..." : "Написать сообщение...")}
+                                ? tr("Загрузка предыдущего диалога...")
+                                : modelStarting ? tr("Сообщение отправится после загрузки модели")
+                                : (attachmentPreviewUrl ? tr("Спросите об изображении…") : attachedFile ? tr("Спросите о прикреплённом файле...") : tr("Написать сообщение..."))}
                             className="vera-workspace-composer-input"
                         />
                         {(activeTaskId || speechActive) && (
@@ -4798,8 +4690,8 @@ function ChatView({
                                     agentRef.current?.send({ type: 'voice_stop_speech' });
                                 }}
                                 className="vera-workspace-stop-button"
-                                title={activeTaskId ? 'Остановить ответ' : 'Остановить озвучивание'}
-                                aria-label={activeTaskId ? 'Остановить ответ' : 'Остановить озвучивание'}
+                                title={activeTaskId ? tr("Остановить ответ") : tr("Остановить озвучивание")}
+                                aria-label={activeTaskId ? tr("Остановить ответ") : tr("Остановить озвучивание")}
                             >
                                 <Square size={14} fill="currentColor" />
                             </button>
@@ -4813,7 +4705,7 @@ function ChatView({
                                 <SettingsChoiceMenu
                                     value={thinkingLevel}
                                     options={THINKING_LEVELS}
-                                    ariaLabel="Уровень мышления"
+                                    ariaLabel={tr("Уровень мышления")}
                                     onChange={setThinkingLevel}
                                 />
                             </div>
@@ -4830,14 +4722,14 @@ function ChatView({
                             {micActive ? <Mic size={17} /> : <MicOff size={17} />}
                         </button>
                         {!activeTaskId && !speechActive && (
-                            <button type="submit" className="composer-send" title="Отправить" aria-label="Отправить"
+                            <button type="submit" className="composer-send" title={tr("Отправить")} aria-label={tr("Отправить")}
                                 disabled={!isSessionHydrated || (!input.trim() && !attachedFile)}>
                                 <ArrowUp size={17} />
                             </button>
                         )}
                     </div>
                 </form>
-                <div className="composer-hints">Enter — отправить <span>·</span> Ctrl + V — вставить <span>·</span> @ — навыки</div>
+                <div className="composer-hints">{tr("Enter — отправить")} <span>·</span> {tr("Ctrl + V — вставить")} <span>·</span> {tr("@ — навыки")}</div>
                 </>}
             </div>
             )}
@@ -4849,14 +4741,14 @@ function ChatView({
                     title={formatAgentRuntimeTitle(agentRuntime)}
                 >
                     {speechActive
-                            ? (agentRuntime?.components.tts.status === 'ready' ? 'Озвучиваю ответ' : 'Готовлю озвучивание…')
+                            ? (agentRuntime?.components.tts.status === 'ready' ? tr("Озвучиваю ответ") : tr("Готовлю озвучивание…"))
                         : micActive
-                        ? (agentRuntime?.voiceWaitingForName ? 'Жду обращения по имени'
-                            : agentRuntime?.components.audio.status === 'ready' ? 'Слушаю' : 'Запуск микрофона…')
+                        ? (agentRuntime?.voiceWaitingForName ? tr("Жду обращения по имени")
+                            : agentRuntime?.components.audio.status === 'ready' ? tr("Слушаю") : tr("Запуск микрофона…"))
                         : agentRuntime?.mode === 'full'
-                        ? 'Голос + текст'
-                        : modelStarting ? (activeTaskId ? 'Сообщение в очереди · загрузка модели…' : 'Загрузка модели…')
-                        : (isAgentReady ? 'Чат готов' : 'Запуск')}
+                        ? tr("Голос + текст")
+                        : modelStarting ? (activeTaskId ? tr("Сообщение в очереди · загрузка модели…") : tr("Загрузка модели…"))
+                        : (isAgentReady ? tr("Чат готов") : tr("Запуск"))}
                 </span>
                 <button
                         type="button"
@@ -4864,15 +4756,15 @@ function ChatView({
                         onClick={llamaUpdate?.update_available ? installLlamaUpdate : checkRustRuntimeRelease}
                         disabled={llamaUpdating}
                         title={llamaUpdating
-                            ? 'Операция обновления llama.cpp выполняется'
+                            ? tr("Операция обновления llama.cpp выполняется")
                             : llamaUpdate?.update_available
-                                ? `Установить llama.cpp ${llamaUpdate.latest?.tag || `b${llamaUpdate.latest?.build ?? '?'}`}`
-                                : llamaUpdate?.installed ? 'Перезапустите Vera для применения llama.cpp' : 'Проверить обновления llama.cpp'}
+                                ? fmt("Установить llama.cpp {0}", [llamaUpdate.latest?.tag || `b${llamaUpdate.latest?.build ?? '?'}`])
+                                : llamaUpdate?.installed ? tr("Перезапустите Vera для применения llama.cpp") : tr("Проверить обновления llama.cpp")}
                     >
                         <RefreshCw size={11} />
-                        <span>{llamaUpdating ? 'Подождите' : llamaUpdate?.installed
-                            ? `Перезапустить · ${llamaUpdate.latest?.tag || 'llama.cpp'}`
-                            : llamaUpdate?.update_available ? `Установить ${llamaUpdate.latest?.tag || 'llama.cpp'}`
+                        <span>{llamaUpdating ? tr("Подождите") : llamaUpdate?.installed
+                            ? fmt("Перезапустить · {0}", [llamaUpdate.latest?.tag || 'llama.cpp'])
+                            : llamaUpdate?.update_available ? fmt("Установить {0}", [llamaUpdate.latest?.tag || 'llama.cpp'])
                             : llamaUpdate?.current?.build ? `llama.cpp b${llamaUpdate.current.build}` : 'llama.cpp'}</span>
                     </button>
                 <span className="vera-workspace-runtime-version">Vera v{runtimeInfo.version}</span>
@@ -4880,8 +4772,8 @@ function ChatView({
                     type="button"
                     className={`vera-workspace-log-toggle ${logsOpen ? 'active' : ''}`}
                     onClick={() => setLogsOpen(value => !value)}
-                    title={logsOpen ? 'Скрыть логи' : 'Показать логи'}
-                    aria-label={logsOpen ? 'Скрыть логи' : 'Показать логи'}
+                    title={logsOpen ? tr("Скрыть логи") : tr("Показать логи")}
+                    aria-label={logsOpen ? tr("Скрыть логи") : tr("Показать логи")}
                     aria-expanded={logsOpen}
                 >
                     <TerminalSquare size={11} />
@@ -4889,8 +4781,8 @@ function ChatView({
             </div>
             {reminderNotice && (
                 <div className="flex items-center justify-between gap-3 border-t px-4 py-2 text-sm" role="status">
-                    <span className="whitespace-pre-line break-words"><strong>{reminderNotice.background ? 'Фоновые задачи' : reminderNotice.timer ? 'Таймер' : 'Напоминание'}</strong> {reminderNotice.message}</span>
-                    <button className="rounded px-2 py-1 hover:opacity-70" aria-label="Закрыть напоминание"
+                    <span className="whitespace-pre-line break-words"><strong>{reminderNotice.background ? tr("Фоновые задачи") : reminderNotice.timer ? tr("Таймер") : tr("Напоминание")}</strong> {reminderNotice.message}</span>
+                    <button className="rounded px-2 py-1 hover:opacity-70" aria-label={tr("Закрыть напоминание")}
                         onClick={() => setReminderNotice(null)}>×</button>
                 </div>
             )}

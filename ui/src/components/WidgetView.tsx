@@ -1,9 +1,10 @@
+import { tr, fmt } from "../services/i18n";
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { Edit, Mic, MicOff, X } from 'lucide-react';
 import { useVeraTheme } from '../services/theme';
 import VeraMini from './VeraMini';
 
-const poses = { idle: 'Готова', thinking: 'Думаю', listening: 'Слушаю', speaking: 'Говорю' };
+const poses = { get idle() { return tr("Готова") }, get thinking() { return tr("Думаю") }, get listening() { return tr("Слушаю") }, get speaking() { return tr("Говорю") } };
 type Pose = keyof typeof poses;
 type NativeMotion = 'still' | 'left' | 'right' | 'jump';
 type LocalMotion = 'still' | 'jump' | 'hop' | 'rest' | 'greet' | 'yawn';
@@ -279,14 +280,14 @@ export default function WidgetView() {
         try {
             await desktop?.invoke('widget-quick-action', action);
         } catch {
-            setQuickError('Не удалось открыть команду мини-Веры');
+            setQuickError(tr("Не удалось открыть команду мини-Веры"));
         }
     };
-    const micLabel = state.micActive ? 'Выключить микрофон' : 'Включить микрофон';
+    const micLabel = state.micActive ? tr("Выключить микрофон") : tr("Включить микрофон");
     return (
         <div className="vera-widget" data-motion={motion} data-pose={state.pose} data-paused={!visible || hidden}
             data-autonomy={autonomy} onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
-            <button type="button" className="mini-button" aria-label={`Мини-Вера. ${poses[state.pose]}. Открыть или скрыть чат`}
+            <button type="button" className="mini-button" aria-label={fmt("Мини-Вера. {0}. Открыть или скрыть чат", [poses[state.pose]])}
                 onPointerDown={begin} onPointerMove={move}
                 onPointerUp={() => setPointerHeld(false)}
                 onLostPointerCapture={() => { drag.current = null; setPointerHeld(false); }}
@@ -313,9 +314,9 @@ export default function WidgetView() {
                 <VeraMini gaze={tracksPointer ? gaze : null} reaction={visibleReaction}/>
                 {visible && !hidden && state.deadline && <Countdown deadline={state.deadline}/>}
             </button>
-            <div className="mini-dock" role="group" aria-label="Быстрые действия">
+            <div className="mini-dock" role="group" aria-label={tr("Быстрые действия")}>
                 <div className="mini-dock-buttons">
-                    <button type="button" title="Новый чат" aria-label="Новый чат" onClick={() => void quick('new-chat')}>
+                    <button type="button" title={tr("Новый чат")} aria-label={tr("Новый чат")} onClick={() => void quick('new-chat')}>
                         <Edit size={15} strokeWidth={1.8}/>
                     </button>
                     <button type="button" title={micLabel} aria-label={micLabel} aria-pressed={state.micActive}
@@ -325,8 +326,8 @@ export default function WidgetView() {
                 </div>
             </div>
             {quickError && <span className="mini-quick-error" role="status">{quickError}</span>}
-            <button type="button" className="widget-hide-button" aria-label="Скрыть плавающий виджет"
-                title="Скрыть виджет" onClick={() => desktop?.send('set-widget-visibility', false)}>
+            <button type="button" className="widget-hide-button" aria-label={tr("Скрыть плавающий виджет")}
+                title={tr("Скрыть виджет")} onClick={() => desktop?.send('set-widget-visibility', false)}>
                 <X size={11} strokeWidth={2.4}/>
             </button>
         </div>

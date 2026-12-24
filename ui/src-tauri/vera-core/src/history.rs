@@ -201,8 +201,8 @@ impl History {
         let id = uuid::Uuid::new_v4().to_string();
         let timestamp = now();
         self.db.execute(
-            "INSERT INTO sessions(id,title,created_at,updated_at,source) VALUES(?,'Новая сессия',?,?,'voice')",
-            params![id, timestamp, timestamp],
+            "INSERT INTO sessions(id,title,created_at,updated_at,source) VALUES(?,?,?,?,'voice')",
+            params![id, self.new_session_title(), timestamp, timestamp],
         ).map_err(disk_error)?;
         Ok(Some(id))
     }
@@ -544,7 +544,7 @@ impl History {
             } else {
                 title(text, "")
             };
-            tx.execute("UPDATE sessions SET updated_at=?,last_error=NULL,preview=?,title=CASE WHEN title='Новая сессия' AND ?!='' THEN ? ELSE title END WHERE id=?",
+            tx.execute("UPDATE sessions SET updated_at=?,last_error=NULL,preview=?,title=CASE WHEN title IN ('Новая сессия','New session') AND preview='' AND ?!='' THEN ? ELSE title END WHERE id=?",
                 params![timestamp, preview, preview, preview, id]).map_err(disk_error)?;
         } else {
             // Publish completion in the same transaction as the final answer.
@@ -716,6 +716,11 @@ impl History {
         )
     }
 
+    fn new_session_title(&self) -> &'static str {
+        let language = self.profile().config().ok().as_ref().map(crate::Language::from_config).unwrap_or_default();
+        language.pick("Новая сессия", "New session")
+    }
+
     pub fn session_action(
         &mut self,
         action: SessionAction,
@@ -735,7 +740,7 @@ impl History {
             SessionAction::Create => {
                 let id = uuid::Uuid::new_v4().to_string();
                 let timestamp = now();
-                self.db.execute("INSERT INTO sessions(id,title,created_at,updated_at) VALUES(?,'Новая сессия',?,?)", params![id, timestamp, timestamp]).map_err(disk_error)?;
+                self.db.execute("INSERT INTO sessions(id,title,created_at,updated_at) VALUES(?,?,?,?)", params![id, self.new_session_title(), timestamp, timestamp]).map_err(disk_error)?;
                 Ok(json!({"session":self.get(&id,&active)?}))
             }
             SessionAction::Get { session_id } => {
@@ -750,7 +755,7 @@ impl History {
                     return Err("Сначала завершите задачу в этой сессии".into());
                 }
                 let changed = self.db.execute("UPDATE sessions SET title=coalesce(?,title),archived=coalesce(?,archived),pinned=coalesce(?,pinned),updated_at=? WHERE id=?",
-                    params![patch.title.as_deref().map(|text| title(text,"Новая сессия")), patch.archived, patch.pinned, now(), session_id]).map_err(disk_error)?;
+                    params![patch.title.as_deref().map(|text| title(text,self.new_session_title())), patch.archived, patch.pinned, now(), session_id]).map_err(disk_error)?;
                 if changed == 0 {
                     return Err("Сессия не найдена".into());
                 }

@@ -184,11 +184,12 @@ impl Engine {
     }
 
     #[cfg(any(test, feature = "desktop-smoke"))]
-    pub fn synthesize(&mut self, text: &str, speed: f32, steps: usize) -> Result<Vec<f32>, String> {
+    pub fn synthesize(&mut self, text: &str, speed: f32, steps: usize, language: vera_core::Language) -> Result<Vec<f32>, String> {
         self.run(
             text,
             speed,
             steps,
+            language,
             &ort::session::RunOptions::new().map_err(crate::err)?,
         )
     }
@@ -198,13 +199,15 @@ impl Engine {
         text: &str,
         speed: f32,
         steps: usize,
+        fallback_language: vera_core::Language,
         options: &ort::session::RunOptions,
     ) -> Result<Vec<f32>, String> {
         let mut text = text.to_owned();
         if !text.ends_with(['.', '!', '?', ';', ':', ',', '\'', '"', ')', '…', '»']) {
             text.push('.');
         }
-        let ids: Vec<_> = format!("<ru>{text}</ru>")
+        let tag = speech_language(&text, fallback_language).as_str();
+        let ids: Vec<_> = format!("<{tag}>{text}</{tag}>")
             .nfkd()
             .filter_map(|ch| {
                 self.index
@@ -309,7 +312,21 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path, limit: u64) -> Result<
     serde_json::from_slice(&buffer).map_err(crate::err)
 }
 
-pub(super) fn chunks(text: &str) -> Vec<String> {
+// Decide once per spoken fragment. A short Latin product name does not override Russian prose.
+fn speech_language(text: &str, fallback: vera_core::Language) -> vera_core::Language {
+    let (mut ru, mut en) = (0, 0);
+    for word in text.split(|c: char| !c.is_alphabetic()) {
+        if word.chars().any(|c| matches!(c, 'А'..='я' | 'ё' | 'Ё')) { ru += 1 }
+        else if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphabetic()) { en += 1 }
+    }
+    match ru.cmp(&en) { std::cmp::Ordering::Greater => vera_core::Language::Ru, std::cmp::Ordering::Less => vera_core::Language::En, _ => fallback }
+}
+
+#[cfg(test)]
+fn chunks(text: &str) -> Vec<String> { chunks_with_language(text, vera_core::Language::Ru) }
+
+pub(super) fn chunks_with_language(text: &str, fallback: vera_core::Language) -> Vec<String> {
+    let language = speech_language(text, fallback);
     let mut buffer = String::new();
     let mut chars = 0;
     for outside_code in text.split("```").step_by(2) {
@@ -318,7 +335,7 @@ pub(super) fn chunks(text: &str) -> Vec<String> {
                 .trim()
                 .trim_start_matches(['#', '>', ' ', '-', '*', '+']);
             let label = line.to_lowercase();
-            if label.starts_with("источник:") || label.starts_with("источники:") {
+            if ["источник:", "источники:", "source:", "sources:"].iter().any(|prefix| label.starts_with(prefix)) {
                 continue;
             }
             for word in line.split_whitespace() {
@@ -350,7 +367,7 @@ pub(super) fn chunks(text: &str) -> Vec<String> {
                         '–' | '—' | '‑' => buffer.push('-'),
                         '«' | '»' | '“' | '”' => buffer.push('"'),
                         '‘' | '’' => buffer.push('\''),
-                        '@' => buffer.push_str(" собака "),
+                        '@' => buffer.push_str(language.pick(" собака ", " at ")),
                         _ => buffer.push(ch),
                     }
                     chars += 1;
@@ -368,7 +385,7 @@ pub(super) fn chunks(text: &str) -> Vec<String> {
         }
     }
     let clean = buffer.split_whitespace().collect::<Vec<_>>().join(" ");
-    let clean = normalize_years(&clean);
+    let clean = if language.is_en() { clean } else { normalize_years(&clean) };
     let mut chunks = Vec::new();
     let mut rest = clean.as_str();
     while !rest.is_empty() {
@@ -566,12 +583,23 @@ mod tests {
                         "Привет, друг! Я подготовила отчёт и сохранила его в папке с документами.",
                         1.15,
                         5,
+                        vera_core::Language::Ru,
                     )
                     .unwrap();
                 eprintln!("PCM {} in {:?}", pcm.len(), start.elapsed());
                 assert!(!pcm.is_empty() && pcm.iter().all(|x| x.is_finite()));
             }
         }
+    }
+
+    #[test]
+    fn tags_script_and_neutral_fragments_without_changing_the_voice() {
+        use vera_core::Language::{En,Ru};
+        assert_eq!(speech_language("Hello, Timur! The timer is ready.",Ru), En);
+        assert_eq!(speech_language("Привет, Timur! Таймер готов.",En), Ru);
+        assert_eq!(speech_language("123",En), En);
+        assert_eq!(speech_language("123",Ru), Ru);
+        assert_eq!(chunks_with_language("Please email me@home.\nSources: ignored",En), ["Please email me at home."]);
     }
 
     #[test]

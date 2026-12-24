@@ -101,6 +101,29 @@ fn parse(command: &str) -> Option<ReadCommand<'_>> {
     })
 }
 
+/// Rebase only commands in the existing read allowlist. No source is evaluated.
+pub(crate) fn relocate(command: &str, map: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let (path, normalized) = match parse(command)? {
+        ReadCommand::Pwd => return Some(command.to_owned()),
+        ReadCommand::List(p, recursive) => {
+            let path = map(p)?;
+            let cmd = format!("ls{} \"{}\"", if recursive { " -R" } else { "" }, path);
+            (p, cmd)
+        }
+        ReadCommand::Search(term, p) => (p, format!("grep -rn {} \"{}\"", term, map(p)?)),
+        ReadCommand::File(op, p, term) => {
+            let path = map(p)?;
+            let cmd = if op.starts_with("sed ") {
+                format!("sed -n '{}p' \"{}\"", term,path)
+            } else if op.starts_with("grep ") {
+                format!("grep -n {} \"{}\"", term,path)
+            } else { format!("{} \"{}\"", op,path) };
+            (p,cmd)
+        }
+    };
+    Some(if map(path)?.as_str() == path { command.to_owned() } else { normalized })
+}
+
 fn resolve(root: &Path, rel: &str) -> Option<PathBuf> {
     let rel = rel.strip_prefix("./").unwrap_or(rel);
     if rel == "." {
@@ -284,7 +307,7 @@ fn shell(
     };
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
     let invalid = || {
-        ToolResult::error("invalid_command","Нужна одна команда с относительным путём внутри рабочей папки. Попробуй ls или cat имя.")
+        ToolResult::error("invalid_command","Bash: cd папка, затем ls или cat файл. Для mkdir используй project_mkdir, для записи project_write, если они доступны. После cd допустима одна команда чтения через &&. Для прочих команд требуется разрешение.")
     };
     let Ok(args) = serde_json::from_value::<Args>(args) else {
         return invalid();

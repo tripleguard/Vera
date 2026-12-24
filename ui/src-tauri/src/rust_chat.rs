@@ -765,7 +765,8 @@ pub async fn agent_profile(
     let disabling_speech = matches!(&action, ProfileAction::UpdateModel { voice, .. }
         if voice.tts.as_ref().is_some_and(|tts| tts.turns_off()));
     let update_capture = matches!(&action, ProfileAction::UpdateModel { .. });
-    tauri::async_runtime::spawn_blocking(move || {
+    let changing_language = matches!(&action, ProfileAction::SetLanguage { .. });
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let result = kernel.profile(action)?;
         if disabling_voice {
             voice.stop(None);
@@ -774,16 +775,21 @@ pub async fn agent_profile(
             voice.unload_speech();
             kernel.set_speech_status(vera_core::SpeechPhase::Idle);
         }
-        if update_capture {
-            voice.update_speech_cache(&result["config"]);
+        if update_capture || changing_language {
+            let config = if changing_language { kernel.profile(ProfileAction::Config)? } else { result["config"].clone() };
+            voice.update_speech_cache(&config);
             if let Err(message) = voice.configure_background(kernel.clone()) {
                 kernel.set_background_voice_status(VoicePhase::OpeningAudio, Some(message));
             }
         }
-        Ok(result)
+        Ok::<Value, String>(result)
     })
     .await
-    .map_err(super::err)?
+    .map_err(super::err)??;
+    if changing_language {
+        super::update_tray_language(&app, result.as_str() == Some("en"));
+    }
+    Ok(result)
 }
 
 #[tauri::command]

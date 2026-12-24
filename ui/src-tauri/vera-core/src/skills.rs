@@ -30,6 +30,21 @@ pub(crate) struct Skill {
     instructions: String,
 }
 
+impl Skill {
+    pub fn display(mut self, language: crate::Language) -> Self {
+        if language.is_en() && self.source == "builtin" {
+            let known = match self.name.as_str() {
+                "browser" => Some(("Browser", "Open and read pages, follow links, and search within a page in Vera’s built-in browser.")),
+                "documents" => Some(("Create a document", "Create reports, articles, notes and text documents.")),
+                "presentations" => Some(("Create a presentation", "Create researched PPTX presentations with varied layouts.")),
+                _ => None,
+            };
+            if let Some((title, description)) = known { self.title=title.into(); self.description=description.into(); }
+        }
+        self
+    }
+}
+
 fn name_char(ch: char) -> bool {
     ch.is_alphanumeric() || matches!(ch, '-' | '_')
 }

@@ -3359,6 +3359,26 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     font-weight: 650;
 }
 
+.vera-workspace-log-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    column-gap: 12px;
+}
+.vera-workspace-log-actions [role="status"] {
+    color: var(--vera-workspace-subtle);
+    font-weight: 400;
+}
+.vera-workspace-log-actions button:disabled {
+    opacity: .5;
+    cursor: default;
+}
+.vera-workspace-log-actions button:focus-visible,
+.vera-workspace-log-list:focus-visible {
+    outline: 1px solid var(--vera-workspace-accent);
+    outline-offset: -1px;
+}
 .vera-workspace-log-header button {
     color: var(--vera-workspace-subtle);
     font-size: 11px;
@@ -3369,6 +3389,8 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 }
 
 .vera-workspace-log-list {
+    user-select: text;
+    cursor: text;
     min-height: 0;
     flex: 1;
     overflow-y: auto;

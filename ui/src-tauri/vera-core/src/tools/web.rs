@@ -137,7 +137,7 @@ pub(crate) fn public_topic(topic: &str) -> bool {
           |вложен\w*|прикрепл\w*|приложенн\w*|предоставленн\w*|переписк\w*|присланн\w*
           |(?:этому|данному|следующему|этому\s+же)\s+(?:тексту|документу|файлу|материалу)
           |(?:только|исключительно)\s+(?:по|из|на\s+основе)
-          |вымышленн\w*|придуманн\w*|из\s+головы
+          |вымышленн\w*|придуманн\w*|из\s+головы|my|our|private|personal|confidential|secret|attached|attachment|uploaded|internal|local\s+(?:file|folder|document)|conversation
         )\b|\.(?:docx?|pptx?|xlsx?|pdf|txt|md)\b").unwrap()
     });
     !LOCAL.is_match(topic)
@@ -145,7 +145,7 @@ pub(crate) fn public_topic(topic: &str) -> bool {
 
 pub(crate) fn offline(text: &str) -> bool {
     static OFFLINE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)\b(?:офлайн|оффлайн|offline|без\s+(?:использования\s+)?(?:интернета|сети|веб[- ]?поиска|онлайн[- ]?поиска|поиска(?:\s+в\s+(?:интернете|сети))?)|не\s+(?:ищи|пользуйся|выходи|проверяй|используй|использовать|обращайся)\s+(?:(?:в|к)\s+)?(?:интернет\w*|сет[ьи]|веб[- ]?поиск\w*|поиск\w*))\b").unwrap()
+        regex::Regex::new(r"(?i)\b(?:офлайн|оффлайн|offline|(?:no|without)\s+(?:internet|web|online|network|search)|(?:do\s+not|don['’]t)\s+(?:search|browse|use\s+(?:the\s+)?(?:web|internet|network))|без\s+(?:использования\s+)?(?:интернета|сети|веб[- ]?поиска|онлайн[- ]?поиска|поиска(?:\s+в\s+(?:интернете|сети))?)|не\s+(?:ищи|пользуйся|выходи|проверяй|используй|использовать|обращайся)\s+(?:(?:в|к)\s+)?(?:интернет\w*|сет[ьи]|веб[- ]?поиск\w*|поиск\w*))\b").unwrap()
     });
     OFFLINE.is_match(text)
 }
@@ -153,12 +153,12 @@ pub(crate) fn offline(text: &str) -> bool {
 impl WebRequest {
     pub fn parse(text: &str) -> Option<Self> {
         static LEAD: LazyLock<regex::Regex> = LazyLock::new(|| {
-            regex::Regex::new(r"(?i)^(?:вера[, ]+)?(?:пожалуйста[, ]+)?").unwrap()
+            regex::Regex::new(r"(?i)^(?:(?:вера|vera)[, ]+)?(?:(?:пожалуйста|please)[, ]+)?").unwrap()
         });
         static SEARCH: LazyLock<regex::Regex> = LazyLock::new(|| {
             regex::Regex::new(
             r"(?ix)^(?:
-                (?:(?:найди|поищи|проверь|посмотри|узнай|поиск)\s+(?:в\s+интернете|в\s+сети|онлайн)|веб-поиск)
+                (?:search\s+(?:the\s+)?(?:web|internet)(?:\s+for)?|look\s+online\s+for|web\s+search|(?:найди|поищи|проверь|посмотри|узнай|поиск)\s+(?:в\s+интернете|в\s+сети|онлайн)|веб-поиск)
                     \b[\s,:—-]*(?:по\s+запросу\s+)?
               | (?:найди|поищи|узнай)\b[\s,:—-]+
                     (?:что\s+такое|кто\s+так(?:ой|ая|ие)|(?:информацию|сведения|данные)\s+(?:о|об|про))\s+
@@ -167,12 +167,12 @@ impl WebRequest {
         });
         static PAGE: LazyLock<regex::Regex> = LazyLock::new(|| {
             regex::Regex::new(
-            r"(?i)^(?:прочитай|открой и прочитай|извлеки|извлечь|вытащи|перескажи|кратко перескажи|кратко изложи|суммируй|о ч[её]м|что написано|текст (?:страницы|сайта|по ссылке))\b"
+            r"(?i)^(?:read (?:this )?(?:page|url)|summarize (?:this )?(?:page|url)|прочитай|открой и прочитай|извлеки|извлечь|вытащи|перескажи|кратко перескажи|кратко изложи|суммируй|о ч[её]м|что написано|текст (?:страницы|сайта|по ссылке))\b"
         ).unwrap()
         });
         static SUMMARY: LazyLock<regex::Regex> = LazyLock::new(|| {
             regex::Regex::new(
-                r"(?i)\b(?:перескажи|изложи|суммируй|о ч[её]м|кратк\w*|выдели главное|резюмируй)\b",
+                r"(?i)\b(?:summarize|summarise|briefly|перескажи|изложи|суммируй|о ч[её]м|кратк\w*|выдели главное|резюмируй)\b",
             )
             .unwrap()
         });

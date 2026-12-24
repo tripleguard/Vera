@@ -36,10 +36,10 @@ pub(crate) struct Discovery {
 impl Discovery {
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim_start();
-        let text = strip_any(text, &["вера,", "вера "])
+        let text = strip_any(text, &["вера,", "вера ", "vera,", "vera "])
             .unwrap_or(text)
             .trim_start();
-        let text = strip_any(text, &["пожалуйста,", "пожалуйста "])
+        let text = strip_any(text, &["пожалуйста,", "пожалуйста ", "please,", "please "])
             .unwrap_or(text)
             .trim_start();
         let (kind, target) = if let Some(target) = strip_any(
@@ -50,11 +50,11 @@ impl Discovery {
                 "разреши алиас ",
                 "расшифруй алиас ",
                 "какой адрес у алиаса ",
-                "resolve alias ",
+                "resolve alias ", "look up alias ",
             ],
         ) {
             (Kind::Alias, target)
-        } else if let Some(target) = strip_any(text, &["какой адрес у сайта ", "адрес сайта "])
+        } else if let Some(target) = strip_any(text, &["какой адрес у сайта ", "адрес сайта ", "site address for ", "website address for "])
         {
             (Kind::Site, target)
         } else {
@@ -67,7 +67,7 @@ impl Discovery {
                     "отыщи ",
                     "поищи ",
                     "покажи ",
-                    "find ",
+                    "find ", "locate ", "show ",
                 ],
             )?;
             [
@@ -78,7 +78,7 @@ impl Discovery {
                 (Kind::File, &["файл ", "file "][..]),
                 (
                     Kind::Folder,
-                    &["папку ", "папка ", "каталог ", "folder "][..],
+                    &["папку ", "папка ", "каталог ", "folder ", "directory "][..],
                 ),
                 (Kind::Alias, &["алиас ", "alias "][..]),
                 (Kind::Site, &["адрес сайта ", "алиас сайта "][..]),
@@ -88,7 +88,7 @@ impl Discovery {
         };
         let target = strip_any(
             target.trim_start(),
-            &["по имени ", "под названием ", "по алиасу "],
+            &["по имени ", "под названием ", "по алиасу ", "called ", "named "],
         )
         .unwrap_or(target)
         .trim_start();

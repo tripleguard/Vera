@@ -107,7 +107,7 @@ impl Journal {
 fn recovery(error: Option<&str>) -> &'static str {
     match error {
         Some("file_missing" | "project_input" | "invalid_command") => {
-            "Уточни путь и синтаксис по каталогу."
+            "Проверь текущую папку: pwd, ls. cd папка или cd @/. Повторяй только исправленный вызов."
         }
         Some("project_ambiguous") => "Уточни фрагмент или явно выбери все совпадения.",
         Some("project_conflict") => "Сверь текущий файл, выбери уникальный фрагмент.",
@@ -287,7 +287,7 @@ pub fn inspect(root: &Path, args: &Value, available: &str) -> ToolResult {
         programs.join(", ")
     ))
 }
-fn entries(root: &Path) -> String {
+pub(crate) fn entries(root: &Path) -> String {
     let mut names = vec![];
     if let Ok(dir) = std::fs::read_dir(root) {
         for f in dir.take(96).flatten() {
@@ -298,7 +298,15 @@ fn entries(root: &Path) -> String {
             {
                 continue;
             }
-            names.push(name.chars().take(72).collect::<String>());
+            if crate::tools::project::path(root, &name).is_none() {
+                continue;
+            }
+            if let Ok(kind) = f.file_type() {
+                if kind.is_symlink() || (!kind.is_dir() && !kind.is_file()) { continue; }
+                let mut label = name.chars().take(72).collect::<String>();
+                if kind.is_dir() { label.push('/'); }
+                names.push(label);
+            }
             if names.len() == 32 {
                 break;
             }
@@ -317,7 +325,7 @@ pub fn diagnose(result: &mut ToolResult, root: &Path) {
         if let Ok(_pins) = local_path::pin_directory_tree(root) {
             result
                 .message
-                .push_str(&format!("\nВ корне: {}", entries(root)))
+                .push_str(&format!("\nВ текущей папке: {}", entries(root)))
         }
     }
 }

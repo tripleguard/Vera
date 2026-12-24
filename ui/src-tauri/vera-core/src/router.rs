@@ -206,7 +206,9 @@ pub(crate) fn goal(text: &str, recent_project: bool, recent_tab: bool) -> Goal {
             "now",
         ]);
     let local = has(&["файл", "папк", "каталог", "директори", "file", "folder"]);
-    if inspect && (shell || project || continuation || local) && !write {
+    let navigate = exact(&["cd", "перейди", "зайди", "switch", "change"])
+        && (local || project || shell);
+    if (inspect || navigate) && (shell || project || continuation || local) && !write {
         return Workspace;
     }
     General

@@ -99,6 +99,10 @@ pub(crate) struct Step {
 }
 
 impl Step {
+    pub fn english_label(&self) -> String {
+        let kind = match self.source { Source::Chat => "Chat", Source::Memory => "Memory", Source::Request => "Request", Source::Calculator => "Calculation" };
+        format!("{kind} · {}", self.title)
+    }
     pub fn label(&self) -> String {
         let kind = match self.source {
             Source::Chat => "Диалог",

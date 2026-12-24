@@ -573,20 +573,20 @@ pub(crate) fn action(text: &str) -> Option<Action> {
     let text = text.trim();
     let lower = text.to_lowercase();
     match lower.as_str() {
-        "/проект" | "покажи память проекта" | "что ты помнишь об этом проекте?" => {
+        "/проект" | "покажи память проекта" | "что ты помнишь об этом проекте?" | "/project" | "show project memory" | "what do you remember about this project?" => {
             return Some(Action::View)
         }
-        "/забыть-проект" => return Some(Action::Forget(None)),
+        "/забыть-проект" | "/forget-project" => return Some(Action::Forget(None)),
         _ => {}
     }
-    if let Some(query) = lower.strip_prefix("/проект ") {
+    if let Some(query) = lower.strip_prefix("/проект ").or_else(|| lower.strip_prefix("/project ")) {
         return Some(Action::Search(query.trim().to_owned()));
     }
-    if let Some(n) = lower.strip_prefix("/забыть-проект ") {
+    if let Some(n) = lower.strip_prefix("/забыть-проект ").or_else(|| lower.strip_prefix("/forget-project ")) {
         return Some(Action::Forget(Some(n.trim().parse().unwrap_or(0))));
     }
     for prefix in [
-        "/запомни-проект",
+        "/запомни-проект", "/remember-project", "remember for this project",
         "запомни для проекта",
         "запомни для этого проекта",
         "запомни в этом проекте",

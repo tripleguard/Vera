@@ -34,17 +34,19 @@ impl Request {
             lower.as_str(),
             "что на открытой вкладке vera"
                 | "прочитай открытую вкладку vera"
-                | "прочитай открытую вкладку во встроенном браузере"
+                | "прочитай открытую вкладку во встроенном браузере" | "read the open vera tab" | "read the current tab" | "read the current vera tab" | "what is on the current vera tab"
         ) {
             return Some(Self::Observe { query: None });
         }
         let (command, _) = lower.split_once(' ')?;
         let rest = text[command.len()..].trim_start();
         match command {
-            "открой" | "откройте" => {
+            "открой" | "откройте" | "open" => {
                 let url = rest
                     .strip_prefix("во встроенном браузере ")
-                    .or_else(|| rest.strip_suffix(" во встроенном браузере"))?;
+                    .or_else(|| rest.strip_suffix(" во встроенном браузере"))
+                    .or_else(|| rest.strip_prefix("in the built-in browser ")).or_else(|| rest.strip_suffix(" in the built-in browser"))
+                    .or_else(|| rest.strip_suffix(" in Vera browser")).or_else(|| rest.strip_suffix(" in the Vera browser"))?;
                 let url = url.trim().trim_matches(['«', '»', '"', '\'']);
                 let parsed = url::Url::parse(url).ok()?;
                 (!url.chars().any(char::is_whitespace)
@@ -54,27 +56,27 @@ impl Request {
                     && parsed.password().is_none())
                 .then(|| Self::Open { url: url.into() })
             }
-            "найди" => {
+            "найди" | "find" => {
                 let (query, tail) = quoted_literal(rest)?;
-                (tail.trim() == "на открытой вкладке Vera"
+                (matches!(tail.trim(), "на открытой вкладке Vera" | "in the open Vera tab" | "in the current tab")
                     && (1..=120).contains(&query.chars().count()))
                 .then(|| Self::Observe {
                     query: Some(query.into()),
                 })
             }
-            "нажми" => {
-                let element = rest.strip_suffix(" во встроенном браузере")?;
+            "нажми" | "click" => {
+                let element = rest.strip_suffix(" во встроенном браузере").or_else(|| rest.strip_suffix(" in the built-in browser"))?;
                 valid_element(element).then(|| Self::Click {
                     element: element.into(),
                 })
             }
-            "введи" => {
+            "введи" | "type" => {
                 let (text, tail) = quoted_literal(rest)?;
                 let (element, suffix) =
-                    tail.trim_start().strip_prefix("в поле ")?.split_once(' ')?;
+                    ["в поле ", "into field "].iter().find_map(|p| tail.trim_start().strip_prefix(p))?.split_once(' ')?;
                 let submit = match suffix {
-                    "во встроенном браузере" => false,
-                    "во встроенном браузере и запусти поиск" => {
+                    "во встроенном браузере" | "in the built-in browser" => false,
+                    "во встроенном браузере и запусти поиск" | "in the built-in browser and search" => {
                         true
                     }
                     _ => return None,
@@ -161,18 +163,10 @@ impl Request {
 }
 
 pub fn site_alias(text: &str) -> Option<&str> {
-    let rest = text
-        .trim()
-        .trim_end_matches(['.', '!'])
-        .strip_prefix("Открой ")
-        .or_else(|| {
-            text.trim()
-                .trim_end_matches(['.', '!'])
-                .strip_prefix("открой ")
-        })?;
-    let name = rest
-        .strip_prefix("во встроенном браузере ")
-        .or_else(|| rest.strip_suffix(" во встроенном браузере"))?;
+    let clean = text.trim().trim_end_matches(['.', '!']);
+    let rest = ["Открой ", "открой ", "Open ", "open "].into_iter().find_map(|p|clean.strip_prefix(p))?;
+    let name = rest.strip_prefix("во встроенном браузере ").or_else(|| rest.strip_suffix(" во встроенном браузере"))
+        .or_else(|| rest.strip_prefix("in the built-in browser ")).or_else(|| rest.strip_suffix(" in the built-in browser"))?;
     (!name.is_empty() && name.len() < 100 && name.chars().all(|c| c.is_alphanumeric() || c == '-'))
         .then_some(name)
 }

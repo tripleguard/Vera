@@ -1,3 +1,4 @@
+import { tr, fmt } from "../services/i18n";
 import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -31,7 +32,7 @@ export default function WorkspaceTerminal({ active }: { active: boolean }) {
         term.loadAddon(fitAddon);
         terminalRef.current = term;
         term.open(host);
-        host.querySelector('textarea')?.setAttribute('aria-label', 'Терминал CMD');
+        host.querySelector('textarea')?.setAttribute('aria-label', tr("Терминал CMD"));
         const applyTheme = () => {
             const css = getComputedStyle(document.documentElement);
             const color = (name: string) => css.getPropertyValue(name).trim();
@@ -70,7 +71,7 @@ export default function WorkspaceTerminal({ active }: { active: boolean }) {
             ended = true;
             started = false;
             setPhase('exited');
-            term.writeln(`\r\n[CMD завершён: ${event.value}]`);
+            term.writeln(fmt("\r\n[CMD завершён: {0}]", [event.value]));
         };
         const input = term.onData(data => {
             if (started) desktop?.send('terminal-input', data);
@@ -94,11 +95,11 @@ export default function WorkspaceTerminal({ active }: { active: boolean }) {
             }).catch(error => {
                 if (disposed) return;
                 setPhase('error');
-                term.writeln(`Не удалось запустить CMD: ${String(error?.message || error)}`);
+                term.writeln(fmt("Не удалось запустить CMD: {0}", [String(error?.message || error)]));
             });
         } else {
             setPhase('error');
-            term.writeln('Терминал доступен в настольном приложении Vera.');
+            term.writeln(tr("Терминал доступен в настольном приложении Vera."));
         }
         return () => {
             disposed = true;
@@ -128,7 +129,7 @@ export default function WorkspaceTerminal({ active }: { active: boolean }) {
                 <strong>CMD</strong>
                 <div className="workspace-heading-actions">
                     {(phase === 'exited' || phase === 'error') && window.veraDesktop && (
-                        <button type="button" onClick={() => setGeneration(value => value + 1)} title="Перезапустить CMD">Перезапустить</button>
+                        <button type="button" onClick={() => setGeneration(value => value + 1)} title={tr("Перезапустить CMD")}>{tr("Перезапустить")}</button>
                     )}
                     <button type="button" onClick={() => {
                         // Moving only xterm's viewport desynchronizes its cursor
@@ -136,7 +137,7 @@ export default function WorkspaceTerminal({ active }: { active: boolean }) {
                         terminalRef.current?.clear();
                         if (phase === 'running') window.veraDesktop?.send('terminal-clear');
                         terminalRef.current?.focus();
-                    }} title="Очистить терминал">Очистить</button>
+                    }} title={tr("Очистить терминал")}>{tr("Очистить")}</button>
                 </div>
             </div>
             <div ref={hostRef} className="workspace-terminal-output" />

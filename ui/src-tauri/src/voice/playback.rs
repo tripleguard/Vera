@@ -70,6 +70,8 @@ pub(super) struct Settings {
     text: String,
     #[serde(default)]
     pub streaming: bool,
+    #[serde(default)]
+    language: vera_core::Language,
     voice: String,
     rate: f32,
     volume: f32,
@@ -168,6 +170,7 @@ impl Settings {
             library,
             text,
             streaming: false,
+            language: vera_core::Language::from_config(config),
             voice: tts["voice_name"].as_str().unwrap_or("Lily").to_owned(),
             rate: tts["speed"].as_f64().unwrap_or(1.15).clamp(0.7, 2.0) as f32,
             volume: volume.clamp(0.0, 100.0) as f32,
@@ -204,7 +207,7 @@ impl Settings {
         persistent: bool,
         listener: &mut Option<Listener>,
     ) -> Result<Report, String> {
-        let chunks = supertonic::chunks(&self.text);
+        let chunks = supertonic::chunks_with_language(&self.text, self.language);
         if !persistent && ((chunks.is_empty() && !self.streaming) || self.volume == 0.0) {
             return Ok(Report::Spoken);
         }
@@ -219,7 +222,7 @@ impl Settings {
             let path = self.record.as_ref().ok_or("Укажите тестовый WAV.")?;
             let mut engine =
                 supertonic::Engine::open(&self.models, &self.voice, self.threads.clamp(1, 4))?;
-            let mut pcm = engine.synthesize(&chunks[0], self.rate, self.steps)?;
+            let mut pcm = engine.synthesize(&chunks[0], self.rate, self.steps, self.language)?;
             supertonic::apply_volume(&mut pcm, self.volume);
             super::wave::record(path, engine.rate, &pcm)?;
             return Ok(Report::Spoken);
@@ -311,7 +314,7 @@ impl Settings {
                 if turn.stopped.load(Ordering::Acquire) {
                     break;
                 }
-                let result = engine.run(&text, self.rate, self.steps, &turn.options);
+                let result = engine.run(&text, self.rate, self.steps, self.language, &turn.options);
                 if turn.stopped.load(Ordering::Acquire) {
                     break;
                 }
@@ -323,7 +326,7 @@ impl Settings {
         };
         enqueue(chunks)?;
         for text in input {
-            enqueue(supertonic::chunks(&text))?;
+            enqueue(supertonic::chunks_with_language(&text, self.language))?;
         }
         Ok(engine)
     }

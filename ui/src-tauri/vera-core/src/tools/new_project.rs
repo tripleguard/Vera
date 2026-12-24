@@ -28,8 +28,158 @@ pub(crate) fn standalone_site(text: &str) -> bool {
         && !text.contains(['?', '\\', '/'])
         && !text.to_lowercase().contains(".html")
 }
+// A request for a NEW self-contained HTML artifact does not authorize inspecting
+// arbitrary existing subprojects. Explicit names, references and edits retain
+// the normal project workflow. Do not select this mode from tool output.
+pub(crate) fn html_artifact(text: &str) -> bool {
+    let text = text.trim().trim_end_matches(['.', '!']);
+    if text.contains([
+        '?', ':', '/', '\\', '.', ';', '"', '\'', '`', '«', '»', '“', '”',
+    ]) {
+        return false;
+    }
+    let w = words_outside_quotes(text);
+    let mut tokens = w
+        .iter()
+        .map(String::as_str)
+        .skip_while(|s| matches!(*s, "вера" | "пожалуйста" | "давай" | "please"));
+    if !matches!(
+        tokens.next(),
+        Some(
+            "создай"
+                | "создайте"
+                | "сделай"
+                | "сделайте"
+                | "разработай"
+                | "напиши"
+                | "реализуй"
+                | "сверстай"
+                | "create"
+                | "write"
+                | "make"
+                | "implement"
+        )
+    ) {
+        return false;
+    }
+    // Recognize an output format ("an HTML …" or "… на HTML"), not a
+    // catalogue of specific games or examples. "Parse HTML using Python"
+    // names an input, not an output. Complex and contextual work is left alone.
+    let mut object = tokens.skip_while(|s| {
+        matches!(
+            *s,
+            "мне"
+                | "нам"
+                | "пожалуйста"
+                | "быстро"
+                | "быстренько"
+                | "простую"
+                | "простой"
+                | "простое"
+                | "маленькую"
+                | "небольшую"
+                | "новую"
+                | "мини"
+                | "a"
+                | "an"
+                | "simple"
+                | "new"
+        )
+    });
+    let first = object.next();
+    let explicit_format = first == Some("html") && object.next().is_some()
+        || first.is_some()
+            && w.windows(2)
+                .any(|p| matches!(p[0].as_str(), "на" | "in") && p[1] == "html");
+    explicit_format
+        && !standalone_site(text)
+        && !w.iter().any(|s| {
+            [
+                "проект",
+                "репозит",
+                "папк",
+                "каталог",
+                "директор",
+                "диск",
+                "рабоч",
+                "стол",
+                "документ",
+                "загруз",
+                "основ",
+                "существующ",
+                "текущ",
+                "моем",
+                "моём",
+                "этот",
+                "этой",
+                "этого",
+                "вместо",
+                "исходник",
+                "файл",
+                "библиотек",
+                "подключ",
+                "отдельн",
+                "затем",
+                "потом",
+                "пример",
+                "перевед",
+                "сконверт",
+                "project",
+                "folder",
+                "directory",
+                "existing",
+                "from",
+                "using",
+                "reference",
+                "repository",
+                "previous",
+                "перепиш",
+                "передел",
+                "исправ",
+                "измени",
+                "доработ",
+                "данны",
+                "найди",
+                "сравни",
+                "поиск",
+                "посмотри",
+                "многостранич",
+                "нескольк",
+                "backend",
+                "сервер",
+                "server",
+                "package",
+                "framework",
+                "фреймворк",
+            ]
+            .iter()
+            .any(|stem| s.starts_with(stem))
+        })
+}
+
+// Probe only candidate entry names (no traversal or file contents); the write
+// itself still uses persist_noclobber. Never replace a racing/existing entry.
+pub(crate) fn unused_html_entry(root: &std::path::Path) -> Option<String> {
+    let _pins = local_path::pin_directory_tree(root).ok()?;
+    for n in 1..=64 {
+        let name = if n == 1 {
+            "index.html".to_owned()
+        } else {
+            format!("index-{n}.html")
+        };
+        match fs::symlink_metadata(root.join(&name)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(name),
+            Ok(_) => (),
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 pub(crate) fn default_site(text: &str) -> Option<Target> {
-    if !standalone_site(text) || !project::intent(text, false).is_some_and(|i| i.write && !i.run) {
+    if !(standalone_site(text) || html_artifact(text))
+        || !project::intent(text, false).is_some_and(|i| i.write && !i.run)
+    {
         return None;
     }
     let words = words_outside_quotes(text);
@@ -195,6 +345,49 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new_html_artifacts_have_no_project_discovery() {
+        for s in [
+            "напиши мне быстренько игру змейка на html",
+            "Создай HTML-калькулятор",
+            "Сделай простой таймер на HTML",
+            "Make a simple HTML game",
+        ] {
+            assert!(html_artifact(s), "{s}");
+        }
+        for s in [
+            "Исправь игру на HTML",
+            "Создай HTML-калькулятор в существующем проекте",
+            "Создай игру на HTML по примеру other.html",
+            "Переведи: «сделай игру на HTML»",
+            "Создай игру на HTML в папке demo",
+            "Создай HTML-игру на основе engine.js",
+            "Напиши парсер HTML",
+            "Создай сайт про Logitech",
+        ] {
+            assert!(!html_artifact(s), "{s}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn chooses_only_a_free_entry_and_never_opens_other_projects() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            unused_html_entry(root.path()).as_deref(),
+            Some("index.html")
+        );
+        fs::write(root.path().join("index.html"), "keep").unwrap();
+        fs::create_dir(root.path().join("index-2.html")).unwrap();
+        assert_eq!(
+            unused_html_entry(root.path()).as_deref(),
+            Some("index-3.html")
+        );
+        assert_eq!(
+            fs::read_to_string(root.path().join("index.html")).unwrap(),
+            "keep"
+        );
+    }
     #[test]
     fn default_only_for_fresh_sites() {
         assert_eq!(default_site("создай сайт про логитех").unwrap().place, 1);

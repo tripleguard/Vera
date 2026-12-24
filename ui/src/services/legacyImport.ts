@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { invoke } from '@tauri-apps/api/core';
 import { loadWorkspaceNotes, saveWorkspaceNotes } from './noteStorage';
 
@@ -16,7 +17,7 @@ export async function importLegacyDesktop() {
     const bytes = await invoke<ArrayBuffer>('read_legacy_import');
     const value = JSON.parse(new TextDecoder().decode(bytes));
     if (value?.version !== 1 || !Array.isArray(value.notes) || !value.notes.every(isNote)) {
-        throw new Error('Некорректная копия данных рабочего стола');
+        throw new Error(tr("Некорректная копия данных рабочего стола"));
     }
 
     if (value.notes.length) {

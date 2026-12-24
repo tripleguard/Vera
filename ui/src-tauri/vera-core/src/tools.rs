@@ -21,6 +21,7 @@ pub(crate) mod ping;
 pub(crate) mod system;
 pub(crate) mod terminal;
 pub(crate) mod web;
+pub(crate) mod workspace;
 
 use crate::calculator::calculate;
 use serde::{Deserialize, Serialize};
@@ -80,13 +81,13 @@ impl Tool {
         let (name, description, parameter, hint) = match self {
             Self::Terminal=>return json!({"type":"function","function":{"name":"project_terminal","description":"Постоянный PowerShell. run ждёт результата, start для фона и долгой сборки с извещением, status читает вывод, stop завершает сессию.","parameters":{"type":"object","properties":{"action":{"type":"string","enum":["run","start","status","stop"]},"command":{"type":"string","description":"Только для run и start, до 512 байт"}},"required":["action"],"additionalProperties":false}}}),
             Self::Context=>return crate::autonomy::context_definition(),
-            Self::Write=>return json!({"type":"function","function":{"name":"project_write","description":"Создай новый UTF-8 файл вместе с папками. Для правки существующего замени уникальный old на content.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Относительный путь"},"content":{"type":"string","description":"Текст без Markdown"},"old":{"type":"string","description":"Точная строка для замены, только при правке"},"all":{"type":"boolean","description":"Заменить все совпадения old. По умолчанию false."}},"required":["path","content"],"additionalProperties":false}}}),
-            Self::Mkdir=>("project_mkdir","Создать пустую папку","path","Относительный путь"),
+            Self::Write=>return json!({"type":"function","function":{"name":"project_write","description":"Создай новый UTF-8 файл вместе с папками. Для правки существующего замени уникальный old на content. Пути от текущей папки; @/ — корень проекта.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Относительный путь"},"content":{"type":"string","description":"Текст без Markdown"},"old":{"type":"string","description":"Точная строка для замены, только при правке"},"all":{"type":"boolean","description":"Заменить все совпадения old. По умолчанию false."}},"required":["path","content"],"additionalProperties":false}}}),
+            Self::Mkdir=>("project_mkdir","Создать папку с родителями","path","Путь от текущей папки; @/ — корень проекта"),
             Self::Powershell=>("powershell","Windows PowerShell в проекте, с подтверждением. Один запуск до 512 байт.","command","Без powershell -Command"),
             Self::Check=>("preview_click","Проверить кнопку открытой локальной страницы. Возвращает новый текст.","element","Ссылка r...e... из снимка"),
             Self::Preview=>("preview_site","Запусти локальный статический сайт и получи текст из браузера","path","Путь к HTML или server:порт собственного сервера"),
             Self::ReadDocument=>("read_document","Извлечь текст указанного документа","path","Точный путь из запроса"),
-            Self::Bash => ("bash","Git Bash в рабочей папке. Одна команда: ls [папка], pwd, cat/head/tail/wc -l файл, grep слово файл, grep -rn слово папка, sed -n '1,30p' файл. Пути относительные. Другие команды только по явной просьбе с подтверждением.","command","Команда без обёртки bash -c"),
+            Self::Bash => ("bash","Чтение в текущей папке: ls [папка], pwd, cd папка, cd .., cd @/ (корень), cd папка && ls, cat/head/tail/wc -l файл, grep -rn слово папка, sed -n '1,30p' файл. cd действует внутри задачи. Иные цепочки и запуск требуют отдельного разрешения.","command","Команда без обёртки bash -c"),
             Self::Cpu | Self::Schedule=>{
                 let (name,description)=if self==Self::Cpu{("cpu_load","Измерить текущую загрузку процессора в процентах")}else{("background_list","Показать расписание и результаты фоновых проверок")};
                 return json!({"type":"function","function":{"name":name,"description":description,"parameters":{"type":"object","properties":{},"additionalProperties":false}}})

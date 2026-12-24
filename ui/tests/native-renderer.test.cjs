@@ -440,7 +440,7 @@ test('transparent mini runs, jumps, toggles chat and hides from the close button
         await until(() => chat.evaluate(`Boolean(document.querySelector('.vera-workspace-composer-wrap'))`), 'chat ready');
         await chat.evaluate(`document.querySelector('button[title="Настройки"]').click(); true`);
         await until(() => chat.evaluate(`Boolean(document.querySelector('#settings-general button[role="switch"]'))`), 'widget switch rendered');
-        await chat.evaluate(`Array.from(document.querySelectorAll('.settings-nav-item')).find(item => item.textContent.trim() === 'Общие').click(); true`);
+        await chat.evaluate(`Array.from(document.querySelectorAll('.settings-nav-item')).find(item => item.getAttribute('aria-label') === 'Общие').click(); true`);
         const control = `document.querySelector('#settings-general button[role="switch"]')`;
         await until(() => chat.evaluate(`${control}?.getAttribute('aria-checked') === 'false'`), 'settings reflect the close button');
         await chat.evaluate(`${control}.click(); true`);
@@ -575,7 +575,7 @@ test('mini starts activities on idle, stops for work and remembers the autonomy 
 
         await chat.evaluate(`document.querySelector('button[title="Настройки"]').click()`);
         await until(() => chat.evaluate(`!!document.querySelector('#settings-general button[role="switch"]')`), 'General settings loaded');
-        await chat.evaluate(`[...document.querySelectorAll('.settings-nav-item')].find(item => item.textContent.trim() === 'Общие').click()`);
+        await chat.evaluate(`[...document.querySelectorAll('.settings-nav-item')].find(item => item.getAttribute('aria-label') === 'Общие').click()`);
         const control = `[...document.querySelectorAll('#settings-general button[role="switch"]')]
             .find(button => button.textContent.includes('Самостоятельные занятия мини-Веры'))`;
         await until(() => chat.evaluate(`${control}?.getAttribute('aria-checked') === 'true'`), 'Autonomy switch on');
@@ -720,36 +720,44 @@ test('local model resource settings and text-only mode are sent to the backend',
         agent.profile.config = () => ({ model: { device: 'none' } });
         agent.profile.update_model = action => {
             window.savedResourceSettings = action;
-            return new Promise(() => {});
+            return { restart_required: true, config: agent.profile.config() };
         };
     `, async (chat) => {
         const run = chat.evaluate;
         await until(() => run(`Boolean(document.querySelector('.vera-workspace-composer-wrap'))`), 'chat ready');
         await run(`document.querySelector('button[title="Настройки"]').click(); true`);
-        const navigate = label => run(`Array.from(document.querySelectorAll('.settings-nav-item'))
-            .find(item => item.textContent.trim() === ${JSON.stringify(label)}).click(); true`);
+        const navigate = async label => {
+            await run(`document.querySelector('.settings-home-button')?.click(); true`);
+            const row = `[...document.querySelectorAll('.settings-home-row')].find(item => item.getAttribute('aria-label') === ${JSON.stringify(label)})`;
+            await until(() => run(`Boolean(${row})`), 'Settings page available');
+            await run(`${row}.click(); true`);
+        };
         const device = `document.querySelector('#settings-model input[placeholder="auto, none, Vulkan1"]')`;
         const engine = `document.querySelector('[aria-label="Движок модели"]')`;
         await until(() => run(`${engine}?.textContent.includes('CPU')`), 'saved device loaded');
         await navigate('Модель');
-        await run(`${engine}.click(); true`);
+        await run(`${engine}.closest('details').open = true; ${engine}.scrollIntoView({block:'nearest'}); ${engine}.click(); true`);
+        await until(() => run(`Boolean([...document.querySelectorAll('[role="option"]')].find(item => item.textContent.includes('Вручную')))`), 'Model engine options');
         await run(`Array.from(document.querySelectorAll('[role="option"]')).find(item => item.textContent.includes('Вручную')).click(); true`);
         await until(() => run(`!!${device}`), 'manual device field');
         await run(`(() => {
             const input = ${device};
             input.closest('details').open = true;
+            input.focus();
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Vulkan1');
             input.dispatchEvent(new Event('input', {bubbles: true}));
-            document.querySelector('[aria-label="Точность KV-кэша модели"]').click();
+            input.blur();
+            const kv = document.querySelector('[aria-label="Точность KV-кэша модели"]');
+            kv.scrollIntoView({block:'nearest'}); kv.click();
             return true;
         })()`);
+        await until(() => run(`Boolean([...document.querySelectorAll('[role="option"]')].find(item => item.textContent.includes('KV-кэш Q8')))`), 'KV cache options');
         await run(`Array.from(document.querySelectorAll('[role="option"]')).find(item => item.textContent.includes('KV-кэш Q8')).click(); true`);
         await navigate('Голос');
         const voice = `document.querySelector('#settings-voice button[role="switch"]')`;
         assert.equal(await run(`${voice}.getAttribute('aria-checked')`), 'true');
         await run(`${voice}.click(); true`);
-        await run(`Array.from(document.querySelectorAll('button')).find(item => item.textContent.trim() === 'Сохранить').click(); true`);
-        const settings = await until(() => run(`window.savedResourceSettings`), 'resource settings sent');
+        const settings = await until(() => run(`window.savedResourceSettings?.voice?.enabled === false ? window.savedResourceSettings : null`), 'all resource settings auto-saved');
         assert.equal(settings.patch.device, 'Vulkan1');
         assert.equal(settings.patch.kv_cache, 'q8_0');
         assert.equal(settings.voice.enabled, false);
@@ -782,8 +790,8 @@ test('memory map lays out saved data, keeps zoom anchored and opens entry cards'
     })()`);
     const openMemory = async () => {
         await run(`document.querySelector('button[title="Настройки"]').click(); true`);
-        await check(`Array.from(document.querySelectorAll('.settings-nav-item')).some(item => item.textContent.trim() === 'Память')`, 'Memory settings navigation is present');
-        await run(`Array.from(document.querySelectorAll('.settings-nav-item')).find(item => item.textContent.trim() === 'Память').click(); true`);
+        await check(`Array.from(document.querySelectorAll('.settings-nav-item')).some(item => item.getAttribute('aria-label') === 'Память')`, 'Memory settings navigation is present');
+        await run(`Array.from(document.querySelectorAll('.settings-nav-item')).find(item => item.getAttribute('aria-label') === 'Память').click(); true`);
     };
     const pointer = (type, x, y, extra = {}) => chat.command('Input.dispatchMouseEvent', { type, x, y, ...extra });
     const press = async (key, code, windowsVirtualKeyCode) => {
@@ -896,7 +904,7 @@ test('memory map explores shared words and filters without writing', { timeout: 
     await wait('!!document.querySelector(".vera-workspace-composer")');
     await click('button[title="Настройки"]');
     await wait('!!document.querySelector(".settings-nav-item")');
-    await run(`[...document.querySelectorAll('.settings-nav-item')].find(el=>el.textContent.trim()==='Память').click();true`);
+    await run(`[...document.querySelectorAll('.settings-nav-item')].find(el=>el.getAttribute('aria-label')==='Память').click();true`);
     await wait("!!document.querySelector('.memory-map-edges line[stroke-dasharray]')");
     await view('inline');
     await click('[title="Развернуть граф"]');
@@ -1172,8 +1180,8 @@ test('memory map merges saved profile fields into one centered card', { timeout:
     const run = chat.evaluate;
     await until(() => run("!!document.querySelector('.vera-workspace-composer')"), 'Chat ready');
     await run(`document.querySelector('button[title="Настройки"]').click(); true`);
-    await until(() => run(`Array.from(document.querySelectorAll('.settings-nav-item')).some(item => item.textContent.trim() === 'Память')`), 'Memory navigation');
-    await run(`Array.from(document.querySelectorAll('.settings-nav-item')).find(item => item.textContent.trim() === 'Память').click(); true`);
+    await until(() => run(`Array.from(document.querySelectorAll('.settings-nav-item')).some(item => item.getAttribute('aria-label') === 'Память')`), 'Memory navigation');
+    await run(`Array.from(document.querySelectorAll('.settings-nav-item')).find(item => item.getAttribute('aria-label') === 'Память').click(); true`);
     await widget.evaluate(`window.veraDesktop.send('theme-updated', 'obsidian'); true`);
     const check = () => run(`(() => {
         const box = document.querySelector('.memory-map-viewport')?.getBoundingClientRect();

@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useRef, useState } from 'react';
 
 export type VeraThemeId = 'obsidian' | 'daylight' | 'terminal' | 'sakura' | 'graphite' | 'aurora';
@@ -9,12 +10,12 @@ export const VERA_THEMES: Array<{
     mode: 'dark' | 'light';
     swatches: string[];
 }> = [
-        { id: 'obsidian', name: 'Обсидиан', description: 'Тёмный нейтральный', mode: 'dark', swatches: ['#181818', '#202020', '#e4e2dc'] },
-        { id: 'daylight', name: 'Дневной', description: 'Светлый нейтральный', mode: 'light', swatches: ['#ffffff', '#fafaf9', '#292927'] },
-        { id: 'terminal', name: 'Терминал', description: 'Тёмный с оливковым', mode: 'dark', swatches: ['#121614', '#1b211e', '#abc7ac'] },
-        { id: 'sakura', name: 'Сакура', description: 'Светлый с розовым', mode: 'light', swatches: ['#fffaf8', '#fdf4f3', '#8f4e60'] },
-        { id: 'graphite', name: 'Графит', description: 'Тёмный с песочным', mode: 'dark', swatches: ['#242526', '#2b2c2d', '#e1be91'] },
-        { id: 'aurora', name: 'Аврора', description: 'Тёмный с голубым', mode: 'dark', swatches: ['#192027', '#212a33', '#abc6da'] },
+        { id: 'obsidian', get name() { return tr("Обсидиан") }, get description() { return tr("Тёмный нейтральный") }, mode: 'dark', swatches: ['#181818', '#202020', '#e4e2dc'] },
+        { id: 'daylight', get name() { return tr("Дневной") }, get description() { return tr("Светлый нейтральный") }, mode: 'light', swatches: ['#ffffff', '#fafaf9', '#292927'] },
+        { id: 'terminal', get name() { return tr("Терминал") }, get description() { return tr("Тёмный с оливковым") }, mode: 'dark', swatches: ['#121614', '#1b211e', '#abc7ac'] },
+        { id: 'sakura', get name() { return tr("Сакура") }, get description() { return tr("Светлый с розовым") }, mode: 'light', swatches: ['#fffaf8', '#fdf4f3', '#8f4e60'] },
+        { id: 'graphite', get name() { return tr("Графит") }, get description() { return tr("Тёмный с песочным") }, mode: 'dark', swatches: ['#242526', '#2b2c2d', '#e1be91'] },
+        { id: 'aurora', get name() { return tr("Аврора") }, get description() { return tr("Тёмный с голубым") }, mode: 'dark', swatches: ['#192027', '#212a33', '#abc6da'] },
     ];
 
 const THEME_STORAGE_KEY = 'vera_theme';

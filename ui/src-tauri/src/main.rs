@@ -49,6 +49,8 @@ struct Desktop {
     profile: PathBuf,
     preferences: Mutex<Preferences>,
     widget_menu: CheckMenuItem<tauri::Wry>,
+    chat_menu: MenuItem<tauri::Wry>,
+    quit_menu: MenuItem<tauri::Wry>,
     last_toggle: Mutex<Option<Instant>>,
     mini_actions: Mutex<VecDeque<MiniAction>>,
     projects: Mutex<()>,
@@ -534,6 +536,21 @@ fn smoke_dir() -> Option<PathBuf> {
     }
 }
 
+fn tray_text(en: bool) -> (&'static str, &'static str, &'static str) {
+    if en { ("Open chat", "Show floating widget", "Exit") }
+    else { ("Открыть чат", "Показывать плавающий виджет", "Выход") }
+}
+
+#[cfg(feature = "rust-chat")]
+fn update_tray_language(app: &AppHandle, en: bool) {
+    if let Some(desktop) = app.try_state::<Desktop>() {
+        let (chat, widget, quit) = tray_text(en);
+        let _ = desktop.chat_menu.set_text(chat);
+        let _ = desktop.widget_menu.set_text(widget);
+        let _ = desktop.quit_menu.set_text(quit);
+    }
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle();
     handle.manage(widget::Motion::default());
@@ -561,10 +578,20 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         None => app.path().data_dir()?.join("Vera"),
     }.join(PREFERENCES);
     let preferences = Preferences::load(&profile.join(PREFERENCES), &legacy);
+    #[cfg(feature = "rust-chat")]
+    let en = handle.try_state::<rust_chat::RustChat>()
+        .and_then(|chat| chat.kernel.profile(vera_core::ProfileAction::Language).ok())
+        .and_then(|value| value.as_str().map(|locale| locale == "en"))
+        .unwrap_or(false);
+    #[cfg(not(feature = "rust-chat"))]
+    let en = false;
+    let (chat_label, widget_label, quit_label) = tray_text(en);
+    let chat_menu = MenuItem::with_id(handle, "chat", chat_label, true, None::<&str>)?;
+    let quit_menu = MenuItem::with_id(handle, "quit", quit_label, true, None::<&str>)?;
     let widget_menu = CheckMenuItem::with_id(
         handle,
         "widget",
-        "Показывать плавающий виджет",
+        widget_label,
         true,
         preferences.widget_visible,
         None::<&str>,
@@ -572,16 +599,18 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let menu = Menu::with_items(
         handle,
         &[
-            &MenuItem::with_id(handle, "chat", "Открыть чат", true, None::<&str>)?,
+            &chat_menu,
             &widget_menu,
             &PredefinedMenuItem::separator(handle)?,
-            &MenuItem::with_id(handle, "quit", "Выход", true, None::<&str>)?,
+            &quit_menu,
         ],
     )?;
     handle.manage(Desktop {
         profile,
         preferences: Mutex::new(preferences),
         widget_menu,
+        chat_menu,
+        quit_menu,
         last_toggle: Mutex::new(None),
         mini_actions: Mutex::new(VecDeque::new()),
         projects: Mutex::new(()),
