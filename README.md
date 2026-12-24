@@ -57,7 +57,7 @@ You can turn off idle activities or hide the widget in **Settings → General**,
 
 <div align="center">
 
-<a href="https://raw.githubusercontent.com/tripleguard/tripleguard.github.io/4d1b519ae165d3f1b146854159008dbca94af423/public/vera-app.png"><img src="https://raw.githubusercontent.com/tripleguard/tripleguard.github.io/4d1b519ae165d3f1b146854159008dbca94af423/public/vera-app.png" width="820" alt="Vera chat window in the light Sakura theme, from the project website"></a>
+<a href="https://raw.githubusercontent.com/tripleguard/tripleguard.github.io/695095ee636f1f984b997fb1beb14be77b1d5f25/public/vera-app-en.webp"><img src="https://raw.githubusercontent.com/tripleguard/tripleguard.github.io/695095ee636f1f984b997fb1beb14be77b1d5f25/public/vera-app-en.webp" width="820" alt="Vera chat in English, with the session sidebar and workspace picker in the Sakura theme"></a>
 
 <sub>Chat preview in the Sakura theme</sub>
 
