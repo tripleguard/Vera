@@ -76,14 +76,15 @@ async function appFor(endpoint, model, directory, seed, webFixture, environment,
     }) });
 }
 
-async function webFixture() {
+async function webFixture(beforeReply) {
     const calls = [];
     const sockets = new Set();
-    const server = http.createServer((request, response) => {
+    const server = http.createServer(async (request, response) => {
         const url = new URL(request.url, 'http://fixture');
         const call = { path: url.pathname, query: Object.fromEntries(url.searchParams), closed: false };
         calls.push(call);
         response.on('close', () => { call.closed = true; });
+        if (beforeReply) await beforeReply(call);
         const json = body => response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
         const html = body => response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(body);
         switch (url.pathname) {
@@ -166,6 +167,39 @@ async function webTurn(app, chat, prompt, tool, matcher, outcome = 'ok') {
     assert.equal(saved[0].outcome, outcome);
     return { text: answer.content, receipt: saved[0] };
 }
+
+test('Presentation design uses a grounded chart and a named local image through the chat composer', {timeout: 95000}, async t=>{
+    const draft=['# Local service','@cover','A synthetic trace','# Response time','@chart: ms | Cold=76 | Warm=24',
+        'The repeat was faster.','# Color study','![A synthetic swatch](study.png)','A local illustration.'].join('\n');
+    const provider=await mockProvider(({response})=>{
+        response.writeHead(200,{'Content-Type':'text/event-stream'});
+        response.end(Buffer.concat([frame(draft),Buffer.from('data: [DONE]\n\n')]));return true;
+    });
+    let app,root;
+    try {
+        app=await appFor(provider.endpoint,'fixture',undefined,async d=>{
+            await seedExternal(d,provider.endpoint,'fixture');
+            root=path.join(d,'work');await fs.mkdir(root);
+            await fs.writeFile(path.join(root,'study.png'),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGN4vjfh+d4EhjWp/mtS/QE1ygbJz6bZJwAAAABJRU5ErkJggg==','base64'));
+        });
+        const chat=await app.view('chat');
+        await chat.evaluate('localStorage.setItem("vera_workspace_directory",'+JSON.stringify(root)+')');
+        const user='Create presentation «trace.pptx» about a local service. Cold: 76 ms; Warm: 24 ms. Use study.png.';
+        const row=await nextAnswer(app,chat,user,0,35000);
+        assert.match(row.content,/Файл создан|File created/i,JSON.stringify({result:row.content, calls:provider.calls.map(c=>c.text)}));
+        const deck=path.join(root,'trace.pptx'), chart=packageXml(deck,'ppt/charts/chart2.xml');
+        assert.match(chart,/<c:barChart>/);assert.match(chart,/<c:v>24<\/c:v>/);
+        assert.match(packageXml(deck,'ppt/charts/_rels/chart2.xml.rels'),/embeddings\/data2\.xlsx/);
+        assert.match(packageXml(deck,'ppt/slides/slide3.xml'),/<p:pic>/);
+        assert.match(packageXml(deck,'ppt/slides/_rels/slide3.xml.rels'),/media\/image3\.png/);
+        const second=await nextAnswer(app,chat,'Create presentation «qualitative.pptx» about a local service without measurements.',row.id,35000);
+        assert.match(second.content,/Файл создан|File created/i);
+        const entries=execFileSync('tar.exe',['-tf',path.join(root,'qualitative.pptx')],{encoding:'utf8',windowsHide:true});
+        assert.doesNotMatch(entries,/ppt\/(?:charts|media|embeddings)\//);
+        assert.equal(provider.calls.length,2,'one existing draft call per request; no additional design/image model');
+        t.diagnostic('Grounded bars and editable workbook + named local PNG; unsupported data/image omitted.');
+    } finally {await app?.stop();await provider.close()}
+});
 
 test('Research Office creates a sourced report and slides without sending paths to search', {timeout: 820000}, async t=>{
     const model=process.env.VERA_REPORT_GGUF;
@@ -1271,10 +1305,11 @@ test('Rust handles native streaming, reconnection, cancellation and persistent h
     }
 });
 
-function toolStream(response, id, name, args) {
+function toolStream(response, id, name, args, reasoning) {
     const write = choice => response.write(`data: ${JSON.stringify({choices: [choice]})}\n\n`);
     const serialized = JSON.stringify(args);
     response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+    if (reasoning) write({delta:{reasoning_content:reasoning}});
     write({ delta: { tool_calls: [{ index: 0, id, type: 'function',
         function: { name, arguments: serialized.slice(0, 7) } }] } });
     write({ delta: { tool_calls: [{ index: 0, function: { arguments: serialized.slice(7) } }] } });
@@ -1973,6 +2008,33 @@ async function nextAnswer(app, chat, prompt, lastId = 0, timeout = 95000) {
     });
 }
 
+test('Explicit terminal requests open one real built-in CMD, independent of model reasoning', {timeout: 50000}, async () => {
+    const fixture = await mockProvider(({response}) => {
+        response.writeHead(200, {'Content-Type':'text/event-stream'});
+        response.end(Buffer.concat([frame('Explanation.'), Buffer.from('data: [DONE]\n\n')])); return true;
+    });
+    let app;
+    try {
+        app = await appFor(fixture.endpoint, 'fixture');
+        const chat = await app.view('chat');
+        const view = '.workspace-terminal-view';
+        // Auto is Vera's no-thinking setting. No tool inference is needed, even for the first typo.
+        let row = await nextAnswer(app, chat, 'запуусти терминал');
+        assert.equal(JSON.parse(row.metadata_json).tool_receipts[0].name, 'open_terminal_panel');
+        assert.match(row.content,/CMD открыт/);
+        assert.equal(await chat.evaluate(`document.querySelector('${view}').dataset.phase`),'running');
+        assert.ok(await chat.evaluate(`document.querySelector('${view}').getBoundingClientRect().width > 0`));
+        await chat.evaluate(`window.__originalCmdElement = document.querySelector('${view} .xterm')`);
+        await chooseThinking(chat, 'Минимум');
+        row = await nextAnswer(app, chat, 'еще раз повторяю - запусти терминал', row.id);
+        assert.match(row.content,/CMD открыт/);
+        row = await nextAnswer(app, chat, 'Please open the integrated terminal', row.id);
+        assert.match(row.content,/CMD открыт/);
+        assert.ok(await chat.evaluate(`!!window.__originalCmdElement && document.querySelector('${view} .xterm') === window.__originalCmdElement`));
+        assert.equal(fixture.calls.length,0,'panel intent never calls model / project shell');
+    } finally { await app?.stop(); await fixture.close(); }
+});
+
 async function chooseThinking(chat, level) {
     await chat.evaluate(`document.querySelector('.composer-thinking button').click()`);
     const option = `[...document.querySelectorAll('.composer-thinking [role="option"]')].find(item => item.textContent.startsWith(${JSON.stringify(level)}))`;
@@ -1991,6 +2053,98 @@ async function chooseThinking(chat, level) {
     }
     await until(() => chat.evaluate(`document.querySelector('.composer-thinking strong')?.textContent === ${JSON.stringify(level)}`), 'Thinking level selected');
 }
+
+test('Model journal shows only observed reasoning and committed replies, scoped and copyable', {timeout: 65000}, async () => {
+    const fakeSecret = 'test-secret-never-copy', prefix = 'journal-private-protocol';
+    const fixture = await mockProvider(({text, response}) => {
+        response.writeHead(200, {'Content-Type':'text/event-stream; charset=utf-8'});
+        const event = (delta) => response.write('data: '+JSON.stringify({choices:[{delta}]})+'\n\n');
+        if(text==='Поприветствуй меня.'){
+            for(const content of ['<th','ink>Подбираю приветствие.','</t','hink>','Привет! Рада тебя видеть.']) event({content});
+        } else if(text==='Поприветствуй меня снова.') {
+            event({reasoning:'Проверяю пример.'}); event({reasoning_content:' <tool_cal'});event({reasoning_content:'l>'+prefix+'</tool_call>'});
+            event({content:'Ручей течёт вниз по склону.'});
+        } else if(text==='Привет, Вера.') {
+            event({content:'Берег реки. api_key='+fakeSecret});
+        } else if(text.includes('пауза')){
+            event({reasoning_content:'Проверяю условие остановки.'});event({content:'Незавершённый черновик.'});
+            return true;
+        } else event({content:'Новый ответ.'});
+        response.end('data: [DONE]\n\n');return true;
+    });
+    let app;
+    try{
+        app=await appFor(fixture.endpoint,'fixture');
+        const chat=await app.view('chat'), run=chat.evaluate;
+        await until(()=>run("!!document.querySelector('.vera-workspace-log-toggle')"),'Log toggle');
+        await run("document.querySelector('.vera-workspace-log-toggle').click()");
+        const entries=()=>run(`Array.from(document.querySelectorAll('.vera-workspace-log-entry'),e=>({title:e.querySelector('.vera-workspace-log-message').textContent, detail:e.querySelector('pre')?.textContent||''}))`);
+        const viewed=()=>run("document.querySelector('.vera-workspace-log-list')?.textContent || ''");
+        let answer=await nextAnswer(app,chat,'Поприветствуй меня.');
+        assert.equal(answer.content,'Привет! Рада тебя видеть.');
+        await until(async()=>(await entries()).some(x=>x.title==='Ответ Веры' && x.detail===answer.content),'Committed answer');
+        assert.equal((await entries()).filter(x=>x.title==='Мысли модели' && x.detail==='Подбираю приветствие.').length,1);
+        assert.doesNotMatch(await viewed(),/<think>|<\/think>/i);
+        if(process.env.VERA_JOURNAL_SCREENSHOTS){
+            await fs.mkdir(process.env.VERA_JOURNAL_SCREENSHOTS,{recursive:true});
+            const data=await chat.command('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+            await fs.writeFile(path.join(process.env.VERA_JOURNAL_SCREENSHOTS,'journal-ru.png'),Buffer.from(data.data,'base64'));
+        }
+        answer=await nextAnswer(app,chat,'Поприветствуй меня снова.',answer.id);
+        await until(async()=>(await entries()).some(x=>x.title==='Мысли модели' && x.detail==='Проверяю пример.'),'Structured SSE fields');
+        assert.equal((await entries()).filter(x=>x.title==='Мысли модели').length,2);
+        answer=await nextAnswer(app,chat,'Привет, Вера.',answer.id);
+        await until(async()=>(await entries()).some(x=>x.detail.includes('api_key=[redacted]')),'Credential masked only in journal');
+        assert.equal((await entries()).filter(x=>x.title==='Мысли модели').length,2);
+        assert.equal((await entries()).filter(x=>x.title==='Ответ Веры').length,3);
+        assert.ok(!JSON.stringify(fixture.calls.at(-1).payload.messages).includes('Подбираю приветствие.'));
+        await send(chat,'пауза в общении');
+        await until(()=>fixture.calls.some(x=>x.text.includes('пауза')), 'Cancellable provider request');
+        await until(()=>run("!!document.querySelector('.reasoning-toggle') && !!document.querySelector('[aria-label=\"Остановить ответ\"]')"),'Stop control');
+        await run("document.querySelector('[aria-label=\"Остановить ответ\"]').click()");
+        await until(async()=>(await entries()).some(x=>x.title==='Задача остановлена'),'Cancelled');
+        assert.equal((await entries()).filter(x=>x.title==='Ответ Веры').length,3,'no speculative final answer on cancellation');
+        await run(`Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.journalCopy=text}}});document.querySelector('.vera-workspace-log-actions button').click()`);
+        const copied=await until(()=>run("window.journalCopy"),'Copy active journal without touching OS clipboard');
+        assert.match(copied,/Подбираю приветствие/);assert.match(copied,/Рада тебя видеть/);
+        assert.ok(!copied.includes(prefix)&&!copied.includes(fakeSecret)&&!copied.includes('Незавершённый черновик.'));
+        const first=await run("localStorage.getItem('vera_active_session_id')");
+        await run(`[...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='Новая сессия').click()`);
+        await until(()=>run("!localStorage.getItem('vera_active_session_id')"),'Empty new chat');
+        assert.ok(!(await viewed()).includes('Подбираю приветствие.'),'No cross-session journal');
+        await run(`document.querySelector('.session-row-main').click()`);
+        await until(()=>run("localStorage.getItem('vera_active_session_id')==="+JSON.stringify(first)),'Original chat');
+        assert.ok((await viewed()).includes('Подбираю приветствие.'),'In-memory session journal restored');
+    } finally {await app?.stop();await fixture.close();}
+});
+
+test('Model journal localizes the same rows in English', {timeout: 30000}, async()=>{
+    const fixture=await mockProvider(({response})=>{
+        response.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8'});
+        response.write('data: '+JSON.stringify({choices:[{delta:{reasoning_content:'Choosing a greeting.'}}]})+'\n\n');
+        response.end(Buffer.concat([frame('Hello! Good to see you.'),Buffer.from('data: [DONE]\n\n')]));
+        return true;
+    });
+    let app;
+    try{
+        app=await appFor(fixture.endpoint,'fixture',undefined,async(root)=>{
+            await seedExternal(root,fixture.endpoint,'fixture');const file=path.join(dataPath(root),'config.json');
+            const config=JSON.parse(await fs.readFile(file,'utf8'));config.interface={language:'en'};
+            await fs.writeFile(file,JSON.stringify(config));
+        });
+        const chat=await app.view('chat'),run=chat.evaluate;
+        await until(()=>run("document.documentElement.lang === 'en' && !!document.querySelector('.vera-workspace-log-toggle')"),'English UI');
+        await run("document.querySelector('.vera-workspace-log-toggle').click()");
+        const answer=await nextAnswer(app,chat,'Say hello.');
+        assert.equal(answer.content,'Hello! Good to see you.');
+        await until(()=>run(`['Model reasoning','Vera reply'].every(label=>Array.from(document.querySelectorAll('.vera-workspace-log-message')).some(x=>x.textContent===label))`),'English wording of both journal entries');
+        if(process.env.VERA_JOURNAL_SCREENSHOTS){
+            await fs.mkdir(process.env.VERA_JOURNAL_SCREENSHOTS,{recursive:true});
+            const data=await chat.command('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+            await fs.writeFile(path.join(process.env.VERA_JOURNAL_SCREENSHOTS,'journal-en.png'),Buffer.from(data.data,'base64'));
+        }
+    }finally{await app?.stop();await fixture.close();}
+});
 
 test('Rust thinking levels travel with each turn and keep reasoning separate', {timeout: 65000}, async () => {
     const fixture = await mockProvider(({ response, payload }) => {
@@ -2053,8 +2207,8 @@ test('Harness lets the model discover commands and search facts without granting
     let app;
     const fixture = await mockProvider(({ payload, response }) => {
         const results = payload.messages.filter(item => item.role === 'tool');
-        if (results.length === 0) toolStream(response, 'catalog', 'tool_search', { query: 'память' });
-        else if (results.length === 1) toolStream(response, 'lookup', 'memory_search', { query: 'станция' });
+        if (results.length === 0) toolStream(response, 'catalog', 'tool_search', { query: 'память' }, 'Этап каталога.');
+        else if (results.length === 1) toolStream(response, 'lookup', 'memory_search', { query: 'станция' }, 'Этап поиска.');
         else {
             response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
             response.end(Buffer.concat([frame('БЕРЕГ-78'), Buffer.from('data: [DONE]\n\n')]));
@@ -2075,6 +2229,15 @@ test('Harness lets the model discover commands and search facts without granting
         assert.match(evidence[1].content, /БЕРЕГ-78/);
         assert.doesNotMatch(evidence[1].content, /БЕРЕГ-77/);
         assert.deepEqual(JSON.parse(answer.metadata_json).tool_receipts.map(t => t.name), ['tool_search', 'memory_search']);
+        await chat.evaluate("document.querySelector('.vera-workspace-log-toggle').click()");
+        const rows=await until(async()=>{
+            const rows=await chat.evaluate("Array.from(document.querySelectorAll('.vera-workspace-log-entry'),e=>({title:e.querySelector('.vera-workspace-log-message').textContent,detail:e.querySelector('pre')?.textContent}))");
+            return rows.some(x=>x.title==='Ответ Веры' && x.detail==='БЕРЕГ-78') && rows;
+        },'Committed tool-assisted reply in journal');
+        const find=(title,detail)=>rows.findIndex(x=>x.title===title&&(!detail||x.detail===detail));
+        const firstThought=find('Мысли модели','Этап каталога.'),firstTool=find('Запуск инструмента: tool_search'),secondThought=find('Мысли модели','Этап поиска.'),secondTool=find('Запуск инструмента: memory_search');
+        assert.ok(firstThought>=0 && firstTool>firstThought && secondThought>firstTool && secondTool>secondThought);
+        assert.equal(rows.filter(x=>x.title==='Ответ Веры' && x.detail==='БЕРЕГ-78').length,1);
         const forgotten = await nextAnswer(app, chat, 'Забудь про БЕРЕГ-78', answer.id);
         assert.match(forgotten.content, /Забыла/);
         const memory = JSON.parse(await fs.readFile(path.join(dataPath(app.directory), 'memory.json'), 'utf8'));
@@ -5020,9 +5183,16 @@ test('Rust WebView2 memory tool batches facts and never confirms a failed write'
                 reply(response, 'Приятно познакомиться, Марина!');
             }
         } else if (text.includes('поболтать')) {
-            reply(response, 'Да, я запомнила ваши данные.');
+            if(payload.messages[0].content.includes('Записи не было'))reply(response,'Конечно! О чём хочется поболтать?');
+            else reply(response,'Да, я запомнила ваши данные.');
         } else if (text.includes('архивами')) {
-            toolStream(response, 'invalid', 'memory_save', {items:[{kind:'work',value:'архивами'},{kind:'name',value:'Эдуард'}]});
+            if(payload.tools?.some(t=>t.function.name==='memory_save'))toolStream(response,'invalid','memory_save',{items:[{kind:'work',value:'архивами'},{kind:'name',value:'Эдуард'}]});
+            else reply(response,'Расскажите подробнее о работе с архивами.');
+        }else if (text.trim().toLowerCase()==='углич') {
+            assert.ok(!payload.tools?.some(t=>t.function.name==='memory_save'),'A city name alone is not consent or a self-assertion');
+            if(!payload.messages[0].content.includes('Записи не было'))toolStream(response,'rogue-city','memory_save',{items:[{kind:'fact',value:'Феликс — мальчик'}]});
+            else reply(response,'Вы имеете в виду город Углич?');
+
         } else if (text.includes('Марина')) {
             toolStream(response, 'valid', 'memory_save', {items:[{kind:'name',value:'Марина'},{kind:'city',value:'Омск'}]});
         } else if (text.includes('радио')) {
@@ -5045,30 +5215,42 @@ test('Rust WebView2 memory tool batches facts and never confirms a failed write'
         });
         const before = await disk();
         const ordinary = await nextAnswer(app, chat, 'Сегодня хочу поболтать.');
-        assert.match(ordinary.content, /запись.*не подтверждена/iu);
+        assert.match(ordinary.content,/поболтать/iu);assert.doesNotMatch(ordinary.content,/запомнила/iu);
         assert.equal(await disk(), before);
-        assert.equal(fixture.calls.length, 1, 'No extra model inference without tool call');
-        const offered = fixture.calls[0].payload.tools.map(t => t.function.name);
-        assert.equal(offered.filter(name => name === 'memory_save').length, 1, 'Memory writer offered even with empty profile');
+        assert.equal(fixture.calls.length, 2, 'Only one clean recovery for a false save claim without any useful text');
+        const offered = (fixture.calls[0].payload.tools??[]).map(t=>t.function.name);
+        assert.equal(offered.filter(name=>name==='memory_save').length,0,'Ordinary dialogue never exposes memory writer');
         const invalid = await nextAnswer(app, chat, 'Моя работа связана с архивами.', ordinary.id);
-        assert.match(invalid.content, /не сохранила/iu);
+        assert.match(invalid.content,/архивами/iu);
+        assert.deepEqual(JSON.parse(invalid.metadata_json).tool_receipts.map(r=>[r.name,r.outcome]),[['memory_save','needs_input']]);
         assert.equal(await disk(), before, 'Invalid batch did not persist its valid first member');
         const valid = await nextAnswer(app, chat, 'Я Марина, мой дом в Омске.', invalid.id);
         assert.match(valid.content, /Марина/iu);
         const snapshot = JSON.parse(await disk());
         assert.deepEqual(snapshot.profile, {имя:'Марина',город:'Омск'});
         assert.deepEqual(JSON.parse(valid.metadata_json).tool_receipts.map(r => [r.name, r.outcome]), [['memory_save','ok']]);
-        assert.equal(fixture.calls.length, 4, 'One continuation for a batch, none for a rejection');
+        assert.equal(fixture.calls.length, 6, 'One bounded clean reply for rejected proposal, one continuation after valid batch');
         const echo = await nextAnswer(app, chat, 'Я регулярно ремонтирую радио.', valid.id);
         assert.deepEqual(JSON.parse(await disk()).profile, snapshot.profile, 'Known profile fields are idempotent');
         assert.equal(JSON.parse(await disk()).facts.length, 1, 'New fact is stored despite repeated known fields');
         assert.match(JSON.parse(await disk()).facts[0].text, /ремонтирую радио/iu);
-        assert.equal(fixture.calls.length, 6, 'Only one continuation after the new fact');
+        assert.equal(fixture.calls.length, 8, 'Only one continuation after the new fact');
+        const exactBefore=await disk(); const exact=await nextAnswer(app,chat,'углич',echo.id);
+        assert.match(exact.content,/Углич/iu);assert.equal(await disk(),exactBefore);
+        assert.ok(!JSON.parse(exact.metadata_json).tool_receipts?.some(r=>r.name==='memory_save'));
+        await chat.evaluate('document.querySelector(".vera-workspace-log-toggle")?.click()');
+        const exactLogs=await until(()=>chat.evaluate(`(()=>{
+            const logs=[...document.querySelectorAll('.vera-workspace-log-entry')].map(e=>e.textContent);
+            const first=logs.findLastIndex(e=>e.includes('Запрос отправлен')&&e.toLowerCase().includes('углич'));
+            const tail=first<0?[]:logs.slice(first);
+            return tail.some(e=>e.includes('Задача завершена'))?tail.join('\\n'):null;
+        })()`),'Exact one-word query finishes successfully in native UI log',12000);
+        assert.doesNotMatch(exactLogs,/Задача завершилась с ошибкой|Запуск инструмента: memory_save/iu);
         await fs.writeFile(file, '{damaged', 'utf8');
-        const failed = await nextAnswer(app, chat, 'Моя профессия библиотекарь.', echo.id);
+        const failed = await nextAnswer(app, chat, 'Моя профессия библиотекарь.', exact.id);
         assert.match(failed.content, /не удалось|не сохранила/iu);
         assert.equal(await disk(), '{damaged', 'Corrupt storage was preserved');
-        assert.equal(fixture.calls.length, 7, 'No model continuation after disk error');
+        assert.equal(fixture.calls.length, 11, 'No model continuation after disk error; rogue tool got exactly one clean retry');
     } finally { await app?.stop(); await fixture.close(); }
 });
 
@@ -5129,3 +5311,68 @@ test('Rust turn emits exactly one mini emotional reaction to the real widget', {
     } finally { await app?.stop(); await provider.close(); }
 });
 
+
+for (const language of ['ru', 'en']) {
+    test('Magnifier follows real web tools in the mini: '+language, {timeout: 75000}, async () => {
+        let gate, release, gatePath;
+        const hold = path => { gatePath = path; gate = new Promise(done => { release = done; }); };
+        const fixture = await webFixture(call => call.path === gatePath ? gate : undefined);
+        const model = await mockProvider(({response}) => {
+            response.writeHead(200, {'Content-Type':'text/event-stream; charset=utf-8'});
+            response.end(Buffer.concat([frame('СЕВЕР-482.'), Buffer.from('data: [DONE]\n\n')]));
+            return true;
+        });
+        let app;
+        try {
+            app = await appFor(model.endpoint, 'fixture', undefined, async dir => {
+                await seedExternal(dir, model.endpoint, 'fixture');
+                const file=path.join(dataPath(dir),'config.json');
+                const config=JSON.parse(await fs.readFile(file,'utf8'));
+                config.interface={language};
+                config.web_search={allowed_domains:['docs.example.test'],max_sources:1,page_timeout_sec:12};
+                await fs.writeFile(file,JSON.stringify(config));
+            }, fixture.origin);
+            const chat=await app.view('chat'), widget=await app.view('widget');
+            const media=value=>widget.command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value}]});
+            await media('no-preference');
+            const root='document.querySelector(".vera-widget")';
+            const sprite='getComputedStyle(document.querySelector(".mini-sprite")).backgroundImage';
+            const pose=()=>widget.evaluate(root+'?.dataset.pose');
+            await until(()=>widget.evaluate(root+'?.dataset.paused === "false"'),'Visible real floating widget');
+            await widget.evaluate('window.seenSearch=false; new MutationObserver(()=>{if('+root+'.dataset.pose==="searching")window.seenSearch=true}).observe('+root+',{attributes:true,attributeFilter:["data-pose"]});true');
+            const local=await nextAnswer(app,chat,language==='ru'?'Назови синоним слова «лупа».':'Give a synonym for magnifying glass.');
+            assert.equal(await widget.evaluate('window.seenSearch'),false,'Ordinary local conversation never searches');
+            hold('/search.brave.com/search');
+            const lookup=language==='ru'?'Найди в интернете Северный маяк.':'Search the web for Northern lighthouse.';
+            await send(chat,lookup);
+            await until(()=>fixture.calls.some(call=>call.path===gatePath),'Native web search reached the controlled HTTP server');
+            await until(async()=>await pose()==='searching' && (await widget.evaluate(sprite)).includes('vera-mini-search'),'Approved art displayed during the request');
+            const label=await widget.evaluate('document.querySelector(".mini-button").getAttribute("aria-label")');
+            assert.match(label,language==='ru'?/ищет в интернете/i:/searching the web/i);
+            const capture=async()=>Buffer.from((await widget.command('Page.captureScreenshot',{format:'png'})).data,'base64');
+            const frame1=await capture();
+            await new Promise(resolve=>setTimeout(resolve,570));
+            const frame2=await capture();
+            assert.notDeepEqual(frame1,frame2,'Two real rendered frames differ while the search is in flight');
+            if(process.env.VERA_MINI_SEARCH_SHOTS==='1') {
+                const dest=path.join(repo,'build','magnifier-integration-20261224');
+                await fs.mkdir(dest,{recursive:true});
+                await fs.writeFile(path.join(dest,'widget-search-'+language+'.png'),frame2);
+            }
+            await media('reduce');
+            await until(async()=>!(await widget.evaluate(sprite)).includes('vera-mini-search'),'Reduced motion selects a static image');
+            await media('no-preference'); release();
+            await until(async()=>await pose()==='idle','Finishing the search restores the idle state');
+            const session=await chat.evaluate('localStorage.getItem("vera_active_session_id")');
+            const online=savedMessages(app.directory,session).filter(row=>row.role==='assistant'&&row.id>local.id).at(-1);
+            assert.ok(JSON.parse(online.metadata_json).tool_receipts.some(item=>item.name==='web_search'));
+            hold('/docs.example.test/slow');
+            await send(chat,language==='ru'?'Прочитай страницу https://docs.example.test/slow.':'Read this page https://docs.example.test/slow.');
+            const slow=await until(()=>fixture.calls.find(call=>call.path===gatePath),'Page request in flight');
+            await until(async()=>await pose()==='searching','Page extraction also shows the magnifier');
+            await chat.evaluate(`document.querySelector('[aria-label="Остановить ответ"],[aria-label="Stop response"],[aria-label="Stop reply"]').click()`);
+            await until(()=>slow.closed,'Rust request was actually cancelled');
+            await until(async()=>await pose()==='idle','Cancellation restores idle');
+        } finally { release?.(); await app?.stop(); await model.close(); await fixture.close(); }
+    });
+}

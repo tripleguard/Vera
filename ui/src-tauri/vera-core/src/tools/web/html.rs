@@ -18,7 +18,11 @@ pub(super) struct Hit {
     pub title: String,
 }
 
+#[cfg(test)]
 pub(super) fn extract(response: Response, limit: usize) -> Result<Page, Error> {
+    extract_mode(response,limit,false)
+}
+pub(super) fn extract_mode(response: Response, limit: usize, report: bool) -> Result<Page, Error> {
     let media = response
         .media_type
         .split(';')
@@ -32,7 +36,19 @@ pub(super) fn extract(response: Response, limit: usize) -> Result<Page, Error> {
         "text/html" | "application/xhtml+xml" => {
             let doc = Document::from(source.as_ref());
             let title = trim_bytes(clean_line(doc.select_single("title").text().as_ref()), 200);
-            doc.select(NOISE).remove();
+            if report {doc.select(&NOISE.replace(", .infobox","")).remove();} else {doc.select(NOISE).remove();}
+
+            // Preserve explicit property/value pairs before a Markdown formatter merges table
+            // cells into neighboring prose. These are high-value inputs for grounded comparisons.
+            let mut properties=String::new();
+            if report {
+                for row in doc.select("table tr").nodes().iter().take(200) {
+                    let cells:Vec<_>=row.children_it(false).filter(|node|node.node_name().is_some_and(|tag|matches!(tag.as_ref(),"th"|"td"))).map(|node|clean_line(node.text().as_ref())).collect();
+                    if cells.len()==2 && (2..=90).contains(&cells[0].len()) && (1..=450).contains(&cells[1].len()) && properties.len()<8000 {
+                        properties.push_str(&format!("@field {}: {}\n",cells[0],cells[1]));
+                    }
+                }
+            }
             doc.select("body").strip_elements(&["a"]);
             let text = ["main", "article", "[role=main]", "body"]
                 .into_iter()
@@ -44,7 +60,7 @@ pub(super) fn extract(response: Response, limit: usize) -> Result<Page, Error> {
                 })
                 .find(|text| !text.trim().is_empty())
                 .map_or_else(String::new, |text| paragraphs(text.as_ref()));
-            (title, text)
+            (title, if properties.is_empty(){text}else{format!("{properties}\n{text}")})
         }
         _ => return Err(Error::InvalidResponse),
     };
@@ -208,6 +224,14 @@ mod tests {
             bytes: body.as_bytes().into(),
             clipped: false,
         }
+    }
+
+    #[test]
+    fn reports_keep_infobox_facts_but_drop_navigation() {
+        let doc="<html><body><main><nav>Menu</nav><table class='infobox'><tr><th>Launch system</th><td>Example IV</td></tr></table><p>Article body</p></main></body></html>";
+        let report=extract_mode(response(doc),1024,true).unwrap();
+        assert!(report.text.contains("Example IV") && !report.text.contains("Menu"));
+        assert!(!extract(response(doc),1024).unwrap().text.contains("Example IV"));
     }
 
     #[test]

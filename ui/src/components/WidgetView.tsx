@@ -3,8 +3,9 @@ import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { Edit, Mic, MicOff, X } from 'lucide-react';
 import { useVeraTheme } from '../services/theme';
 import VeraMini from './VeraMini';
+import SeatedMini, { usePerch } from './SeatedMini';
 
-const poses = { get idle() { return tr("Готова") }, get thinking() { return tr("Думаю") }, get listening() { return tr("Слушаю") }, get speaking() { return tr("Говорю") } };
+const poses = { get idle() { return tr("Готова") }, get thinking() { return tr("Думаю") }, get searching() { return tr("Ищет в интернете") }, get listening() { return tr("Слушаю") }, get speaking() { return tr("Говорю") } };
 type Pose = keyof typeof poses;
 type NativeMotion = 'still' | 'left' | 'right' | 'jump';
 type LocalMotion = 'still' | 'jump' | 'hop' | 'rest' | 'greet' | 'yawn';
@@ -62,10 +63,13 @@ export default function WidgetView() {
     const lastReaction = useRef({ id: '', at: Number.NEGATIVE_INFINITY });
     const reactionSerial = useRef(0);
     const visibleRef = useRef(true);
+    const perch = usePerch(visible && !hidden);
+    const perched = perch.mode !== 'floating';
+    const suppressed = perch.mode === 'hidden';
 
     // Only the visible widget polls; one native query at a time, no audio capture.
     useEffect(() => {
-        if (!desktop || !visible || hidden || !motionAllowed) {
+        if (!desktop || !visible || hidden || suppressed || !motionAllowed) {
             setMusicPlaying(false);
             return;
         }
@@ -80,7 +84,7 @@ export default function WidgetView() {
         }
         void sample();
         return () => { active = false; window.clearTimeout(timer); };
-    }, [desktop, visible, hidden, motionAllowed]);
+    }, [desktop, visible, hidden, suppressed, motionAllowed]);
 
     useEffect(() => {
         if (musicPlaying) desktop?.send('widget-cancel-roam');
@@ -145,7 +149,7 @@ export default function WidgetView() {
         };
     }, [desktop]);
 
-    const canMove = motionAllowed && visible && !hidden && state.pose === 'idle';
+    const canMove = motionAllowed && visible && !hidden && !suppressed && state.pose === 'idle';
     useEffect(() => {
         if (!canMove) {
             if (nativeMotion !== 'still') desktop?.send('widget-stop', true);
@@ -178,7 +182,7 @@ export default function WidgetView() {
         return () => clearTimeout(timer);
     }, [activeReaction, reactionIdle]);
 
-    const quiet = autonomy && canMove && !musicPlaying && !hasReaction && !hovered && !pointerHeld && dragMotion === 'still';
+    const quiet = !perched && autonomy && canMove && !musicPlaying && !hasReaction && !hovered && !pointerHeld && dragMotion === 'still';
     useEffect(() => {
         if (!quiet) {
             setLocalMotion(current => current === 'rest' || current === 'hop' || current === 'yawn' ? 'still' : current);
@@ -245,7 +249,8 @@ export default function WidgetView() {
     const visibleReaction = activeReaction && reactionIdle ? activeReaction : null;
     const motion = motionAllowed && dragMotion !== 'still' ? dragMotion
         : canMove ? (visibleReaction ? visibleReaction.kind : musicIdle ? 'music' : activeMotion === 'hop' ? 'jump' : activeMotion) : 'still';
-    const tracksPointer = canMove && (motion === 'still' || motion === 'greet');
+    const showSeat = perch.mode === 'seated' && state.pose === 'idle' && !visibleReaction && !musicIdle;
+    const tracksPointer = !perched && canMove && (motion === 'still' || motion === 'greet');
     useEffect(() => {
         if (!desktop || !tracksPointer) return;
         let active = true;
@@ -286,7 +291,7 @@ export default function WidgetView() {
     const micLabel = state.micActive ? tr("Выключить микрофон") : tr("Включить микрофон");
     return (
         <div className="vera-widget" data-motion={motion} data-pose={state.pose} data-paused={!visible || hidden}
-            data-autonomy={autonomy} onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
+            data-perch={perch.mode} data-autonomy={autonomy} onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
             <button type="button" className="mini-button" aria-label={fmt("Мини-Вера. {0}. Открыть или скрыть чат", [poses[state.pose]])}
                 onPointerDown={begin} onPointerMove={move}
                 onPointerUp={() => setPointerHeld(false)}
@@ -311,7 +316,8 @@ export default function WidgetView() {
                         desktop?.send('widget-run');
                     }
                 }}>
-                <VeraMini gaze={tracksPointer ? gaze : null} reaction={visibleReaction}/>
+                {showSeat && perch.mode === "seated" ? <SeatedMini width={perch.width} animate={autonomy && canMove && !hasReaction}/> :
+                    <VeraMini gaze={tracksPointer ? gaze : null} reaction={visibleReaction}/>}
                 {visible && !hidden && state.deadline && <Countdown deadline={state.deadline}/>}
             </button>
             <div className="mini-dock" role="group" aria-label={tr("Быстрые действия")}>

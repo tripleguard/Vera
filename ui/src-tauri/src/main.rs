@@ -7,6 +7,7 @@ mod conpty;
 mod files;
 mod terminal;
 mod widget;
+mod seated;
 mod media_music;
 #[cfg(feature = "rust-chat")]
 mod rust_chat;
@@ -62,6 +63,9 @@ struct Desktop {
 struct Preferences {
     widget_visible: bool,
     widget_autonomy: bool,
+    widget_seated: bool,
+    #[serde(skip_serializing_if="Option::is_none")]
+    widget_floating_home: Option<[i32; 2]>,
 }
 
 impl Default for Preferences {
@@ -69,6 +73,8 @@ impl Default for Preferences {
         Self {
             widget_visible: true,
             widget_autonomy: true,
+            widget_seated: false,
+            widget_floating_home: None,
         }
     }
 }
@@ -238,7 +244,14 @@ fn set_widget(app: &AppHandle, visible: bool) -> Result<Value, String> {
     if visible {
         let widget = match app.get_webview_window(WIDGET) {
             Some(widget) => widget,
-            None => create_window(app, WIDGET).map_err(err)?,
+            None => {
+                let w = create_window(app, WIDGET).map_err(err)?;
+                if let Some([x,y]) = current.widget_floating_home.filter(|_| current.widget_seated) {
+                    let p = PhysicalPosition::new(x,y);
+                    if seated::on_screen(&w, p).map_err(err)? { w.set_position(p).map_err(err)?; }
+                }
+                w
+            }
         };
         widget.show().map_err(err)?;
     } else if let Some(widget) = app.get_webview_window(WIDGET) {
@@ -326,6 +339,9 @@ enum WindowOperation {
     GetWidgetVisibility,
     SetWidgetVisibility(bool),
     GetWidgetAutonomy,
+    GetWidgetSeated,
+    SetWidgetSeated(bool),
+    WidgetPerch,
     SetWidgetAutonomy(bool),
     ThemeUpdated(Theme),
     StartDragging,
@@ -364,11 +380,11 @@ async fn desktop_window(
         WindowOperation::WidgetRun | WindowOperation::WidgetRoam |
             WindowOperation::WidgetStop(_) | WindowOperation::WidgetState | WindowOperation::WidgetGaze |
             WindowOperation::WidgetMusicPlaying | WindowOperation::WidgetCancelRoam |
-            WindowOperation::WidgetQuickAction(_)
+            WindowOperation::WidgetQuickAction(_) | WindowOperation::WidgetPerch
     ) && window.label() != WIDGET {
         return Err("Команда доступна только мини-Вере".into());
     }
-    if matches!(action, WindowOperation::SetWidgetAutonomy(_) | WindowOperation::TakeWidgetActions) {
+    if matches!(action, WindowOperation::SetWidgetAutonomy(_) | WindowOperation::SetWidgetSeated(_) | WindowOperation::TakeWidgetActions) {
         chat_only(&window)?;
     }
     if matches!(action, WindowOperation::WidgetState) {
@@ -410,9 +426,34 @@ async fn desktop_window(
                 Ok(json!(std::mem::take(&mut *state.mini_actions.lock().unwrap())))
             }
             WindowOperation::WidgetGaze => widget::pointer_gaze(&window).map(|direction| json!(direction)).map_err(err),
-            WindowOperation::WidgetRun => widget::run(&window, false).map(|_| Value::Null),
+            WindowOperation::WidgetRun => { if !seated::active(&window) { widget::run(&window, false)?; } Ok(Value::Null) },
+            WindowOperation::GetWidgetSeated => Ok(json!(state.preferences.lock().unwrap().widget_seated)),
+            WindowOperation::SetWidgetSeated(enabled) => {
+                let mut current = state.preferences.lock().unwrap();
+                if current.widget_seated != enabled {
+                    let home = handle.get_webview_window(WIDGET).filter(|_| enabled).and_then(|w|{
+                        widget::stop(&w, true);
+                        w.outer_position().ok().map(|p| [p.x,p.y])
+                    });
+                    let next = Preferences { widget_seated:enabled, widget_floating_home:home, ..*current };
+                    next.save(&state.profile).map_err(err)?;
+                    *current = next;
+                }
+                drop(current);
+                if let Some(widget) = handle.get_webview_window(WIDGET) {
+                    if !enabled { seated::restore(&widget).map_err(err)?; }
+                }
+                handle.emit("widget-seated-changed", enabled).map_err(err)?;
+                Ok(json!(enabled))
+            }
+            WindowOperation::WidgetPerch => {
+                let enabled = state.preferences.lock().unwrap().widget_seated;
+                if enabled && window.is_visible().map_err(err)? {
+                    Ok(json!(seated::update(&window).map_err(err)?))
+                } else { Ok(json!(seated::Status::Floating)) }
+            }
             WindowOperation::WidgetRoam => {
-                if state.preferences.lock().unwrap().widget_autonomy {
+                if state.preferences.lock().unwrap().widget_autonomy && !seated::active(&window) {
                     widget::run(&window, true)?;
                 }
                 Ok(Value::Null)
@@ -455,6 +496,7 @@ async fn desktop_window(
             }
             WindowOperation::StartDragging => {
                 if window.label() == WIDGET {
+                    if seated::active(&window) { return Ok(Value::Null); }
                     widget::stop(&window, false);
                 }
                 window.start_dragging().map_err(err)?;
@@ -554,6 +596,7 @@ fn update_tray_language(app: &AppHandle, en: bool) {
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle();
     handle.manage(widget::Motion::default());
+    handle.manage(seated::Perch::default());
     #[cfg(feature = "rust-chat")]
     let rust_profile = if rust_chat::requested() {
         let root = rust_chat::profile().map_err(io::Error::other)?;
@@ -724,7 +767,6 @@ fn main() {
         }));
     }
     builder
-        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
@@ -789,21 +831,28 @@ mod tests {
         let legacy = Preferences::load(&file, &old);
         assert!(!legacy.widget_visible);
         assert!(legacy.widget_autonomy);
+        assert!(!legacy.widget_seated);
         Preferences {
             widget_visible: true,
             widget_autonomy: false,
+            widget_seated: true,
+            widget_floating_home: Some([10, 20]),
         }
         .save(&profile)
         .unwrap();
         Preferences {
             widget_visible: false,
             widget_autonomy: false,
+            widget_seated: true,
+            widget_floating_home: Some([10, 20]),
         }
         .save(&profile)
         .unwrap();
         let saved = Preferences::load(&file, &old);
         assert!(!saved.widget_visible);
         assert!(!saved.widget_autonomy);
+        assert!(saved.widget_seated);
+        assert_eq!(saved.widget_floating_home, Some([10, 20]));
         fs::write(&file, "{").unwrap();
         assert!(Preferences::load(&file, &old).widget_visible);
     }

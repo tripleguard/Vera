@@ -22,6 +22,8 @@ const EMPTY_WORKING_SESSION_IDS = new Set<string>();
 
 interface SessionPanelWindowProps {
   onHide: () => void;
+  navigate?: (action: () => void) => void;
+  onSchedule: () => void;
   onSettings: () => void;
   settingsDisabled: boolean;
   onTitle: (value: { id: string; title: string }) => void;
@@ -35,7 +37,7 @@ interface SessionPanelWindowProps {
 
 export function SessionPanelWindow({
   veraFetch,
-  onHide, onSettings, settingsDisabled, onTitle,
+  navigate = action => action(), onHide, onSchedule, onSettings, settingsDisabled, onTitle,
   onSkills,
   onProjects,
   onNotes,
@@ -174,12 +176,12 @@ export function SessionPanelWindow({
       if (event.key === 'Escape' && window.innerWidth <= 820 && !event.defaultPrevented) onHide();
     }}>
       <SessionSidebar
-        onHide={onHide} onSettings={onSettings} settingsDisabled={settingsDisabled}
+        onHide={onHide} onSchedule={onSchedule} onSettings={onSettings} settingsDisabled={settingsDisabled}
         sessions={sessions}
         activeSessionId={activeSessionId}
         workingSessionIds={EMPTY_WORKING_SESSION_IDS}
-        onSelect={sessionId => { void handleSelect(sessionId); }}
-        onNew={handleNew}
+        onSelect={sessionId => navigate(() => { void handleSelect(sessionId); })}
+        onNew={() => navigate(handleNew)}
         onRename={session => {
           const next = window.prompt(tr("Название сессии"), session.title)?.trim();
           if (next && next !== session.title) {
@@ -191,9 +193,9 @@ export function SessionPanelWindow({
         onDelete={setDeleteCandidate}
         archiveMode={archiveMode}
         onArchiveModeChange={setArchiveMode}
-        onSkills={onSkills}
-        onProjects={onProjects}
-        onNotes={onNotes}
+        onSkills={onSkills && (() => navigate(onSkills))}
+        onProjects={() => navigate(onProjects)}
+        onNotes={() => navigate(onNotes)}
         activeSection={activeSection}
       />
       {deleteCandidate && (

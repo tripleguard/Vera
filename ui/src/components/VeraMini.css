@@ -16,6 +16,12 @@
     background: transparent;
 }
 
+/* Seat art is anchored at the top of the native client; row 138 touches the
+   physical taskbar edge. Keep an active standing pose wholly above the edge. */
+.mini-seated-art { position: absolute; top: 0; left: 50%; translate: -50% 0; height: auto; pointer-events: none; }
+.vera-widget[data-perch="hidden"] { visibility: hidden }
+.vera-widget:is([data-perch="hidden"],[data-perch="seated"]) :is(.mini-dock,.widget-hide-button) { display:none }
+.vera-widget[data-perch="seated"] .mini-art { transform:scale(.72); transform-origin:50% 0; }
 .mini-button:active { cursor: grabbing }
 .mini-button:focus-visible { outline: 2px dashed var(--vera-accent); outline-offset: -3px; border-radius: 40% }
 
@@ -133,7 +139,13 @@
 .mini-sleep-z g:nth-child(2) { --z-delay: -1.7s }
 .mini-sleep-z g:nth-child(3) { --z-delay: -.3s }
 
+/* Let the approved WebP run only on a visible widget with motion enabled.
+   With reduced motion or while hidden the existing static atlas frame is used. */
 @media (prefers-reduced-motion: no-preference) {
+    .vera-widget[data-paused="false"][data-motion="still"][data-pose="searching"] .mini-sprite {
+        animation: none;
+        background: url('../assets/vera-mini-search.webp') no-repeat center / 100% 100%;
+    }
     .mini-sprite { animation: var(--sequence) var(--duration) step-end var(--iterations) both }
     .vera-widget[data-motion="music"] .mini-sprite,
     .vera-widget[data-motion="puzzled"] .mini-sprite,

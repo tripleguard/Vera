@@ -75,20 +75,54 @@ fn quoted() -> &'static Regex {
     &QUOTES
 }
 
-fn assertions(user: &str) -> impl Iterator<Item = &str> {
-    quoted()
-        .split(user)
-        .flat_map(|segment| segment.split_inclusive(['.', '!', '?', ';', '\r', '\n']))
-        .filter(|sentence| !sentence.trim_end().ends_with('?'))
-        .map(|sentence| sentence.trim().trim_end_matches(['.', '!', ';']).trim_end())
-        .filter(|sentence| !sentence.is_empty())
+fn read_only_request(sentence:&str)->bool{
+    static READ_ONLY:LazyLock<Regex>=LazyLock::new(||Regex::new(r"(?ix)^\s*(?:(?:vera|вера)[,\s]+)?(?:(?:please|пожалуйста)[,\s]+)?(?:recall|retrieve|remind\s+me|repeat|answer|return\s+only|tell\s+me|show\s+me|give\s+me|list|quote|look\s+up|translate|explain|вспомни|напомни|повтори|ответь|скажи|назови|перечисли|покажи|процитируй|переведи|объясни|представь|допустим)\b").unwrap());
+    READ_ONLY.is_match(sentence)
 }
-
-// Use the same eligibility rules before advertising a write and when validating it.
-pub(crate) fn may_save(text: &str) -> bool {
-    !sensitive(text) && assertions(text).any(|s| s.chars().any(char::is_alphanumeric))
+// Auto-saving is intentionally conservative. Require a declarative, personal,
+// durable fact, NOT merely a token which also occurs in the user profile. Explicit
+// memory commands are handled separately by Command::parse.
+fn personal_assertion(s:&str)->bool{
+    static PERSONAL:LazyLock<Regex>=LazyLock::new(||Regex::new(
+      r"(?ix)^(?:(?:вера|vera|кстати|вообще|обычно|обыкновенно|actually|by\s+the\s+way|usually|normally)[,\s]+|(?:по\s+\w+|кажд(?:ый|ую|ое|ые)\s+\w+|every\s+\w+|on\s+\w+|in\s+my\s+free\s+time)[,\s]+)*
+      (?:
+        (?:меня\s+зовут|мо[её]\s+имя|мой\s+город|мой\s+дом\s+в|моя\s+работа|моя\s+профессия|мне\s+нравится|мне\s+нравятся|у\s+меня\s+есть|мой\s+любимый|моя\s+любимая|мо[её]\s+любимое|my\s+name\s+is|my\s+city\s+is|my\s+home\s+is\s+in|my\s+occupation\s+is|my\s+favorite(?:\s+\w+)?\s+is|call\s+me)\s*[:—–-]?\s+\S+
+        |у\s+меня\s+(?:есть\s+)?\w+\s+\S+
+        |(?:мне\s+\d{1,3}\s+(?:лет|год|года))\b
+        |(?:я\s+)?(?:живу\s+в|живу\s+на|родом\s+из|работаю|учусь|люблю|не\s+люблю|предпочитаю|увлекаюсь|занимаюсь|коллекционирую|собираю|ремонтирую|реставрирую|играю\s+в|слушаю|читаю|катаюсь|изучаю|пишу|рисую|интересуюсь|владею|практикую|разрабатываю)\s+\S+
+        |я\s+(?:из|по\s+профессии)\s+\S+
+        |я\s+(?:мужчина|женщина|парень|девушка|программист|инженер|студент\w*|учител\w*|врач|пенсионер\w*|дизайнер|разработчик|администратор)\b
+        |я\s+\w+\s+по\s+профессии\b
+        |я\s+(?:регулярно|часто|обычно|каждый\s+\w+)\s+\w+\s+\S+
+        |(?:i\s+(?:live|work|study|like|love|prefer|collect|restore|repair|play|listen|read|practice|enjoy|dislike|speak|own|am\s+from)\s+\S+)
+        |(?:i\s+am|i'm)\s+(?:a\s+(?:man|woman|student|doctor|nurse|engineer|software\s+engineer|developer|programmer|teacher|designer|musician|administrator|mechanic|artist|writer)|\d{1,3}\s+(?:years\s+old|year-old)|male|female)\b
+        |(?:i\s+have\s+(?:a|an|two|three)\s+(?:dog|cat|pet|child|children|car|bike|brother|sister)|i(?:'ve|\s+have)\s+lived|i\s+regularly|i\s+usually)\s+\S+
+      )").unwrap());
+    static NAME:LazyLock<Regex>=LazyLock::new(||Regex::new(r"(?-i)^(?:Я|я|I am|I'm)\s+\p{Lu}[\p{Ll}-]{1,29}(?:$|,)").unwrap());
+    if read_only_request(s){return false}
+    static TEMPORARY:LazyLock<Regex>=LazyLock::new(||Regex::new(r"(?i)^(?:(?:у\s+меня(?:\s+есть)?)\s+(?:вопрос|просьба|проблема|сейчас|сегодня|завтра|болит|болею|кажется)|(?:i\s+have)\s+(?:a\s+question|a\s+request|a\s+problem))\b").unwrap());
+    if TEMPORARY.is_match(s){return false}
+    // Soft conversational requests ending without a question mark are still not facts.
+    static QUESTION:LazyLock<Regex>=LazyLock::new(||Regex::new(r"(?i)^(?:я|i)\s+(?:хочу|хотел\w*|могу|мог\w*|долж\w*|бы|не\s+знаю|want|would|can|could|should|need|think|wonder)\b").unwrap());
+    !QUESTION.is_match(s)&&(PERSONAL.is_match(s)||NAME.is_match(s))
 }
-
+fn assertions(user:&str)->impl Iterator<Item=&str> {
+    // Strings quoted as examples are not assertions about the user. An unmatched
+    // quotation is ambiguous: prefer not to store it rather than guess.
+    let masked=quoted().replace_all(user," ");
+    let ambiguous=masked.contains(['«','»','“','”','„','"','`']) ||
+        user.char_indices().any(|(i,c)|c=='\'' && (i==0||!user[..i].chars().next_back().is_some_and(char::is_alphanumeric)));
+    quoted().split(user)
+        .flat_map(|segment|segment.split_inclusive(['.','!','?',';','\r','\n']))
+        .filter(move |s|!ambiguous&&!s.trim_end().ends_with('?'))
+        .map(|s|s.trim().trim_end_matches(['.','!',';']).trim_end())
+        .filter(|s|!s.is_empty()&&personal_assertion(s))
+}
+pub(crate) fn may_save(text:&str)->bool{
+    if sensitive(text){return false}
+    if text.trim_end().ends_with('?')&&!text.contains(['.',';','\n']){return false}
+    assertions(text).next().is_some()||matches!(Command::parse(text),Some(Command::Remember(t)) if !t.trim().is_empty())
+}
 fn sensitive(text: &str) -> bool {
     static SECRET: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
@@ -134,6 +168,41 @@ fn grounded(value: &str, user: &str, city: bool) -> bool {
         })
 }
 
+fn field_source(kind:SaveKind,value:&str,source:&str)->bool{
+    static FIELDS:LazyLock<[Regex;5]>=LazyLock::new(||[
+       r"(?i)\b(?:меня\s+зовут|мо[её]\s+имя|my\s+name\s+is|call\s+me)[\s:—–-]+([^,;]+)",
+       r"(?i)\b(?:я\s+живу\s+(?:в|на)|живу\s+(?:в|на)|я\s+из|мой\s+город|мой\s+дом\s+в|i\s+live\s+in|i\s+am\s+from|i'm\s+from|my\s+city\s+is)[\s:—–-]+([^,;]+)",
+       r"(?i)\b(?:я\s+работаю|работаю|я\s+по\s+профессии|моя\s+профессия|моя\s+работа(?:\s+связана\s+с)?|i\s+work\s+(?:as|at)|my\s+occupation\s+is)[\s:—–-]+([^,;]+)",
+       r"(?i)\b(?:мне\s+(\d{1,3})\s+(?:лет|год|года)|(?:i\s+am|i'm)\s+(\d{1,3})\s+years?\s+old|my\s+age\s+is\s+(\d{1,3}))\b",
+       r"(?i)\b(?:я\s+(мужчина|женщина|парень|девушка|мальчик|девочка)|(?:i\s+am|i'm)\s+(?:a\s+)?(man|woman|male|female|boy|girl))\b",
+    ].map(|r|Regex::new(r).unwrap()));
+    let idx=match kind{SaveKind::Name=>0,SaveKind::City=>1,SaveKind::Work=>2,SaveKind::Age=>3,SaveKind::Gender=>4,SaveKind::Fact=>return false};
+    for cap in FIELDS[idx].captures_iter(source){
+       for m in cap.iter().skip(1).flatten(){
+          let body=m.as_str();
+          let exact=|v:&str,s:&str|grounded(v,s,idx==1)&&{
+              let a=v.split_whitespace().count();let b=s.split_whitespace().count();
+              a==b
+          };
+          // Typed field verification uses a matching predicate, never a value
+          // from a different clause (e.g. "I love Paris" is not "I live in Paris").
+          static NEXT:LazyLock<Regex>=LazyLock::new(||Regex::new(r"(?i)\s+(?:и|and)\s+(?:я\s+|i\s+|предпочитаю\s+|люблю\s+|работаю\s+|живу\s+|мне\s+|мой\s+|my\s+)").unwrap());
+          let body=NEXT.find(body).map_or(body,|m|&body[..m.start()]).trim();
+          if idx==0||idx==1||idx==3||idx==4 {
+             if exact(value,body){return true}
+          }else if grounded(value,body,false){return true}
+       }
+    }
+    // A standalone "Я Ирина" or "I am Alex" and explicit profession syntax.
+    if idx==0 {
+      static NAME:LazyLock<Regex>=LazyLock::new(||Regex::new(r"^(?:Я|я|I am|I'm)\s+(\p{Lu}[\p{Ll}-]{1,29})(?:$|,)").unwrap());
+      return NAME.captures(source).is_some_and(|c|grounded(value,&c[1],false)&&value.split_whitespace().count()==1)
+    }
+    if idx==2{
+      if let Some(("работа",v))=statement(source){return grounded(value,&v,false)}
+    }
+    false
+}
 // Small models sometimes change "реставрирую" to "реставрирует". If
 // a single short source sentence matches the proposed fact closely, store
 // that original sentence, never the generated paraphrase.
@@ -534,7 +603,7 @@ impl Memory {
                 "Не сохранила: факты должны быть короткими и взятыми из вашей последней реплики.",
             )
         };
-        let Some(batch) = (arguments.len() <= MAX_ARGUMENT_BYTES && !sensitive(user))
+        let Some(batch) = (arguments.len() <= MAX_ARGUMENT_BYTES && may_save(user))
             .then(|| serde_json::from_str::<SaveBatch>(arguments).ok())
             .flatten()
             .filter(|b| (1..=MAX_ITEMS).contains(&b.items.len()))
@@ -553,7 +622,7 @@ impl Memory {
             }
             let from_user = key.is_none()
                 || assertions(user)
-                    .any(|source| grounded(value, source, item.kind == SaveKind::City));
+                    .any(|source| field_source(item.kind,value,source));
             let value = match item.kind {
                 SaveKind::Name | SaveKind::City => capitalize(value),
                 SaveKind::Age => match value.parse::<u8>() {
@@ -966,18 +1035,21 @@ impl<'a> Command<'a> {
         static NAME: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?i)^(?:как меня зовут|какое у меня имя|назови мо[её] имя|мо[её] имя|ты знаешь (?:как меня зовут|мо[её] имя)|what(?: is|'s) my name|tell me my name|do you know my name)$").unwrap()
         });
+        let is_question=text.trim_end().ends_with('?');
         let text = text.trim().trim_end_matches(['.', '!', '?']).trim_end();
         let text = &text[LEAD.find(text)?.end()..];
         static UPDATE: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?i)^(?:обнови (?:факт|память)|update (?:fact|memory))[: ]+(.+?)\s+(?:на|to|→)\s+(.+)$").unwrap()
         });
-        if let Some(c) = UPDATE.captures(text) {
+        if let Some(c) = UPDATE.captures(text).filter(|_|!is_question) {
             return Some(Self::Update(c.get(1)?.as_str(), c.get(2)?.as_str()));
         }
-        if let Some(start) = REMEMBER.find(text) {
-            return Some(Self::Remember(&text[start.end()..]));
+        if let Some(start)=REMEMBER.find(text).filter(|_|!is_question){
+            let claim=&text[start.end()..];
+            static RECALL:LazyLock<Regex>=LazyLock::new(||Regex::new(r"(?i)^(?:what|where|when|who|whether|how|if|о\s+ч[её]м)\b").unwrap());
+            if !RECALL.is_match(claim){return Some(Self::Remember(claim))}
         }
-        if let Some(start) = FORGET.find(text) {
+        if let Some(start) = FORGET.find(text).filter(|_|!is_question) {
             let fragment = &text[start.end()..];
             return Some(match fragment.to_lowercase().as_str() {
                 "все"
@@ -1182,6 +1254,13 @@ mod tests {
         assert!(!may_save("Это Ирина?"));
         assert!(!may_save("«Я Марина»"));
         assert!(may_save("Я Марина. А ты?"));
+        assert!(!may_save("Recall the exact checksum and environment name from our notes. Answer both codes on one line."));
+        assert!(!may_save("Вера, пожалуйста, вспомни точную сумму из нашей переписки. Ответь одной строкой."));
+        assert!(may_save("My name is Mira. Tell me the weather."));
+        assert!(!may_save("What exact checksum and file did we agree on? One short line."));
+        assert!(may_save("What did we agree on? My name is Mira."));
+        assert!(may_save("Запомни: я живу в Туле."));
+        assert_eq!(assertions("Please recall my name. I live in Tula.").collect::<Vec<_>>(),["I live in Tula"]);
         let context = reopened
             .turn("Назови моё имя и город проживания", true, &stop)
             .context;
@@ -1328,7 +1407,7 @@ mod tests {
         let before = std::fs::read(&memory.path).unwrap();
         assert_eq!(
             memory.save(&intro.to_string(), "Привет!", &stop).outcome,
-            "ok"
+            "error"
         );
         assert_eq!(std::fs::read(&memory.path).unwrap(), before);
         let source = "По субботам я реставрирую старые радиоприёмники.";
@@ -1422,4 +1501,35 @@ mod tests {
             .contains("memory.json"));
         assert_eq!(std::fs::read_to_string(&memory.path).unwrap(), "{damaged");
     }
+}
+
+#[cfg(test)]
+mod grounding_regressions {
+ use super::*;
+ #[test]
+ fn topics_questions_quotes_and_recall_never_grant_a_memory_writer(){
+  let dir=tempfile::tempdir().unwrap();let m=Memory::new(dir.path());let stop=AtomicBool::new(false);
+  let seed=json!({"items":[{"kind":"name","value":"Феликс"}]}).to_string();assert_eq!(m.save(&seed,"Меня зовут Феликс.",&stop).outcome,"ok");
+  let old=std::fs::read(&m.path).unwrap();
+  for text in ["углич","Углич","London","Да","Москва, Россия","weather London","Как дела","Мой город?","Мой город","What is my city","What is my city? One short line.","Ты помнишь мой город","Remember what I said?","Remember what we discussed","Recall my city. Answer in one line.","Мне нравится?","Я хочу, чтобы ты рассказала про Москву.","I have a question for you.","У меня вопрос к тебе.","«Я живу в Угличе»","Переведи: «Я живу в Осло»","'Я люблю чай. Я Ирина'","Imagine I live in Paris.","«текст. Я живу в Туле","What should I remember?"]{
+    assert!(!may_save(text),"{text}");
+    assert_eq!(m.save(&json!({"items":[{"kind":"fact","value":"Феликс — мальчик"}]}).to_string(),text,&stop).outcome,"error","{text}");
+    assert_eq!(std::fs::read(&m.path).unwrap(),old,"{text}");
+    assert!(m.turn(text,true,&stop).reply.is_none()||std::fs::read(&m.path).unwrap()==old,"{text}");
+  }
+  assert_eq!(std::fs::read(&m.path).unwrap(),old);
+ }
+ #[test]
+ fn field_types_require_predicates_not_merely_matching_words(){
+  let d=tempfile::tempdir().unwrap();let m=Memory::new(d.path());let stop=AtomicBool::new(false);
+  for (user,kind,value) in [("Я люблю Москву.","city","Москва"),("I love Paris.","city","Paris"),("Я читаю книги про врача.","work","врача"),("My name is Alex. I like chess.","city","Alex"),("Я люблю 28 сортов чая.","age","28")]{
+    assert!(may_save(user),"{user}");
+    assert_eq!(m.save(&json!({"items":[{"kind":kind,"value":value}]}).to_string(),user,&stop).outcome,"error","{user}");
+    assert!(!m.path.exists());
+  }
+  for user in ["Меня зовут Мира, я живу в Омске.","Я Марина, мой дом в Омске.","My name is Mira. I live in Oslo.","Я регулярно ремонтирую радио.","По субботам я реставрирую старые радиоприёмники.","I collect old radios.","Запомни: Углич"]{assert!(may_save(user),"{user}");}
+  assert_eq!(m.save(&json!({"items":[{"kind":"name","value":"Марина"},{"kind":"city","value":"Омск"}]}).to_string(),"Я Марина, мой дом в Омске.",&stop).outcome,"ok");
+  assert_eq!(m.save(&json!({"items":[{"kind":"city","value":"Oslo"}]}).to_string(),"I live in Oslo.",&stop).outcome,"ok");
+  assert_eq!(m.api(MemoryAction::Read).unwrap()["profile"]["город"],"Oslo");
+ }
 }

@@ -8,6 +8,8 @@ export interface LogEntry {
     level: 'info' | 'success' | 'error';
     text: string;
     detail?: string;
+    sessionId?: string | null;
+    taskId?: string;
 }
 
 export function WorkspaceLogPanel({ entries, onClear, reduceMotion }: {

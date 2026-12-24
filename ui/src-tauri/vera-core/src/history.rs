@@ -14,7 +14,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const MAX_CONTEXT_BYTES: usize = 12 * 1024;
 const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PILOT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ATTACHMENT_BYTES: i64 = 512 * 1024 * 1024;
@@ -81,6 +80,16 @@ pub enum SessionAction {
         query: String,
     },
     Create,
+    ContextEmpty,
+    ContextState {session_id:String, workspace:Option<std::path::PathBuf>},
+    RewindStart{session_id:String,workspace:Option<std::path::PathBuf>,message_id:u64},
+    RewindState{session_id:String,workspace:Option<std::path::PathBuf>},
+    RewindCancel{session_id:String,workspace:Option<std::path::PathBuf>,undo_token:String},
+    RewindPreview{session_id:String,workspace:Option<std::path::PathBuf>,message_id:u64},
+    RewindApply{session_id:String,workspace:Option<std::path::PathBuf>,message_id:u64,token:String,restore_files:bool},
+    ContextOriginal {session_id:String,epoch:String,message_id:u64},
+    ContextPreview {session_id:String,epoch:String,text:String},
+    ContextRollback {session_id:String,epoch:String,checkpoint_id:String},
     Get {
         session_id: String,
     },
@@ -105,7 +114,8 @@ pub struct SessionPatch {
 }
 
 pub(crate) struct History {
-    db: Connection,
+    pub(crate) db: Connection,
+    pub(crate) costs:std::cell::RefCell<std::collections::HashMap<i64,usize>>,
     _profile: Profile,
 }
 
@@ -167,6 +177,16 @@ impl History {
         &self._profile
     }
 
+    // Each schedule owns its own history. Never borrow the most recent user chat.
+    pub(crate) fn scheduled_session(&self, id: &str, label: &str) -> Result<(), String> {
+        let timestamp = now();
+        self.db.execute(
+            "INSERT INTO sessions(id,title,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING",
+            params![id, title(label, "Vera"), timestamp, timestamp],
+        ).map_err(disk_error)?;
+        Ok(())
+    }
+
     pub fn voice_session(
         &self,
         preferred: Option<&str>,
@@ -215,9 +235,12 @@ impl History {
         )
         .map_err(disk_error)?;
         db.execute_batch(SCHEMA).map_err(disk_error)?;
+        db.execute_batch(crate::compaction::TABLES).map_err(disk_error)?;
+        db.execute_batch(crate::rewind::TABLES).map_err(disk_error)?;
         let mut history = Self {
             db,
             _profile: profile,
+            costs:Default::default(),
         };
         if let Some(pilot) = pilot {
             history.import_pilot(pilot)?;
@@ -378,7 +401,7 @@ impl History {
             .query_row(
                 "SELECT CASE WHEN length(metadata_json)<=?2 AND json_valid(metadata_json)
                THEN json_extract(metadata_json,'$.attachment_id') END FROM messages
-             WHERE session_id=?1 AND role='user' ORDER BY id DESC LIMIT 1",
+             WHERE session_id=?1 AND id>=coalesce((SELECT since FROM context_epochs WHERE session_id=?1),0) AND role='user' ORDER BY id DESC LIMIT 1",
                 params![session_id, MAX_PAGE_BYTES as i64],
                 |row| row.get::<_, Option<String>>(0),
             )
@@ -391,8 +414,7 @@ impl History {
         let current = self
             .db
             .query_row(
-                "SELECT id FROM vera_attachments WHERE session_id=? AND name=? COLLATE NOCASE
-             ORDER BY created_at DESC LIMIT 1",
+                "SELECT a.id FROM vera_attachments a WHERE a.session_id=?1 AND a.name=?2 COLLATE NOCASE AND EXISTS(SELECT 1 FROM messages m WHERE m.session_id=?1 AND m.id>=coalesce((SELECT since FROM context_epochs WHERE session_id=?1),0) AND CASE WHEN json_valid(m.metadata_json) THEN json_extract(m.metadata_json,'$.attachment_id')=a.id END) ORDER BY a.created_at DESC LIMIT 1",
                 params![session_id, name],
                 |row| row.get(0),
             )
@@ -403,7 +425,7 @@ impl History {
         }
         self.db.query_row(
             "SELECT json_extract(metadata_json,'$.attachment_id') FROM messages
-             WHERE session_id=?1 AND role='user' AND CASE WHEN length(metadata_json)<=?3 AND json_valid(metadata_json)
+             WHERE session_id=?1 AND id>=coalesce((SELECT since FROM context_epochs WHERE session_id=?1),0) AND role='user' AND CASE WHEN length(metadata_json)<=?3 AND json_valid(metadata_json)
                 THEN json_extract(metadata_json,'$.file_name')=?2 COLLATE NOCASE END
                 AND CASE WHEN length(metadata_json)<=?3 AND json_valid(metadata_json)
                 THEN json_type(metadata_json,'$.attachment_id')='text' END
@@ -509,7 +531,12 @@ impl History {
         text: &str,
         tools: &[ToolReceipt],
     ) -> Result<u64, String> {
+        self.append_with_delivery(id, task_id, role, text, tools, None)
+    }
+
+    pub fn append_with_delivery(&mut self, id:&str, task_id:&str, role:Role, text:&str, tools:&[ToolReceipt], file:Option<&Value>) -> Result<u64,String> {
         let mut metadata = json!({"task_id":task_id});
+        if let Some(file)=file {metadata["generated_file"]=file.clone();}
         if !tools.is_empty() {
             metadata["tool_receipts"] = json!(tools);
         }
@@ -547,6 +574,14 @@ impl History {
             tx.execute("UPDATE sessions SET updated_at=?,last_error=NULL,preview=?,title=CASE WHEN title IN ('Новая сессия','New session') AND preview='' AND ?!='' THEN ? ELSE title END WHERE id=?",
                 params![timestamp, preview, preview, preview, id]).map_err(disk_error)?;
         } else {
+            // A confirmed answer completes its own user turn. Save short verbatim
+            // constraint bookmarks in the same transaction, fenced to the current epoch.
+            if let Some(task)=metadata["task_id"].as_str(){
+                let pair:Option<(String,i64,String)>=tx.query_row("SELECT e.epoch,m.id,m.content FROM context_epochs e JOIN messages m ON m.session_id=e.session_id AND m.id>=e.since WHERE e.session_id=?1 AND m.role='user' AND CASE WHEN json_valid(m.metadata_json) THEN json_extract(m.metadata_json,'$.task_id')=?2 END ORDER BY m.id DESC LIMIT 1",params![id,task],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(disk_error)?;
+                if let Some((epoch,source,body))=pair{for quote in crate::compaction::constraint_quotes(&body){
+                    tx.execute("INSERT OR IGNORE INTO context_constraints(session_id,epoch,message_id,quote) VALUES(?,?,?,?)",params![id,epoch,source,quote]).map_err(disk_error)?;
+                }}
+            }
             // Publish completion in the same transaction as the final answer.
             tx.execute(
                 "UPDATE vera_plans SET completed=1 WHERE session_id=?1 AND task_id=?2 AND ready=1",
@@ -570,86 +605,13 @@ impl History {
                 "SELECT CASE WHEN json_valid(metadata_json) THEN
           json_extract(metadata_json,'$.tool_receipts[#-1].name') IN ('browser','browser_read') AND
           json_extract(metadata_json,'$.tool_receipts[#-1].outcome')='ok' ELSE 0 END
-          FROM messages WHERE session_id=?1 AND role='assistant' ORDER BY id DESC LIMIT 1",
+          FROM messages WHERE session_id=?1 AND id>=coalesce((SELECT since FROM context_epochs WHERE session_id=?1),0) AND role='assistant' ORDER BY id DESC LIMIT 1",
                 [id],
                 |row| row.get::<_, Option<bool>>(0),
             )
             .ok()
             .flatten()
             .unwrap_or(false)
-    }
-
-    pub fn context(
-        &self,
-        id: &str,
-        workspace: Option<&Path>,
-        current: u64,
-    ) -> Result<Vec<(Role, String)>, String> {
-        // Preserve the transcript but never reuse a previous folder's conversation as model input.
-        let current = i64::try_from(current).map_err(disk_error)?;
-        let folder = workspace
-            .map(|root| {
-                crate::tools::project_memory::scope(root)
-                    .unwrap_or_else(|| root.to_string_lossy().to_lowercase())
-            })
-            .unwrap_or_default();
-        let prior = self
-            .db
-            .query_row(
-                "SELECT folder,since FROM vera_project_scopes WHERE session_id=?",
-                [id],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-            )
-            .optional()
-            .map_err(disk_error)?;
-        let since = match prior {
-            Some((prev, start)) if prev == folder => start,
-            None if folder.is_empty() => 0,
-            _ => {
-                self.db.execute("INSERT OR REPLACE INTO vera_project_scopes(session_id,folder,since) VALUES(?,?,?)",params![id,folder,current]).map_err(disk_error)?;
-                current
-            }
-        };
-        let mut statement = self.db.prepare_cached(
-            "SELECT role,substr(content,1,?),CASE WHEN length(metadata_json)<=16384 AND json_valid(metadata_json)
-                THEN json_extract(metadata_json,'$.task_id') END FROM messages
-                WHERE session_id=? AND id>=? AND role IN ('user','assistant') ORDER BY id DESC LIMIT 25").map_err(disk_error)?;
-        let mut rows = statement
-            .query(params![MAX_CONTEXT_BYTES as i64, id, since])
-            .map_err(disk_error)?;
-        let mut context = Vec::new();
-        let mut answer: Option<(String, Option<String>)> = None;
-        let mut used = 0;
-        while let Some(row) = rows.next().map_err(disk_error)? {
-            let role: String = row.get(0).map_err(disk_error)?;
-            let content: String = row.get(1).map_err(disk_error)?;
-            let task: Option<String> = row.get(2).unwrap_or_default();
-            if context.is_empty() {
-                used = content.len();
-                context.push((
-                    if role == "user" {
-                        Role::User
-                    } else {
-                        Role::Assistant
-                    },
-                    content,
-                ));
-            } else if role == "assistant" {
-                answer = Some((content, task));
-            } else if let Some((reply, reply_task)) = answer.take() {
-                if task != reply_task || crate::tools::project_memory::action(&content).is_some() {
-                    continue;
-                }
-                used += content.len() + reply.len();
-                if used > MAX_CONTEXT_BYTES || context.len() >= 17 {
-                    break;
-                }
-                context.push((Role::Assistant, reply));
-                context.push((Role::User, content));
-            }
-        }
-        context.reverse();
-        Ok(context)
     }
 
     fn get(
@@ -743,6 +705,10 @@ impl History {
                 self.db.execute("INSERT INTO sessions(id,title,created_at,updated_at) VALUES(?,?,?,?)", params![id, self.new_session_title(), timestamp, timestamp]).map_err(disk_error)?;
                 Ok(json!({"session":self.get(&id,&active)?}))
             }
+            SessionAction::ContextState {session_id,workspace} => {let scope=self.enter(&session_id,workspace.as_deref())?; Ok(json!({"epoch":scope.epoch,"report":null,"checkpoint":self.checkpoint_for(&session_id,&scope)?}))},
+            SessionAction::ContextEmpty|SessionAction::ContextPreview {..}|SessionAction::RewindPreview{..}|SessionAction::RewindApply{..}|SessionAction::RewindStart{..}|SessionAction::RewindState{..}|SessionAction::RewindCancel{..}=>Err("Kernel context is required".into()),
+            SessionAction::ContextOriginal {session_id,epoch,message_id}=> self.original(&session_id,&epoch,i64::try_from(message_id).map_err(disk_error)?),
+            SessionAction::ContextRollback {session_id,epoch,checkpoint_id}=> self.rollback(&session_id,&epoch,&checkpoint_id),
             SessionAction::Get { session_id } => {
                 Ok(json!({"session":self.get(&session_id,&active)?}))
             }
@@ -838,7 +804,7 @@ pub(crate) fn model_messages<'a>(
     messages.extend(
         context
             .iter()
-            .map(|(role, content)| ModelMessage::text(role.name(), content)),
+            .enumerate().map(|(i,(role, content))| {let mut m=ModelMessage::text(role.name(),content);m.historical=i+1<context.len();m}),
     );
     messages
 }

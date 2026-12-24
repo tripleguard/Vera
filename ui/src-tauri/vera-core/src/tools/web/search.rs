@@ -19,6 +19,7 @@ pub(super) struct Settings {
     max_sources: usize,
     candidates: usize,
     page_bytes: usize,
+    report_bytes: usize,
     page_text: usize,
     total_text: usize,
     page_time: Duration,
@@ -39,6 +40,9 @@ impl Settings {
             max_sources,
             candidates: max_sources * number("oversample_links_factor", 2).clamp(1, 2),
             page_bytes: number("max_bytes_per_page", 70_000).clamp(4096, 96 * 1024),
+            // Reports need facts beyond style-heavy headers. Ordinary searches keep their small cap.
+            // Honour an explicit page-size limit; otherwise permit a bounded larger research window.
+            report_bytes: config.get("max_bytes_per_page").and_then(Value::as_u64).map_or(384*1024,|b|(b as usize).clamp(4096,384*1024)),
             page_text: number("per_page_limit", 1200).clamp(320, 1800),
             total_text: number("total_context_limit", 3600).clamp(600, 4400),
             page_time: Duration::from_secs_f64(
@@ -55,6 +59,7 @@ impl Settings {
         self.report = true;
         self.deep = deep && self.max_sources > 1 && self.candidates > self.max_sources;
         // Allocate space after we know how many distinct pages were readable.
+        self.page_bytes=self.report_bytes;
         self.page_text = self.page_bytes.min(65536);
         self
     }
@@ -63,7 +68,7 @@ impl Settings {
         let response = http
             .get(url, Some(&self.domains), self.page_bytes, self.page_time)
             .await?;
-        html::extract(response, limit)
+        html::extract_mode(response, limit, self.report)
     }
 }
 

@@ -37,11 +37,12 @@ function settingsApi(chat) {
     const number=async(selector,value,blur=true)=>run(`(() => {
         const node=document.querySelector(${JSON.stringify(selector)});
         node.focus();
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(node,${JSON.stringify(String(value))});
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node),'value').set.call(node,${JSON.stringify(String(value))});
         node.dispatchEvent(new Event('input',{bubbles:true}));
         if(${blur})node.blur(); return true;
     })()`);
     const choose=async(selector,value)=>{
+        await run(`new Promise(resolve=>{document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'nearest'});requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))})`);
         await click(selector);
         await wait(`Boolean(document.querySelector('.settings-control-popup [data-value=' + ${JSON.stringify(JSON.stringify(String(value)))} + ']'))`,'option opened');
         await click(`.settings-control-popup [data-value="${String(value)}"]`);
@@ -61,10 +62,22 @@ test('overview, custom settings controls, autosave queue, restart, scheduling an
     await chat.command('Emulation.setDeviceMetricsOverride',{width:1240,height:850,deviceScaleFactor:1,mobile:false});
     await wait(`Boolean(document.querySelector('button[title="Настройки"]:enabled'))`,'settings ready');
     await click('button[title="Настройки"]');
-    await wait(`document.querySelectorAll('.settings-home-row').length===7`,'seven overview pages');
+    await wait(`document.querySelectorAll('.settings-home-row').length===6`,'six overview pages');
+    assert.equal(await run(`new Set([...document.querySelectorAll('.settings-home-row')].map(row =>
+        row.querySelector('.settings-home-icon svg[aria-hidden="true"] path')?.getAttribute('d')
+    ).filter(Boolean)).size`), 6, 'each settings section has its own decorative glyph');
     assert.equal(await run(`document.querySelectorAll('.vera-settings select,.settings-footer').length`),0);
     await widget.evaluate(`window.veraDesktop.send('theme-updated','sakura');true`);
     await wait(`document.documentElement.dataset.veraTheme==='sakura'`,'light theme');
+    assert.ok(await run(`document.querySelector('.settings-overlay').getBoundingClientRect().left >=
+      document.querySelector('.session-sidebar').getBoundingClientRect().right - 1`), 'sidebar stays visible');
+    await chat.command('Input.dispatchKeyEvent',{type:'keyDown',key:'k',code:'KeyK',modifiers:2,windowsVirtualKeyCode:75});
+    await wait(`document.activeElement.matches('.settings-search')`, 'Ctrl+K focuses settings search');
+    await chat.command('Input.dispatchKeyEvent',{type:'keyUp',key:'k',code:'KeyK',windowsVirtualKeyCode:75});
+    await click('.session-new-button');
+    await wait(`!document.querySelector('.settings-overlay')`, 'new session leaves settings');
+    await click('.sidebar-settings');
+    await wait(`document.querySelectorAll('.settings-home-row').length===6`, 'sidebar reopens overview');
     await screenshot('home-light');
     await page('appearance');
     await screenshot('appearance-light');
@@ -106,6 +119,14 @@ test('overview, custom settings controls, autosave queue, restart, scheduling an
     await wait(`window.testAgent.settings.model.ctx_size===16384 && Boolean(document.querySelector('[data-settings-restart]'))`,'explicit restart action');
     assert.equal(await run(`Boolean(document.querySelector('.vera-settings'))`),true,'no silent restart');
     await screenshot('model-restart-light');
+    await run(`window.restartCount=0;window.confirmCount=0;window.confirm=()=>{window.confirmCount++;return false};
+        window.oldSend=window.veraDesktop.send;window.veraDesktop.send=type=>{if(type==='restart-app')window.restartCount++};true`);
+    await click('[data-settings-restart]');
+    await wait('window.restartCount===1 && !document.querySelector(".settings-overlay")','restart sent once');
+    assert.equal(await run('window.confirmCount'),0);
+    await run('window.veraDesktop.send=window.oldSend;delete window.confirm;true');
+    await click('.sidebar-settings');
+    await wait('!!document.querySelector(".settings-home-row")','return after mock restart');
 
     await page('voice');
     await screenshot('voice-input-light');
@@ -116,17 +137,32 @@ test('overview, custom settings controls, autosave queue, restart, scheduling an
     await screenshot('general-light');
     await page('memory');
     await screenshot('memory-light');
-    await page('automation');
-    await click('#settings-automation .settings-add-button');
+    await click('.sidebar-schedule');
+    await wait('!!document.querySelector("#schedule-page .settings-add-button:enabled")','schedule ready');
+    await click('#schedule-page .settings-add-button');
     await wait(`Boolean(document.querySelector('[data-task-create]'))`,'schedule draft');
-    assert.equal(await run(`document.querySelector('.settings-task-card [role=switch]').getAttribute('aria-checked')`),'false');
-    await number('.settings-task-card input[type=text]','Тестовое напоминание');
+    await click('.schedule-options button:last-child');
+    assert.equal(await run('document.querySelectorAll(".schedule-templates button").length'),10);
+    await click('.schedule-templates button');
+    assert.ok(await run('document.querySelector(".settings-task-text").value.length>0'));
+    await click('.schedule-drawer header button');
+    await click('.settings-add-button');
+    await choose('.settings-task-mode [role=combobox]','reminder');
+    await number('.settings-task-text','Тестовое напоминание');
     assert.equal(await run('window.testAgent.tasks.length'),0,'draft is not scheduled');
-    await click('[data-task-create]');
+    await click('[data-task-pause]');
     await wait(`window.testAgent.tasks.length===1 && window.testAgent.tasks[0].task_text==='Тестовое напоминание'`,'schedule autosaved after create');
     assert.equal(await run('window.testAgent.tasks[0].notify_only'),true);
     assert.equal(await run('window.testAgent.tasks[0].enabled'),false);
-    await screenshot('automation-light');
+    await click('.settings-add-button');
+    await click('.schedule-options button:last-child');
+    await number('.schedule-drawer input[type=search]','разминка');
+    assert.equal(await run('document.querySelectorAll(".schedule-templates button").length'),1);
+    await click('.schedule-templates button');
+    await click('[data-task-create]');
+    await wait('window.testAgent.tasks.length===2','enabled template saved');
+    assert.ok(await run('window.testAgent.tasks[1].agent_task && !window.testAgent.tasks[1].notify_only && window.testAgent.tasks[1].enabled && window.testAgent.tasks[1].interval_minutes===60'));
+    await screenshot('schedule-light');
 
     await click('.settings-close-button');
     await wait(`!document.querySelector('.vera-settings') && Boolean(document.querySelector('.vera-workspace-log-panel'))`,'preferences active in chat');
@@ -165,15 +201,18 @@ test('real Rust profile autosaves model and disabled reminder, close flushes pen
             await wait(`document.querySelector('[data-settings-save-state]').dataset.settingsSaveState==='saved'`,'confirmed native model save');
             const configFile=path.join(app.directory,'Vera','data','config.json');
             assert.equal(JSON.parse(await fs.readFile(configFile,'utf8')).model.max_tokens,256);
-            await page('automation');
-            await wait(`!document.querySelector('#settings-automation .settings-add-button').disabled`,'tasks loaded');
-            await click('#settings-automation .settings-add-button');
-            await number('.settings-task-card input[type=text]','Проверка сохранения');
-            await click('[data-task-create]');
-            await wait(`document.querySelector('[data-settings-save-state]').textContent.includes('Расписание сохранено')`,'native schedule confirmed');
+            await click('.sidebar-schedule');
+            await wait('!!document.querySelector("#schedule-page .settings-add-button:enabled")','schedule ready');
+            await click('#schedule-page .settings-add-button');
+            await number('.schedule-drawer input[type=text]','Тест');
+            await number('.settings-task-text','Проверка сохранения');
+            await click('[data-task-pause]');
+            await wait(`document.querySelector('[data-settings-save-state]')?.textContent.includes('Расписание сохранено')`,'native schedule confirmed');
             const scheduleFile=path.join(app.directory,'Vera','data','heartbeat_tasks.json');
             const task=JSON.parse(await fs.readFile(scheduleFile,'utf8')).find(row=>row.task_text==='Проверка сохранения');
-            assert.ok(task); assert.equal(task.notify_only,true); assert.equal(task.enabled,false);
+            assert.equal(task.name,'Тест'); assert.equal(task.agent_task,true); assert.ok(!task.notify_only); assert.equal(task.enabled,false);
+            await click('.sidebar-settings');
+            await wait('!!document.querySelector(".settings-home-row")','return to preferences');
             await page('model'); await click('#settings-generation summary');
             await number('#settings-generation input[max="4096"]',384,false);
             await click('.settings-close-button'); await wait(`!document.querySelector('.vera-settings')`,'close flushes valid draft');

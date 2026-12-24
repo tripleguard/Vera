@@ -455,10 +455,7 @@ async fn background_events(
             }
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
         };
-        if matches!(
-            event,
-            Event::AgentStatus { .. } | Event::TaskStatus { .. } | Event::ReminderDue { .. }
-        ) {
+        if event.updates_widget() {
             publish_widget(&app, &kernel);
         }
         if matches!(event, Event::TaskStatus { state: TaskState::Queued | TaskState::Running, .. }) {

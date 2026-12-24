@@ -39,7 +39,7 @@ Vera’s chibi character lives in a small floating window. Click her to open or 
 
 <sub>All six previews repeat so you can see the full animations. In the app, greetings, jumps and reactions play when triggered.</sub>
 
-Say **“Vera, you’re the best!”** and she can blush. When she has to ask what you meant, she can shrug. The headphone dance starts when Windows reports music playing in a supported desktop player, such as **Spotify or Yandex Music**. It doesn’t listen to your audio or read track titles. Telegram voice messages and ordinary browser playback intentionally don’t trigger it, even if a browser tab is playing music.
+Say **“Vera, you’re the best!”** and she can blush. When she has to ask what you meant, she can shrug. During a web search or while reading a web page, Vera takes out her magnifying glass. The headphone dance starts when Windows reports music playing in a supported desktop player, such as **Spotify or Yandex Music**. It doesn’t listen to your audio or read track titles. Telegram voice messages and ordinary browser playback intentionally don’t trigger it, even if a browser tab is playing music.
 
 You can turn off idle activities or hide the widget in **Settings → General**, and bring it back from the system tray. [How the animations work](docs/mini-vera-art.md)
 
@@ -137,7 +137,7 @@ The [Rust core](ui/src-tauri/vera-core/src/) handles conversations with the mode
 
 <sub>Все шесть анимаций здесь повторяются для демонстрации. В приложении приветствие, прыжок и реакции проигрываются при соответствующих событиях.</sub>
 
-Скажите **«Вера, ты лучшая!»**, и она может смутиться. Если не поймёт просьбу и попросит её уточнить, то может пожать плечами. Танец в наушниках включается, когда Windows сообщает о воспроизведении музыки в поддерживаемом настольном плеере, например **Spotify или Яндекс Музыке**. Вере не нужны ни звук, ни название трека. Голосовые из Telegram и обычный браузер не запускают танец, даже если во вкладке играет музыка.
+Скажите **«Вера, ты лучшая!»**, и она может смутиться. Если не поймёт просьбу и попросит её уточнить, то может пожать плечами. Во время поиска в интернете или чтения веб-страницы Вера достаёт лупу. Танец в наушниках включается, когда Windows сообщает о воспроизведении музыки в поддерживаемом настольном плеере, например **Spotify или Яндекс Музыке**. Вере не нужны ни звук, ни название трека. Голосовые из Telegram и обычный браузер не запускают танец, даже если во вкладке играет музыка.
 
 Самостоятельные занятия и сам виджет можно выключить в **Настройки → Общие**, а вернуть мини-Веру можно через значок в трее. [Как устроены анимации](docs/mini-vera-art.md)
 

@@ -1,0 +1,69 @@
+.schedule-page {
+    height:100%; overflow:auto; outline:none; font-size:14px;
+}
+.schedule-page > .settings-close-button { position:absolute; right:14px; top:10px; }
+.schedule-inner { max-width:1100px; margin:auto; padding:56px clamp(16px,5vw,60px); }
+.schedule-page header { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:22px; }
+.schedule-inner > header { padding-inline:20px; }
+.schedule-page h2,.schedule-page h3 { font:680 36px/1.2 "Segoe UI Variable Display","Segoe UI",sans-serif; letter-spacing:-.035em; }
+.schedule-page h3 { font-size:27px; }
+.schedule-page :is(p,small) { display:block; font-size:13px; color:var(--vera-muted); line-height:1.55; }
+.schedule-page strong { font-weight:600; }
+.schedule-empty,.schedule-entry { border-radius:16px; background:var(--settings-surface); }
+.schedule-empty { padding:28px 20px; text-align:center; }
+.schedule-empty p { max-width:430px; margin:7px auto 18px; font-size:14px; }
+.schedule-page button { border-radius:8px; padding:9px; }
+.schedule-page button:hover:not(:disabled) { background:var(--vera-workspace-hover); }
+.schedule-page button:focus-visible { outline:2px solid var(--vera-accent); outline-offset:2px; }
+.schedule-page button:disabled { opacity:.48; cursor:default; }
+.schedule-page button.schedule-primary {
+    display:inline-flex; gap:7px; align-items:center; justify-content:center;
+    padding:10px 16px; color:var(--vera-bg); background:var(--vera-accent); font-weight:600;
+}
+.schedule-page button.schedule-primary:hover:not(:disabled) { background:color-mix(in srgb,var(--vera-accent) 86%,var(--vera-text)); }
+.schedule-entry { display:flex; align-items:center; gap:10px; padding:10px 16px; margin-bottom:10px; }
+.schedule-edit { text-align:left; flex:1; min-width:0; }
+.schedule-edit > * { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.schedule-page [role=alert] { color:var(--vera-text); overflow-wrap:anywhere; width:100%; }
+.schedule-shade { position:fixed; inset:0; z-index:90; display:flex; justify-content:flex-end; background:#09071780; }
+.schedule-drawer {
+    width:min(100%,610px); min-width:0; background:var(--vera-bg); outline:none;
+    display:flex; flex-direction:column; border-left:1px solid var(--settings-line);
+    --pad:clamp(16px,4vw,38px);
+}
+.schedule-drawer fieldset { min-width:0; min-height:0; overflow:auto; flex:1; padding:var(--pad); }
+.schedule-drawer fieldset > :is(label,strong,.settings-task-mode,.schedule-templates) { display:block; margin:22px 0 8px; font-weight:600; }
+.schedule-drawer label > :is(input,textarea),.schedule-drawer .settings-task-mode > strong { display:block; width:100%; margin:8px 0; }
+.schedule-drawer textarea {
+    resize:vertical; border-radius:9px; padding:12px; border:1px solid var(--vera-border);
+    font:400 14px/1.5 "Segoe UI",sans-serif; background:var(--settings-surface); user-select:text;
+}
+.schedule-drawer textarea:focus { outline:1px solid var(--vera-accent); }
+.schedule-options { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:20px; }
+.schedule-options button,.schedule-drawer footer button:not(.schedule-primary) { border:1px solid var(--vera-border); }
+.schedule-options button { display:flex; align-items:center; gap:10px; padding:16px; font-weight:550; }
+.schedule-options button[aria-pressed=true] { border-color:var(--vera-accent); background:var(--vera-workspace-active); }
+.schedule-templates { padding:12px; border-radius:12px; background:var(--settings-surface); }
+.schedule-templates > small { padding:4px 9px; }
+.schedule-templates button { display:block; width:100%; text-align:left; font-weight:400; }
+.schedule-frequency { display:grid; grid-template-columns:1fr 1fr; align-items:end; gap:10px; margin-bottom:12px; }
+.schedule-frequency > * { min-width:0; }
+.schedule-drawer footer { display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; border-top:1px solid var(--settings-line); padding:18px var(--pad); font-size:13px; }
+.schedule-drawer footer button:first-of-type { margin-right:auto; border-color:transparent; }
+@media(max-width:600px) {
+    .schedule-inner > header { padding:0; }
+    .schedule-entry { flex-wrap:wrap; gap:4px; }
+    .schedule-entry .schedule-edit { flex-basis:100%; }
+    .schedule-page h2 { font-size:27px; }
+    .schedule-page h3 { font-size:21px; }
+    .schedule-options button { padding:12px 8px; gap:6px; }
+    .schedule-drawer footer { padding:12px; }
+    .schedule-frequency { grid-template-columns:1fr; }
+}
+
+.vera-settings .schedule-drawer input:not([type=range]) {
+    width:100%; min-width:0; padding:9px 12px!important; font-weight:400;
+    border:1px solid var(--vera-border)!important;
+}
+.vera-settings .schedule-drawer input:focus { outline:1px solid var(--vera-accent); }
+.schedule-page:has(.schedule-shade) { overflow:hidden; }

@@ -257,10 +257,16 @@ pub async fn terminal_start(
     window: WebviewWindow,
     id: u32,
     size: Size,
+    directory: Option<PathBuf>,
     output: Channel<Event>,
 ) -> Result<(), String> {
     crate::chat_only(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let cwd = match directory {
+            // Pass the path to CreateProcess, never a command to a live shell.
+            Some(path) => crate::files::folder_browser::cmd_cwd(path)?,
+            None => root(&app),
+        };
         let state = app.state::<Desktop>();
         let mut current = state.terminal.lock().unwrap();
         if current
@@ -274,7 +280,7 @@ pub async fn terminal_start(
             Session::start(
                 id,
                 library_dir().map_err(|e| e.to_string())?,
-                root(&app),
+                cwd,
                 size,
                 move |event| output.send(event).is_ok(),
             )

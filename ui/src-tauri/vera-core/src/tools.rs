@@ -1,7 +1,9 @@
 pub(crate) mod artifact;
+pub(crate) mod excel;
 pub(crate) mod bash;
 pub(crate) mod browser;
 pub(crate) mod changes;
+pub(crate) mod rewind_files;
 pub(crate) mod code;
 pub(crate) mod discovery;
 pub(crate) mod documents;
@@ -20,6 +22,7 @@ pub(crate) mod reminders;
 pub(crate) mod ping;
 pub(crate) mod system;
 pub(crate) mod terminal;
+pub(crate) mod terminal_panel;
 pub(crate) mod web;
 pub(crate) mod workspace;
 
@@ -32,6 +35,7 @@ pub(crate) const MAX_ARGUMENT_BYTES: usize = 2048;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tool {
+    Workbook,
     Bash,
     Context,
     Terminal,
@@ -55,6 +59,7 @@ pub(crate) enum Tool {
 impl Tool {
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
+            excel::NAME => Some(Self::Workbook),
             "preview_click" => Some(Self::Check),
             "project_terminal" => Some(Self::Terminal),
             "project_context" => Some(Self::Context),
@@ -79,6 +84,7 @@ impl Tool {
 
     fn definition(self, paths: &[String]) -> Value {
         let (name, description, parameter, hint) = match self {
+            Self::Workbook=>return excel::definition(),
             Self::Terminal=>return json!({"type":"function","function":{"name":"project_terminal","description":"Постоянный PowerShell. run ждёт результата, start для фона и долгой сборки с извещением, status читает вывод, stop завершает сессию.","parameters":{"type":"object","properties":{"action":{"type":"string","enum":["run","start","status","stop"]},"command":{"type":"string","description":"Только для run и start, до 512 байт"}},"required":["action"],"additionalProperties":false}}}),
             Self::Context=>return crate::autonomy::context_definition(),
             Self::Write=>return json!({"type":"function","function":{"name":"project_write","description":"Создай новый UTF-8 файл вместе с папками. Для правки существующего замени уникальный old на content. Пути от текущей папки; @/ — корень проекта.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Относительный путь"},"content":{"type":"string","description":"Текст без Markdown"},"old":{"type":"string","description":"Точная строка для замены, только при правке"},"all":{"type":"boolean","description":"Заменить все совпадения old. По умолчанию false."}},"required":["path","content"],"additionalProperties":false}}}),
@@ -199,6 +205,7 @@ impl ToolPlan {
         }
         p
     }
+    pub fn spreadsheet() -> Self { let mut p=Self::empty(); p.allowed.push(Tool::Workbook); p }
     pub fn workspace() -> Self {
         Self {
             allowed: vec![Tool::Bash],
@@ -549,7 +556,7 @@ pub(crate) fn execute(tool: Tool, arguments: Value, user_text: &str) -> ToolResu
         )
     };
     match tool {
-        Tool::ReadDocument
+        Tool::Workbook | Tool::ReadDocument
         | Tool::Bash
         | Tool::Context
         | Tool::Terminal

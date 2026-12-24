@@ -590,7 +590,7 @@ test('mini starts activities on idle, stops for work and remembers the autonomy 
         assert.equal(await widget.evaluate('window.hasMiniTimer()'), false);
         const directory = app.directory;
         const saved = JSON.parse(await fs.readFile(path.join(directory, 'profile/widget-preferences.json'), 'utf8'));
-        assert.deepEqual(saved, { widgetVisible: true, widgetAutonomy: false });
+        assert.deepEqual(saved, { widgetVisible: true, widgetAutonomy: false, widgetSeated: false });
         await app.stop();
         app = await desktop(script, { directory });
         const restored = await app.view('widget');

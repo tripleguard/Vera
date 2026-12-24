@@ -137,13 +137,15 @@ fn extension(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
+pub(crate) fn grounded_chart(spec: &str, evidence: &str) -> bool { super::office::grounded_chart(spec, evidence) }
+
 pub(crate) fn draft_format(target: &Path) -> &'static str {
     match extension(target.to_str().unwrap_or_default()).as_str() {
         "md" => "Markdown",
         "docx" => "текст с абзацами для документа Word",
         "xlsx" => "TSV с заголовками в первой строке и значениями через табуляцию",
         "pptx" => {
-            "текст для презентации, каждый слайд начинай с '# Заголовок' и добавляй краткие строки"
+            "слайды: # Тезис, затем 1–3 короткие строки. По смыслу можно @layout: comparison, process или focus. С измерениями из запроса: @chart: единица | группа=число | группа=число. Для указанного изображения: ![подпись](путь.png). Без данных не рисуй график"
         }
         "py" => "исходный код Python, только строки кода и комментарии",
         _ => "обычный текст",
@@ -185,14 +187,14 @@ fn write_failed() -> ToolResult {
     )
 }
 
-pub(crate) fn write(target: &Path, body: &str, office_data: bool, stop: &AtomicBool) -> ToolResult {
-    match write_checked(target, body, office_data, stop, false) {
+pub(crate) fn write(target: &Path, body: &str, office_data: bool, stop: &AtomicBool, user: &str) -> ToolResult {
+    match write_checked(target, body, office_data, stop, false, user) {
         Ok(result) | Err(result) => result,
     }
 }
 
-pub(crate) fn write_report(target: &Path, body: &str, stop: &AtomicBool) -> ToolResult {
-    match write_checked(target, body, false, stop, true) {
+pub(crate) fn write_report(target: &Path, body: &str, stop: &AtomicBool, user: &str) -> ToolResult {
+    match write_checked(target, body, false, stop, true, user) {
         Ok(result) | Err(result) => result,
     }
 }
@@ -203,6 +205,7 @@ fn write_checked(
     office_data: bool,
     stop: &AtomicBool,
     report: bool,
+    user: &str,
 ) -> Result<ToolResult, ToolResult> {
     if body.trim().is_empty()
         || body.contains('\0')
@@ -225,7 +228,7 @@ fn write_checked(
     let format = Format::from_name(path);
     let document;
     let bytes = if let Some(format) = format {
-        document = super::office::write(format, body, office_data, report).ok_or_else(|| {
+        document = super::office::write(format, body, office_data, report, parent, user).ok_or_else(|| {
             ToolResult::error(
                 "document_format",
                 "Не удалось создать документ из указанного содержимого.",

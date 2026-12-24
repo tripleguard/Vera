@@ -595,8 +595,8 @@ mod tests {
     #[test]
     fn tags_script_and_neutral_fragments_without_changing_the_voice() {
         use vera_core::Language::{En,Ru};
-        assert_eq!(speech_language("Hello, Timur! The timer is ready.",Ru), En);
-        assert_eq!(speech_language("Привет, Timur! Таймер готов.",En), Ru);
+        assert_eq!(speech_language("Hello, Felix! The timer is ready.",Ru), En);
+        assert_eq!(speech_language("Привет, Felix! Таймер готов.",En), Ru);
         assert_eq!(speech_language("123",En), En);
         assert_eq!(speech_language("123",Ru), Ru);
         assert_eq!(chunks_with_language("Please email me@home.\nSources: ignored",En), ["Please email me at home."]);

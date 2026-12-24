@@ -1,0 +1,16 @@
+/* Edit is a contextual message action, not a second dialog. */
+.vera-workspace-message-row.has-rewind-actions { position:relative; }
+.vera-workspace-message-row.has-rewind-actions:last-of-type { padding-bottom:25px; }
+.rewind-actions { position:absolute;right:3px;bottom:-23px;display:flex;align-items:center;opacity:0;color:var(--vera-workspace-subtle); }
+.vera-workspace-message-row.has-rewind-actions:last-of-type .rewind-actions { bottom:1px; }
+.vera-workspace-message-row:hover .rewind-actions,.vera-workspace-message-row:focus-within .rewind-actions { opacity:1; }
+@media(hover:none) { .rewind-actions { opacity:.8; } }
+.rewind-actions button { min-width:24px;height:23px;border-radius:6px;display:grid;place-items:center; }
+.rewind-actions button:hover,.rewind-actions button:focus-visible { background:var(--vera-workspace-hover);color:var(--vera-text); }
+.rewind-cancel-button { flex:0 0 auto;min-height:26px;padding:3px 9px;margin-left:4px;border:1px solid var(--vera-workspace-line);border-radius:5px;color:var(--vera-workspace-text);font-size:12px;line-height:1.35;background:var(--vera-workspace-panel-soft); }
+.rewind-cancel-button:hover:not(:disabled) { background:var(--vera-workspace-hover); }
+.rewind-cancel-button:disabled { opacity:.55;cursor:default; }
+.rewind-actions button:focus-visible,.rewind-cancel-button:focus-visible { outline:2px solid var(--vera-workspace-accent);outline-offset:1px; }
+.vera-workspace-composer-input.rewound-textarea { resize:vertical;min-height:48px;max-height:min(190px,32vh); }
+.rewind-inline-error,.rewind-inline-note { margin:0 4px 5px;color:var(--vera-workspace-subtle);font-size:11px;line-height:1.4;overflow-wrap:anywhere; }
+.rewind-inline-error { color:var(--vera-text); }

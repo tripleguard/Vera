@@ -12,15 +12,10 @@ pub(crate) struct Budget {
 impl Budget {
     pub fn new(settings: &ModelSettings, system: &str, context: &[(Role, String)]) -> Self {
         let ctx = settings.ctx_size;
-        let reply = if settings.max_tokens == 0 {
-            1024
-        } else {
-            settings.max_tokens.min(4096)
-        };
-        // Estimate a byte envelope, reserving room for generation, tool schemas and history.
-        let available = ctx.saturating_sub(reply + settings.thinking_level.tokens() + 384);
-        let prefix = system.len() + context.iter().map(|(_, s)| s.len() + 32).sum::<usize>();
-        let bytes = (available * 2).saturating_sub(prefix).clamp(1500, 24576);
+        let available = ctx.saturating_sub(crate::context::reply(settings) + crate::context::margin(ctx));
+        // Old turns are optional, not part of the mandatory tool allowance.
+        let required=crate::context::tokens(system)+context.last().map_or(0,|(_,s)|crate::context::tokens(s))+24;
+        let bytes=available.saturating_sub(required).saturating_mul(2);
         let steps = match bytes {
             0..=2999 => 8,
             3000..=7999 => 12,
@@ -37,7 +32,7 @@ impl Budget {
 
     // Reserve room for the compact task record and the largest coding schema.
     pub fn reserve_project(&mut self, ctx: usize) {
-        self.bytes = self.bytes.saturating_sub(1800).max(1200);
+        self.bytes = self.bytes.saturating_sub(900);
         if ctx < 4096 {
             self.steps = self.steps.min(8)
         }
@@ -91,15 +86,12 @@ impl Budget {
         result.push_str(&note);
     }
     pub fn fit(&self, groups: &mut Vec<ToolGroup>) {
-        let cost = |g: &ToolGroup| {
-            g.calls
-                .iter()
-                .zip(&g.results)
-                .map(|(call, r)| call.function.arguments.len() + call.id.len() * 2 + 128 + r.len())
-                .sum::<usize>()
-        };
+        // Same per-message estimate as the final payload, not UTF-8 bytes.
+        // bytes remains a conservative extraction hint for individual tools.
+        let cap=self.bytes/2;
+        let cost=|g:&ToolGroup|g.messages().map(|message|{let (t,image)=message.cost();t+image}).sum::<usize>();
         let mut total = groups.iter().map(cost).sum::<usize>();
-        if total <= self.bytes {
+        if total <= cap {
             return;
         }
         // Keep the tool ID, path and receipt. Large source bodies are available via cat/sed.
@@ -114,10 +106,10 @@ impl Budget {
                 };
                 let compact=serde_json::json!({"path":args["path"],"content":"[Код сокращён. При необходимости прочитай файл.]" }).to_string();
                 if compact.len() < call.function.arguments.len() {
-                    total -= call.function.arguments.len() - compact.len();
+                    total=total.saturating_sub(crate::context::tokens(&call.function.arguments)).saturating_add(crate::context::tokens(&compact));
                     call.function.arguments = compact;
                 }
-                if total <= self.bytes {
+                if total <= cap {
                     return;
                 }
             }
@@ -125,25 +117,25 @@ impl Budget {
         let older = groups.len().saturating_sub(1);
         for group in &mut groups[..older] {
             for result in &mut group.results {
-                let before = result.len();
+                let before=crate::context::tokens(result);
                 shorten(result, 240);
-                total -= before - result.len();
+                total=total.saturating_sub(before).saturating_add(crate::context::tokens(result));
             }
-            if total <= self.bytes {
+            if total <= cap {
                 return;
             }
         }
         // Remove only complete exchanges. Keep the latest response and the original user goal.
         let mut discard = 0;
-        while total > self.bytes && discard + 1 < groups.len() {
+        while total > cap && discard + 1 < groups.len() {
             total -= cost(&groups[discard]);
             discard += 1
         }
         groups.drain(..discard);
-        if total > self.bytes {
+        if total > cap && !groups.is_empty() {
             let recent = groups.last_mut().unwrap();
-            let payload = recent.results.iter().map(String::len).sum::<usize>();
-            let per = self.bytes.saturating_sub(total - payload) / recent.results.len().max(1);
+            let payload=recent.results.iter().map(|s|crate::context::tokens(s)).sum::<usize>();
+            let per=cap.saturating_sub(total.saturating_sub(payload)).saturating_mul(2)/recent.results.len().max(1);
             for result in &mut recent.results {
                 shorten(result, per.max(120))
             }
@@ -214,7 +206,7 @@ mod tests {
                 results: vec![format!("начало{}конец{n}", "я".repeat(700))],
             });
             b.fit(&mut groups);
-            assert!(groups.len() <= 3);
+            assert!(groups.iter().flat_map(ToolGroup::messages).map(|m|m.cost().0).sum::<usize>() <= b.bytes/2);
             assert!(groups.iter().all(|g| g.calls.len() == g.results.len()
                 && g.results[0].ends_with(&g.calls[0].id)
                 && g.results[0].starts_with("начало")));
@@ -233,6 +225,8 @@ mod tests {
         };
         let mut budget = Budget::new(&settings, "", &[]);
         budget.reserve_project(settings.ctx_size);
+        // Force actual eviction, rather than assuming a given number of short exchanges.
+        budget.bytes=budget.bytes.min(500);
         let mut log = crate::autonomy::Journal::default();
         let mut groups = Vec::new();
         for n in 0..budget.steps {

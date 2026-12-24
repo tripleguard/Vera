@@ -9,6 +9,7 @@ const {setTimeout:delay}=require('node:timers/promises');
 const fixture=[
 'agent.settings={model:{path:"D:/fixture/Qwen3.5-4B-Q4_K_M.gguf",ctx_size:8192,temperature:0.3,top_p:0.9,top_k:32,min_p:0.02,repeat_penalty:1.1,max_tokens:0,use_external_server:false},audio:{voice_enabled:true,wake_enabled:false},tts:{voice_name:"Lily",speed:1.15,total_steps:5},ui:{},interface:{language:"ru"}};',
 'agent.profile.config=()=>agent.settings;',
+'agent.profile.memory=()=>({profile:{имя:42,город:"Пермь",interests:["музыка","наука"],extra:{count:3}},facts:[{id:"sample",text:"Любит музыку",category:"preference"}],categories:["preference"]});',
 'agent.profile.language=()=>agent.settings.interface.language;',
 'agent.profile.set_language=({language}) => agent.settings.interface.language=language;',
 'agent.profile.update_model=({patch,voice,image_mode})=>{Object.assign(agent.settings.model,patch||{});Object.assign(agent.settings.tts,voice||{});return {config:agent.settings,restart_required:false};};',
@@ -25,6 +26,8 @@ test('visual settings QA: every section, light/dark, narrow view and dropdown', 
     const defects=[];
     const stats=[];
     const size=async(width,height)=>{await chat.command('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});await wait('innerWidth==='+width,'viewport resized');};
+    // Wait for the scroll event before opening a menu which dismisses on scroll.
+    const centerControl=selector=>run('new Promise(resolve=>{document.querySelector('+JSON.stringify(selector)+').scrollIntoView({block:"center"});requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))})');
     const shot=async(name)=>{if(!output)return;const png=await chat.command('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(path.join(output,name+'.png'),Buffer.from(png.data,'base64'));};
     const home=async()=>{if(!await run('!!document.querySelector(".settings-nav-item[data-section]")')){await click('button.settings-home-button');await wait('!!document.querySelector(".settings-nav-item[data-section]")','settings overview');}await run('document.querySelector(".settings-content").scrollTop=0');};
     const select=async id=>{await home();await click('.settings-nav-item[data-section='+JSON.stringify(id)+']');await wait(`!!document.querySelector('#settings-${id}.active')`,'page '+id);await run('document.querySelector(".settings-content").scrollTop=0');await delay(100);};
@@ -48,18 +51,38 @@ test('visual settings QA: every section, light/dark, narrow view and dropdown', 
     const theme=async name=>{await widget.evaluate(`window.veraDesktop.send('theme-updated',${JSON.stringify(name)});true`);await wait('document.documentElement.dataset.veraTheme==='+JSON.stringify(name),'theme');};
     if(output)await fs.mkdir(output,{recursive:true});
     await size(1240,850);await wait('!!document.querySelector(\'button[title="Настройки"]\')','settings button');await click('button[title="Настройки"]');
-    await wait('!!document.querySelector(".settings-content") && document.querySelectorAll(".settings-nav-item[data-section]").length>=7','settings mounted');
+    await wait('!!document.querySelector(".settings-content") && document.querySelectorAll(".settings-nav-item[data-section]").length===6','settings mounted');
     const ids=await run('[...document.querySelectorAll(".settings-nav-item[data-section]")].map(e=>e.dataset.section)');
     for(const mode of ['obsidian','sakura']){
         await theme(mode);await home();verify(mode+'-overview',await geometry());await shot(mode+'-overview');
+        assert.ok(await run('Math.abs(document.querySelector(".settings-search").getBoundingClientRect().top-document.querySelector(".settings-intro h2").getBoundingClientRect().top)<12'));
+        await click('.sidebar-schedule');
+        await wait('!!document.querySelector(".settings-add-button:enabled")','schedule ready');
+        await delay(250);await shot(mode+'-schedule');
+        await click('.settings-add-button');
+        await shot(mode+'-editor');
+        await click('.schedule-options button:last-child');
+        await shot(mode+'-templates');
+        await size(430,650);
+        assert.ok(await run('document.querySelector(".schedule-drawer").scrollWidth<=innerWidth+1'));
+        await shot(mode+'-templates-narrow');
+        await chat.command('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+        await wait('!document.querySelector(".schedule-drawer") && !!document.querySelector(".schedule-page")','escape closes editor only');
+        await size(1240,850);
+        await click('.settings-add-button');
+        await click('.schedule-drawer header button');
+        await click('.sidebar-settings');
+        await wait('!!document.querySelector(".settings-home-row")','overview');
         for(const id of ids){
-            await select(id);let g=await geometry();verify(mode+'-'+id,g);await shot(mode+'-'+id+'-top');
+            await select(id);
+            if(id==='memory') await wait('document.querySelector(".memory-map-node.root")?.textContent.includes("42") && document.querySelector(".mg-profile-card")?.textContent.includes("музыка")','legacy numeric and structured profile renders');
+            let g=await geometry();verify(mode+'-'+id,g);await shot(mode+'-'+id+'-top');
             if(id==='model'){
                 // Advanced generation / runtime / system-prompt fields must be reviewed too.
                 await run('[...document.querySelectorAll("#settings-model.active details")].forEach(e=>e.open=true)');
                 await delay(120);g=await geometry();verify(mode+'-model-expanded',g);await shot(mode+'-model-expanded-top');
             }
-            if(id==='voice'||id==='model'||id==='automation'){
+            if(id==='voice'||id==='model'){
                 const step=Math.max(100,g.viewport-155);
                 let old=-1;
                 for(let pos=step,index=1;index<=8;pos+=step,index++){
@@ -74,7 +97,7 @@ test('visual settings QA: every section, light/dark, narrow view and dropdown', 
         const audio=await run('!!document.querySelector("#settings-voice .audio-device-menu [role=combobox]")');
         if(audio){
             const menu='#settings-voice .audio-device-menu [role=combobox]';
-            await run('document.querySelector('+JSON.stringify(menu)+').scrollIntoView({block:"center"})');
+            await centerControl(menu);
             await click(menu);await wait('!!document.querySelector(".settings-control-popup")','voice popup');
             await shot(mode+'-voice-popup');
             const b=await run('(()=>{const p=document.querySelector(".settings-control-popup"),r=p.getBoundingClientRect();return {x:r.x,y:r.y,right:r.right,bottom:r.bottom,scroll:p.scrollWidth,width:p.clientWidth}})()');
@@ -93,7 +116,7 @@ test('visual settings QA: every section, light/dark, narrow view and dropdown', 
     await select('voice');verify('xs-voice',await geometry());await shot('xs-voice');
     if(await run('!!document.querySelector("#settings-voice .audio-device-menu [role=combobox]")')){
         const selector='#settings-voice .audio-device-menu [role=combobox]';
-        await run('document.querySelector('+JSON.stringify(selector)+').scrollIntoView({block:"center"})');
+        await centerControl(selector);
         await click(selector);await wait('!!document.querySelector(".settings-control-popup")','narrow device dropdown');
         await shot('xs-voice-popup');
         const b=await run('(()=>{const p=document.querySelector(".settings-control-popup"),r=p.getBoundingClientRect();return {x:r.x,y:r.y,right:r.right,bottom:r.bottom,scroll:p.scrollWidth,width:p.clientWidth}})()');

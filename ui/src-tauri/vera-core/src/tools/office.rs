@@ -12,6 +12,10 @@ const SHEET: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const PPT: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 const DRAW: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
+mod deck;
+mod docx_report;
+pub(super) use deck::grounded_chart;
+
 type Package = Vec<(String, String)>;
 
 #[derive(Deserialize)]
@@ -43,40 +47,21 @@ struct Workbook {
     sheet_name: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Deck {
-    slides: Vec<Slide>,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    subtitle: String,
-    #[serde(default)]
-    theme: String,
-    #[serde(default)]
-    sources: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Slide {
-    title: String,
-    #[serde(default)]
-    content: String,
-    #[serde(default)]
-    bullets: Vec<String>,
-    #[serde(default)]
-    visual: String,
-}
-
-fn valid_text(text: &str) -> bool {
+pub(super) fn valid_text(text: &str) -> bool {
     text.chars().all(|ch| {
         matches!(ch, '\t' | '\r' | '\n')
             || !ch.is_control() && !matches!(ch, '\u{fffe}' | '\u{ffff}')
     })
 }
 
-pub(super) fn write(format: Format, body: &str, structured: bool, report: bool) -> Option<Vec<u8>> {
+pub(super) fn write(
+    format: Format,
+    body: &str,
+    structured: bool,
+    report: bool,
+    workspace: &std::path::Path,
+    user: &str,
+) -> Option<Vec<u8>> {
     if !valid_text(body) {
         return None;
     }
@@ -95,17 +80,28 @@ pub(super) fn write(format: Format, body: &str, structured: bool, report: bool) 
         (Format::Docx, false) => document(body, "", "", report),
         (Format::Xlsx, true) => workbook(serde_json::from_str(body).ok()?)?,
         (Format::Xlsx, false) => workbook(parse_table(body))?,
-        (Format::Pptx, true) => presentation(prepare_deck(serde_json::from_str(body).ok()?)?)?,
-        (Format::Pptx, false) => presentation(parse_deck(body))?,
+        (Format::Pptx, _) => return deck::write(body, structured, workspace, user, report),
         (Format::Pdf | Format::Doc, _) => return None,
     };
+    pack(package, Vec::new())
+}
+
+fn pack(package: Package, binary: Vec<(String, Vec<u8>)>) -> Option<Vec<u8>> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for (name, body) in package {
         zip.start_file(name, options).ok()?;
         zip.write_all(body.as_bytes()).ok()?;
     }
+    for (name, bytes) in binary {
+        zip.start_file(name, options).ok()?;
+        zip.write_all(&bytes).ok()?;
+    }
     Some(zip.finish().ok()?.into_inner())
+}
+
+pub(super) fn empty_xlsx_parts() -> Vec<(String, String)> {
+    package("xl/workbook.xml", "spreadsheetml.sheet.main", &[])
 }
 
 fn package(main_name: &str, main: &str, extras: &[(&str, &str)]) -> Package {
@@ -155,13 +151,27 @@ fn document(body: &str, title: &str, author: &str, report: bool) -> Package {
     let path = "word/document.xml";
     let mut files = package(path, "wordprocessingml.document.main", &[]);
     core_properties(&mut files, title, author);
-    let mut xml = format!(r#"<w:document xmlns:w="{WORD}"><w:body>"#);
+    let mut xml = format!(r#"<w:document xmlns:w="{WORD}" xmlns:r="{REL}"><w:body>"#);
     if !title.is_empty() {
         xml.push_str(&format!(r#"<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="36"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#, escape(title)));
     }
-    for line in body.lines() {
+    let lines:Vec<_>=body.lines().collect();
+    let mut at=0;
+    let mut source_links=docx_report::Sources::default();
+    let mut bibliography=false;
+    while at<lines.len() {
+        let line=lines[at];at+=1;
         if report {
             let line = line.trim();
+            if line.starts_with('|') {
+                let consumed=docx_report::table(&lines[at-1..],&mut xml);
+                if consumed>0 {at+=consumed-1;continue;}
+            }
+            if line.starts_with('#') {
+                let heading=line.trim_start_matches('#').trim();
+                bibliography=heading.eq_ignore_ascii_case("Sources")||heading=="Источники"||heading.eq_ignore_ascii_case("References");
+            }
+            if bibliography && source_links.paragraph(line,&mut xml) {continue;}
             if line.is_empty() {
                 continue;
             }
@@ -192,6 +202,7 @@ fn document(body: &str, title: &str, author: &str, report: bool) -> Package {
             escape(line)
         ));
     }
+    source_links.finish(&mut files);
     xml.push_str("</w:body></w:document>");
     files.push((path.into(), xml));
     files
@@ -300,278 +311,5 @@ fn inline_cell(text: &str, style: &str) -> String {
     format!(
         r#"<c t="inlineStr"{style}><is><t xml:space="preserve">{}</t></is></c>"#,
         escape(text)
-    )
-}
-
-fn parse_deck(body: &str) -> Deck {
-    let mut slides = Vec::<Slide>::new();
-    for line in body.lines().filter(|line| !line.trim().is_empty()) {
-        let title = line
-            .trim()
-            .strip_prefix("# ")
-            .or_else(|| line.trim().strip_prefix("## "));
-        if title.is_some() || slides.is_empty() {
-            slides.push(Slide {
-                title: title.unwrap_or(line).into(),
-                content: String::new(),
-                bullets: Vec::new(),
-                visual: String::new(),
-            });
-        } else if let Some(slide) = slides.last_mut() {
-            slide.bullets.push(line.into());
-        }
-    }
-    Deck {
-        slides,
-        title: String::new(),
-        subtitle: String::new(),
-        theme: String::new(),
-        sources: Vec::new(),
-    }
-}
-
-fn prepare_deck(mut deck: Deck) -> Option<Deck> {
-    if deck.sources.len() > 12
-        || !deck
-            .sources
-            .iter()
-            .all(|source| valid_text(source) && source.chars().count() <= 300)
-        || !valid_text(&deck.title)
-        || !valid_text(&deck.subtitle)
-    {
-        return None;
-    }
-    if !deck.title.is_empty() {
-        deck.slides.insert(
-            0,
-            Slide {
-                title: deck.title.clone(),
-                content: std::mem::take(&mut deck.subtitle),
-                bullets: Vec::new(),
-                visual: "cover".into(),
-            },
-        );
-    } else if !deck.subtitle.is_empty() {
-        return None;
-    }
-    if !deck.sources.is_empty() {
-        deck.slides.push(Slide {
-            title: "Источники".into(),
-            content: String::new(),
-            bullets: std::mem::take(&mut deck.sources),
-            visual: String::new(),
-        });
-    }
-    Some(deck)
-}
-
-fn presentation(deck: Deck) -> Option<Package> {
-    let slides = deck.slides;
-    if slides.is_empty()
-        || slides.len() > 12
-        || slides.iter().any(|slide| {
-            slide.title.trim().is_empty()
-                || !valid_text(&slide.title)
-                || !valid_text(&slide.content)
-                || slide.bullets.iter().any(|bullet| !valid_text(bullet))
-        })
-    {
-        return None;
-    }
-    let palette = Palette::from_name(&deck.theme)?;
-    let main = "ppt/presentation.xml";
-    let master = "ppt/slideMasters/slideMaster1.xml";
-    let layout = "ppt/slideLayouts/slideLayout1.xml";
-    let theme = "ppt/theme/theme1.xml";
-    let names: Vec<_> = (1..=slides.len())
-        .map(|index| format!("ppt/slides/slide{index}.xml"))
-        .collect();
-    let mut entries = vec![
-        (master, "presentationml.slideMaster"),
-        (layout, "presentationml.slideLayout"),
-        (theme, "theme"),
-    ];
-    entries.extend(
-        names
-            .iter()
-            .map(|name| (name.as_str(), "presentationml.slide")),
-    );
-    let mut files = package(main, "presentationml.presentation.main", &entries);
-    core_properties(&mut files, &deck.title, "");
-    let mut ids = String::new();
-    for index in 1..=slides.len() {
-        ids.push_str(&format!(
-            r#"<p:sldId id="{}" r:id="rId{}"/>"#,
-            255 + index,
-            index + 1
-        ));
-    }
-    files.push((main.into(), format!(r#"<p:presentation xmlns:p="{PPT}" xmlns:r="{REL}"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>{ids}</p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>"#)));
-    let targets: Vec<_> = names
-        .iter()
-        .map(|name| name.trim_start_matches("ppt/"))
-        .collect();
-    files.push((
-        "ppt/_rels/presentation.xml.rels".into(),
-        relationships(
-            std::iter::once((1, "slideMaster", "slideMasters/slideMaster1.xml")).chain(
-                targets
-                    .iter()
-                    .enumerate()
-                    .map(|(index, path)| (index + 2, "slide", *path)),
-            ),
-        ),
-    ));
-    let tree = r#"<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>"#;
-    let color_map = r#"<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>"#;
-    files.push((master.into(), format!(r#"<p:sldMaster xmlns:p="{PPT}" xmlns:r="{REL}"><p:cSld><p:spTree>{tree}</p:spTree></p:cSld>{color_map}<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst></p:sldMaster>"#)));
-    files.push((
-        "ppt/slideMasters/_rels/slideMaster1.xml.rels".into(),
-        relationships([
-            (1, "slideLayout", "../slideLayouts/slideLayout1.xml"),
-            (2, "theme", "../theme/theme1.xml"),
-        ]),
-    ));
-    files.push((layout.into(), format!(r#"<p:sldLayout xmlns:p="{PPT}" type="blank"><p:cSld><p:spTree>{tree}</p:spTree></p:cSld></p:sldLayout>"#)));
-    files.push((
-        "ppt/slideLayouts/_rels/slideLayout1.xml.rels".into(),
-        relationships([(1, "slideMaster", "../slideMasters/slideMaster1.xml")]),
-    ));
-    files.push((theme.into(), slide_theme(&palette)));
-    for (offset, slide) in slides.into_iter().enumerate() {
-        let number = offset + 1;
-        let cover = slide.visual == "cover";
-        let heading_bounds = if cover {
-            [600000, 1440000, 10900000, 1750000]
-        } else {
-            [600000, 420000, 10900000, 960000]
-        };
-        let heading = slide_text(
-            2,
-            heading_bounds,
-            if cover { 4200 } else { 3000 },
-            palette.accent,
-            [slide.title.as_str()].into_iter(),
-        );
-        let lines: Vec<_> = slide
-            .content
-            .lines()
-            .chain(slide.bullets.iter().map(String::as_str))
-            .collect();
-        let body = match slide.visual.as_str() {
-            "comparison" | "numbers" if lines.len() > 1 => {
-                let midpoint = lines.len().div_ceil(2);
-                let (left, right) = lines.split_at(midpoint);
-                slide_text(
-                    3,
-                    [600000, 1570000, 5000000, 4780000],
-                    1900,
-                    palette.ink,
-                    left.iter().copied(),
-                ) + &slide_text(
-                    4,
-                    [6400000, 1570000, 5000000, 4780000],
-                    1900,
-                    palette.ink,
-                    right.iter().copied(),
-                )
-            }
-            _ => slide_text(
-                3,
-                [
-                    600000,
-                    if cover { 3300000 } else { 1570000 },
-                    10900000,
-                    if cover { 2400000 } else { 4780000 },
-                ],
-                1900,
-                palette.ink,
-                lines.into_iter(),
-            ),
-        };
-        let background = palette.background;
-        files.push((names[offset].clone(), format!(r#"<p:sld xmlns:p="{PPT}" xmlns:a="{DRAW}"><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="{background}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree>{tree}{heading}{body}</p:spTree></p:cSld></p:sld>"#)));
-        files.push((
-            format!("ppt/slides/_rels/slide{number}.xml.rels"),
-            relationships([(1, "slideLayout", "../slideLayouts/slideLayout1.xml")]),
-        ));
-    }
-    Some(files)
-}
-
-fn slide_text<'a>(
-    id: u32,
-    [x, y, width, height]: [u32; 4],
-    size: u32,
-    color: &str,
-    lines: impl Iterator<Item = &'a str>,
-) -> String {
-    let mut xml = format!(
-        r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="Text {id}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{width}" cy="{height}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>"#
-    );
-    let mut lines = lines.peekable();
-    if lines.peek().is_none() {
-        xml.push_str("<a:p/>");
-    }
-    for line in lines {
-        xml.push_str(&format!(
-            r#"<a:p><a:r><a:rPr sz="{size}"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill></a:rPr><a:t>{}</a:t></a:r></a:p>"#,
-            escape(line)
-        ));
-    }
-    xml.push_str("</p:txBody></p:sp>");
-    xml
-}
-
-struct Palette {
-    background: &'static str,
-    ink: &'static str,
-    accent: &'static str,
-}
-
-impl Palette {
-    fn from_name(name: &str) -> Option<Self> {
-        let (background, ink, accent) = match name {
-            "" | "auto" | "ocean" | "white" | "light_blue" => ("F5F8FC", "122033", "177DDC"),
-            "midnight" => ("101724", "F7FAFF", "65C4FF"),
-            "forest" | "mint" => ("F5F7F2", "183126", "23856D"),
-            "violet" | "lavender" => ("F8F6FC", "231C35", "7657D6"),
-            "sand" | "beige" => ("FBF7EF", "30271F", "D56B3F"),
-            _ => return None,
-        };
-        Some(Self {
-            background,
-            ink,
-            accent,
-        })
-    }
-}
-
-fn slide_theme(palette: &Palette) -> String {
-    let mut colors = String::new();
-    for (role, color) in [
-        ("dk1", "111111"),
-        ("lt1", "FFFFFF"),
-        ("dk2", "263348"),
-        ("lt2", "F2F4F7"),
-        ("accent1", palette.accent),
-        ("accent2", "8A5E44"),
-        ("accent3", "457963"),
-        ("accent4", "73578A"),
-        ("accent5", "B77924"),
-        ("accent6", "5B6A81"),
-        ("hlink", "1450A0"),
-        ("folHlink", "634685"),
-    ] {
-        colors.push_str(&format!(
-            r#"<a:{role}><a:srgbClr val="{color}"/></a:{role}>"#
-        ));
-    }
-    let fonts = r#"<a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/>"#;
-    let fill = r#"<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>"#;
-    let line = format!("<a:ln>{fill}</a:ln>");
-    let effect = "<a:effectStyle><a:effectLst/></a:effectStyle>";
-    format!(
-        r#"<a:theme xmlns:a="{DRAW}" name="Vera"><a:themeElements><a:clrScheme name="Vera">{colors}</a:clrScheme><a:fontScheme name="Arial"><a:majorFont>{fonts}</a:majorFont><a:minorFont>{fonts}</a:minorFont></a:fontScheme><a:fmtScheme name="Vera"><a:fillStyleLst>{fill}{fill}{fill}</a:fillStyleLst><a:lnStyleLst>{line}{line}{line}</a:lnStyleLst><a:effectStyleLst>{effect}{effect}{effect}</a:effectStyleLst><a:bgFillStyleLst>{fill}{fill}{fill}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>"#
     )
 }

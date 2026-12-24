@@ -1,11 +1,12 @@
 import { tr, fmt } from "../services/i18n";
 import { useMemo, useState } from 'react';
 import { VeraWordmark } from './VeraWordmark';
-import { Archive, Settings, PanelLeft, Plus, BookOpen, FileStack, MoreHorizontal, Pin, Search, StickyNote, Trash2 } from 'lucide-react';
+import { Clock, Archive, Settings, PanelLeft, Plus, BookOpen, FileStack, MoreHorizontal, Pin, Search, StickyNote, Trash2 } from 'lucide-react';
 import type { SessionRecord } from '../services/sessionService';
 
 interface SessionSidebarProps {
   onHide: () => void;
+  onSchedule: () => void;
   onSettings: () => void;
   settingsDisabled: boolean;
   sessions: SessionRecord[];
@@ -34,7 +35,7 @@ function formatAge(timestamp: number): string {
 }
 
 export function SessionSidebar({
-  onHide, onSettings, settingsDisabled,
+  onHide, onSchedule, onSettings, settingsDisabled,
   sessions,
   activeSessionId,
   workingSessionIds,
@@ -119,16 +120,16 @@ export function SessionSidebar({
     <aside className="session-sidebar no-drag-region">
       <div className="session-sidebar-top drag-region">
         <VeraWordmark />
+        <button className="session-icon-button no-drag-region sidebar-search-button" onClick={() => {setSearchOpen(!searchOpen); setQuery('');}}
+          aria-expanded={searchOpen} title={tr("Поиск сессий")} aria-label={tr("Поиск сессий")}>
+          <Search size={17} />
+        </button>
         <button className="session-icon-button no-drag-region" onClick={onHide} title={tr("Скрыть сессии")} aria-label={tr("Скрыть сессии")}>
-          <PanelLeft size={15} />
+          <PanelLeft size={17} />
         </button>
       </div>
       <button className={`session-nav-item session-new-button ${!activeSessionId && !archiveMode && !activeSection ? 'active' : ''}`} onClick={onNew}>
         <Plus size={16} /> {tr("Новая сессия")}
-      </button>
-      <button className="session-nav-item" onClick={() => {setSearchOpen(!searchOpen); setQuery('');}}
-        aria-expanded={searchOpen} title={tr("Поиск сессий")}>
-        <Search size={15} /> {tr("Поиск")}
       </button>
       {searchOpen && (
         <label className="session-search">
@@ -136,14 +137,6 @@ export function SessionSidebar({
             onKeyDown={event => { if (event.key === 'Escape') {event.stopPropagation(); setSearchOpen(false); setQuery('');} }} />
         </label>
       )}
-      <button
-        className={`session-nav-item ${archiveMode ? 'active' : ''}`}
-        type="button"
-        onClick={() => onArchiveModeChange(!archiveMode)}
-      >
-        <Archive size={17} /> {archiveMode ? tr("Активные") : tr("Архив")}
-      </button>
-
       {onSkills && <button
         className={`session-nav-item ${activeSection === 'skills' ? 'active' : ''}`}
         type="button"
@@ -166,6 +159,9 @@ export function SessionSidebar({
         <StickyNote size={17} /> {tr("Заметки")}
       </button>
 
+      <button type="button" className="session-nav-item sidebar-schedule" disabled={settingsDisabled} onClick={onSchedule}>
+        <Clock size={17} /> {tr("Регулярные задачи", "Scheduled tasks")}
+      </button>
       <div className="session-list">
         {!archiveMode && pinnedSessions.length > 0 && (
           <>
@@ -181,6 +177,14 @@ export function SessionSidebar({
           <div className="session-empty">{query ? tr("Сессии не найдены") : archiveMode ? tr("Архив пуст") : tr("Здесь появятся ваши диалоги")}</div>
         )}
       </div>
+      <button
+        className={`session-nav-item ${archiveMode ? 'active' : ''}`}
+        type="button"
+        onClick={() => onArchiveModeChange(!archiveMode)}
+      >
+        <Archive size={17} /> {archiveMode ? tr("Активные") : tr("Архив")}
+      </button>
+
       <button className="session-nav-item sidebar-settings" onClick={onSettings} disabled={settingsDisabled}
         title={tr("Настройки")} aria-label={tr("Настройки")}>
         <Settings size={16} /> {tr("Настройки")}

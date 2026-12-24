@@ -1,40 +1,46 @@
-import { BookOpen, CalendarClock, ChevronRight, Cpu, MessageSquare, Mic, Palette, Search, Settings2, X } from 'lucide-react';
+import { ChevronRight, Search, X } from 'lucide-react';
+import { SettingsGlyph, type SettingsSection } from './SettingsGlyph';
 import { useEffect, useRef, useState } from 'react';
 import { useVeraLocale } from '../services/i18n';
 import './SettingsWorkspace.css';
 
 type Translate = (ru: string, en?: string) => string;
 
-export function settingsCatalog(t: Translate) {
+type Section = {
+    id: SettingsSection;
+    label: string;
+    description: string;
+    entries: { label: string; target: string; aliases: string }[];
+};
+
+export function settingsCatalog(t: Translate): { label: string; sections: Section[] }[] {
     return [
         { label: t('Приложение', 'Application'), sections: [
-            { id: 'appearance', icon: Palette, label: t('Оформление', 'Appearance'), description: t('Цвета, язык и оформление рабочего пространства.', 'Colors, language and workspace appearance.'),
+            { id: 'appearance', label: t('Оформление', 'Appearance'), description: t('Цвета, язык и оформление рабочего пространства.', 'Colors, language and workspace appearance.'),
                 entries: [{ label: t('Цветовая тема', 'Color theme'), target: 'settings-themes', aliases: 'skin colours dark светлая тёмная сакура' },
                     { label: t('Язык интерфейса', 'Interface language'), target: 'settings-language', aliases: 'locale русский english' }] },
-            { id: 'chat', icon: MessageSquare, label: t('Чат', 'Chat'), description: t('Читаемость сообщений и отображение работы Веры.', 'Message readability and agent activity display.'),
+            { id: 'chat', label: t('Чат', 'Chat'), description: t('Читаемость сообщений и отображение работы Веры.', 'Message readability and agent activity display.'),
                 entries: [{ label: t('Размер текста', 'Text size'), target: 'settings-chat-font', aliases: 'шрифт масштаб font typography zoom' },
                     { label: t('Плотность сообщений', 'Message density'), target: 'settings-chat-density', aliases: 'compact компактный spacing' },
                     { label: t('Показывать логи при запуске', 'Show logs on startup'), target: 'settings-chat-logs', aliases: 'logs debug trace инструмент tool терминал' }] },
-            { id: 'general', icon: Settings2, label: t('Общие', 'General'), description: t('Поведение мини-Веры на рабочем столе.', 'Mini-Vera behavior on your desktop.'),
+            { id: 'general', label: t('Общие', 'General'), description: t('Поведение мини-Веры на рабочем столе.', 'Mini-Vera behavior on your desktop.'),
                 entries: [{ label: t('Плавающий виджет и автономность', 'Floating widget and autonomy'), target: 'settings-general', aliases: 'pet анимация мини-вера' },
                     { label: t('Общие настройки виджета', 'Widget settings'), target: 'settings-general', aliases: 'виджет widget' }] },
         ]},
         { label: t('Агент', 'Agent'), sections: [
-            { id: 'model', icon: Cpu, label: t('Модель', 'Model'), description: t('Локальные ресурсы, контекст, генерация и системные инструкции.', 'Local resources, context, generation and system instructions.'),
+            { id: 'model', label: t('Модель', 'Model'), description: t('Локальные ресурсы, контекст, генерация и системные инструкции.', 'Local resources, context, generation and system instructions.'),
                 entries: [{ label: t('Профиль ресурсов и контекст', 'Resource profile and context'), target: 'settings-model', aliases: 'экономный balanced context ctx память ram' },
                     { label: t('Изображения и OCR', 'Images and OCR'), target: 'settings-vision', aliases: 'mmproj vision projector' },
                     { label: t('Графический ускоритель и GPU', 'Acceleration and GPU'), target: 'settings-acceleration', aliases: 'cuda vulkan cpu видеокарта offload' },
                     { label: t('Параметры генерации', 'Generation parameters'), target: 'settings-generation', aliases: 'temperature top_p top-p top-k top_k min-p min_p max_tokens repeat_penalty лимит токенов температура повтор' },
                     { label: t('Системный промпт', 'System prompt'), target: 'settings-prompt', aliases: 'инструкции instructions personality' }] },
-            { id: 'voice', icon: Mic, label: t('Голос', 'Voice'), description: t('Микрофон, распознавание речи, синтез и громкость.', 'Microphone, speech recognition, synthesis and volume.'),
+            { id: 'voice', label: t('Голос', 'Voice'), description: t('Микрофон, распознавание речи, синтез и громкость.', 'Microphone, speech recognition, synthesis and volume.'),
                 entries: [{ label: t('Микрофон и распознавание', 'Microphone and recognition'), target: 'settings-voice-input', aliases: 'mic audio microphone' },
                     { label: t('Голосовое обращение и ожидание фразы', 'Wake word and speech timeout'), target: 'settings-voice-activation', aliases: 'activation имя пауза' },
                     { label: t('Устройство вывода', 'Output device'), target: 'settings-voice-output', aliases: 'speaker звук audio' },
                     { label: t('Озвучивание, громкость и скорость', 'Speech, volume and speed'), target: 'settings-tts', aliases: 'tts synthesis Supertonic качество' }] },
-            { id: 'memory', icon: BookOpen, label: t('Память', 'Memory'), description: t('Профиль, сохранённые факты и карта связей.', 'Profile, remembered facts and the memory graph.'),
+            { id: 'memory', label: t('Память', 'Memory'), description: t('Профиль, сохранённые факты и карта связей.', 'Profile, remembered facts and the memory graph.'),
                 entries: [{ label: t('Профиль и сохранённые факты', 'Profile and remembered facts'), target: 'settings-memory', aliases: 'memory граф поиск' }] },
-            { id: 'automation', icon: CalendarClock, label: t('Автоматизация', 'Automation'), description: t('Повторяющиеся задачи и напоминания, выполняемые по расписанию.', 'Recurring tasks and reminders run on a schedule.'),
-                entries: [{ label: t('Периодические задачи', 'Scheduled tasks'), target: 'settings-automation', aliases: 'routine cron heartbeat schedule расписание напомни' }] },
         ]},
     ];
 }
@@ -46,10 +52,10 @@ export function SettingsHome({ onSelect }: { onSelect: (id: string, target?: str
         {groups.map(group => <section key={group.label} className="settings-home-group">
             <h3>{group.label}</h3>
             <div className="settings-page-card">
-                {group.sections.map(({ id, icon: Icon, label, description }) =>
+                {group.sections.map(({ id, label, description }) =>
                     <button key={id} type="button" className="settings-nav-item settings-home-row" data-section={id}
                         aria-label={label} onClick={() => onSelect(id)}>
-                        <span className="settings-home-icon"><Icon size={20} strokeWidth={1.6} aria-hidden="true"/></span>
+                        <span className="settings-home-icon"><SettingsGlyph section={id}/></span>
                         <span className="settings-row-copy"><strong>{label}</strong><small>{description}</small></span>
                         <ChevronRight className="settings-home-chevron" size={17} aria-hidden="true"/>
                     </button>)}
@@ -66,6 +72,17 @@ export function SettingsSearch({ onSelect, localModel }: {
     const [query, setQuery] = useState('');
     const search = useRef<HTMLInputElement>(null);
     const shell = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        const focusSearch = (event: KeyboardEvent) => {
+            if (event.ctrlKey && event.code === 'KeyK' && !event.altKey && !event.shiftKey) {
+                event.preventDefault();
+                search.current?.scrollIntoView({block:"center"});
+                search.current?.select();
+            }
+        };
+        document.addEventListener('keydown', focusSearch);
+        return () => document.removeEventListener('keydown', focusSearch);
+    }, []);
     const groups = settingsCatalog(t);
     const words = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
     const results = words.length ? groups.flatMap(group => group.sections.flatMap(section =>
@@ -99,6 +116,7 @@ export function SettingsSearch({ onSelect, localModel }: {
                         setQuery('');
                     }
                 }}/>
+            {!query && <kbd aria-hidden="true">Ctrl K</kbd>}
             {query && <button type="button" className="settings-search-clear" aria-label={t('Очистить поиск', 'Clear search')}
                 onClick={() => { setQuery(''); search.current?.focus(); }}><X size={14}/></button>}
         </div>

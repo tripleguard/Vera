@@ -1,4 +1,5 @@
 mod currency;
+pub(crate) mod digest;
 pub(crate) mod facts;
 mod html;
 mod http;
