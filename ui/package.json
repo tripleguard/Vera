@@ -4,12 +4,15 @@
   "author": "TripleGuard",
   "version": "1.1.3",
   "scripts": {
+    "prestart": "node ../scripts/check_vite.cjs",
+    "predev": "node ../scripts/check_vite.cjs",
+    "security:update": "npm install --save-dev \"vite@^8.3.7\" && npm audit fix --include=dev && npm audit --include=dev",
     "dev": "vite",
     "prepare:conpty": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/prepare_conpty.ps1",
     "test": "npm run prepare:conpty && cargo test --profile smoke --locked --manifest-path src-tauri/Cargo.toml",
     "test:terminal": "npm run prepare:conpty && cargo test --profile smoke --locked --manifest-path src-tauri/Cargo.toml terminal::tests",
-    "test:renderer": "npm run build:renderer && npm run prepare:conpty && cargo build --profile smoke --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features custom-protocol,desktop-smoke,rust-chat && node ../scripts/run_native_tests.cjs tests/native-renderer.test.cjs tests/renderer-tool-results.smoke.cjs tests/performance-renderer.smoke.cjs tests/session-history.smoke.cjs tests/thinking-card.smoke.cjs tests/browser.smoke.cjs tests/settings-workspace.smoke.cjs tests/localization.smoke.cjs tests/settings-controls.smoke.cjs tests/settings-visual-qa.smoke.cjs",
-    "test:rust-chat": "npm run build:renderer && npm run prepare:conpty && cargo test --profile smoke --locked --manifest-path src-tauri/Cargo.toml -p vera-core && cargo build --profile smoke --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features custom-protocol,desktop-smoke,rust-chat && node ../scripts/run_native_tests.cjs tests/rust-chat.smoke.cjs tests/localization-speech.smoke.cjs",
+    "test:renderer": "npm run build:renderer && npm run prepare:conpty && cargo build --profile smoke --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features custom-protocol,desktop-smoke,rust-chat && node ../scripts/run_native_tests.cjs tests/native-renderer.test.cjs tests/workspace-folder-picker.smoke.cjs tests/renderer-tool-results.smoke.cjs tests/performance-renderer.smoke.cjs tests/session-history.smoke.cjs tests/thinking-card.smoke.cjs tests/browser.smoke.cjs tests/settings-workspace.smoke.cjs tests/localization.smoke.cjs tests/settings-controls.smoke.cjs tests/settings-visual-qa.smoke.cjs",
+    "test:rust-chat": "npm run build:renderer && npm run prepare:conpty && cargo test --profile smoke --locked --manifest-path src-tauri/Cargo.toml -p vera-core && cargo build --profile smoke --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features custom-protocol,desktop-smoke,rust-chat && node ../scripts/run_native_tests.cjs tests/rust-chat.smoke.cjs tests/localization-speech.smoke.cjs tests/context-meter.smoke.cjs tests/message-rewind.smoke.cjs tests/automations.smoke.cjs",
     "build": "npm run build:renderer",
     "build:renderer": "tsc && vite build",
     "build:app": "npm run build:renderer && npm run prepare:conpty && powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/build_rust_app.ps1",
@@ -34,6 +37,6 @@
     "postcss": "^8.5.15",
     "tailwindcss": "^3.4.19",
     "typescript": "^5.0.2",
-    "vite": "^8.0.16"
+    "vite": "^8.4.6"
   }
 }

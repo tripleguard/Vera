@@ -1,13 +1,13 @@
 import { tr } from "./i18n";
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { configureRustChat } from './agentTransport';
+import { configureRustChat, WORKSPACE_DIRECTORY_STORAGE_KEY } from './agentTransport';
 
 const windowActions = new Set(['toggle-chat', 'get-widget-visibility', 'set-widget-visibility', 'theme-updated', 'start-dragging',
     'widget-state', 'widget-run', 'widget-roam', 'widget-stop', 'get-widget-autonomy', 'set-widget-autonomy',
     'widget-quick-action', 'widget-gaze', 'widget-music-playing', 'widget-cancel-roam', 'take-widget-actions']);
 const chatActions = new Set(['minimize-chat', 'toggle-chat-fullscreen', 'quit-app', 'restart-app', 'window-state', 'runtime-update-status']);
-const fileActions = new Set(['workspace-select-directory', 'workspace-list-directory', 'workspace-create-file', 'workspace-open-file', 'workspace-reveal-item', 'projects-list', 'projects-trash', 'open-external-url', 'clipboard-write-image']);
+const fileActions = new Set(['workspace-list-drives', 'workspace-parent-folder', 'workspace-confirm-folder', 'workspace-list-directory', 'workspace-create-file', 'workspace-open-file', 'workspace-reveal-item', 'projects-list', 'projects-trash', 'open-external-url', 'clipboard-write-image']);
 const terminalActions = new Set(['terminal-input', 'terminal-resize', 'terminal-ack', 'terminal-clear', 'terminal-stop']);
 const events = new Set(['theme-changed', 'widget-visibility-changed', 'window-state-changed',
     'widget-motion', 'widget-drag-motion', 'widget-state', 'widget-reaction', 'widget-autonomy-changed', 'mini-actions-ready', 'runtime-update']);
@@ -85,7 +85,7 @@ export async function initDesktop(): Promise<void> {
             if (unlisten) void unlisten.then(fn => fn()).catch(error => console.error(event, error));
         },
         openExternal: url => call('open-external-url', url),
-        startTerminal: (size, callback) => invoke('terminal_start', { id: ++terminalId, size, output: new Channel(callback) }),
+        startTerminal: (size, callback) => invoke('terminal_start', { id: ++terminalId, size, directory: localStorage.getItem(WORKSPACE_DIRECTORY_STORAGE_KEY) || null, output: new Channel(callback) }),
     };
     document.addEventListener('mousedown', event => {
         if (event.button !== 0 || !(event.target instanceof Element)) return;

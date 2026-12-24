@@ -18,7 +18,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 use tauri::{ipc::Response, AppHandle, Manager, Url, Webview, WebviewWindow};
-use tauri_plugin_dialog::DialogExt;
+pub(crate) mod folder_browser;
 use tauri_plugin_opener::OpenerExt;
 
 const MAX_FILE: usize = 20 * 1024 * 1024;
@@ -27,7 +27,9 @@ const MAX_IMPORT: usize = 100 * 1024 * 1024;
 #[derive(Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "kebab-case")]
 pub enum Operation {
-    WorkspaceSelectDirectory,
+    WorkspaceListDrives,
+    WorkspaceParentFolder(PathBuf),
+    WorkspaceConfirmFolder(PathBuf),
     WorkspaceListDirectory(PathBuf),
     WorkspaceCreateFile {
         root: PathBuf,
@@ -297,20 +299,10 @@ pub async fn desktop_files(
     action: Operation,
 ) -> Result<Value, String> {
     crate::chat_webview_only(&caller)?;
-    let window = caller.window();
     tauri::async_runtime::spawn_blocking(move || match action {
-        Operation::WorkspaceSelectDirectory => {
-            let picked = app
-                .dialog()
-                .file()
-                .set_parent(&window)
-                .set_title("Выберите рабочую папку")
-                .blocking_pick_folder();
-            let path = picked
-                .map(|value| value.into_path().map_err(error))
-                .transpose()?;
-            Ok(json!(path))
-        }
+        Operation::WorkspaceListDrives => Ok(json!(folder_browser::drive_list()?)),
+        Operation::WorkspaceParentFolder(path) => Ok(json!(folder_browser::parent(&path)?)),
+        Operation::WorkspaceConfirmFolder(path) => Ok(json!(folder_browser::confirm(path)?)),
         Operation::WorkspaceListDirectory(path) => Ok(json!(entries(&path)?)),
         Operation::WorkspaceCreateFile {
             root,

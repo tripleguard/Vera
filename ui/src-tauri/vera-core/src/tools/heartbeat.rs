@@ -1,3 +1,11 @@
+mod dialog;
+mod due;
+mod runner;
+#[cfg(test)] mod qa;
+mod steam;
+pub(crate) use dialog::{request as conversational_request,Routine};
+pub(crate) use due::Tick;
+use super::web::digest::Key as NewsKey;
 use crate::{profile::atomic_write, tools::ToolResult};
 use chrono::{Datelike, Days, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
 use regex::Regex;
@@ -42,6 +50,18 @@ pub(crate) struct Task {
     pub last_state: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_result: Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub(crate) routine: Option<Routine>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    last_slot: Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pending_slot: Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    approved_at: Option<String>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    result_at: Option<String>,
+    #[serde(skip_serializing_if="Vec::is_empty")]
+    pub(crate) seen: Vec<NewsKey>,
 }
 
 impl Default for Task {
@@ -63,6 +83,7 @@ impl Default for Task {
             monitor: false,
             last_state: None,
             last_result: None,
+            routine:None,last_slot:None,pending_slot:None,approved_at:None,result_at:None,seen:vec![],
         }
     }
 }
@@ -319,6 +340,8 @@ impl Schedule {
             return Err("Проверьте время, повтор и описание задач.".into());
         }
         for task in &mut tasks {
+            // The editor describes tasks, it cannot forge deliveries, claims or consent.
+            task.routine=None;task.last_slot=None;task.pending_slot=None;task.approved_at=None;task.result_at=None;task.seen.clear();
             task.last_state = None;
             task.last_result = None;
             task.monitor = false;
@@ -332,6 +355,14 @@ impl Schedule {
                     task.last_state.clone_from(&previous.last_state);
                     task.last_result.clone_from(&previous.last_result);
                     task.monitor = previous.monitor;
+                    task.routine.clone_from(&previous.routine);
+                    task.result_at.clone_from(&previous.result_at);
+                    task.seen.clone_from(&previous.seen);
+                    if previous.recurring==task.recurring && previous.time==task.time && previous.enabled==task.enabled {
+                        task.last_slot.clone_from(&previous.last_slot);
+                        task.pending_slot.clone_from(&previous.pending_slot);
+                        task.approved_at.clone_from(&previous.approved_at);
+                    }else{task.created_at=Local::now().format(FORMAT).to_string();}
                 } else if previous.last_status.as_deref() == Some("running") {
                     return Err("Дождитесь окончания текущей проверки.".into());
                 }
@@ -342,7 +373,13 @@ impl Schedule {
                 task.run_count = 0;
             }
         }
+        let english=self.file.parent().and_then(|p|crate::Profile::read_config(p).ok()).is_some_and(|c|crate::Language::from_config(&c).is_en());
         for task in &mut tasks {
+            if !task.notify_only && !task.monitor && !current.iter().any(|old|old.id==task.id && old.task_text==task.task_text){
+                // Only an explicit creation/edit in Action mode may create a typed action.
+                // Imported untouched reminders and monitored tasks retain their previous semantics.
+                task.routine=dialog::settings_action(&task.task_text,english);
+            }
             if !task.notify_only
                 && task.recurring == "interval"
                 && super::monitor::Watch::parse(&task.task_text).is_some()
@@ -399,6 +436,11 @@ impl Schedule {
                 return Ok(ToolResult::ok(result));
             }
             Request::Add(task) if tasks.len() < MAX_ITEMS => {
+                if let Some(routine)=&task.routine {
+                    if tasks.iter().any(|t|t.enabled && t.routine.as_ref()==Some(routine) && t.time==task.time && t.recurring==task.recurring){
+                        return Ok(ToolResult::ok(if routine.english(){format!("Already scheduled daily at {}: {}.",task.time,task.task_text)}else{format!("Уже запланировано ежедневно в {}: {}.",task.time,task.task_text)}));
+                    }
+                }
                 if task.monitor
                     && tasks.iter().any(|t| {
                         t.monitor
@@ -409,7 +451,10 @@ impl Schedule {
                 {
                     return Ok(ToolResult::ok("Такая проверка уже включена.".into()));
                 }
-                let description = if task.monitor {
+                let description = if let Some(routine)=&task.routine {
+                    let next=timestamp(&task.created_at).and_then(|now|task.next_wall(now)).map_or_else(String::new,|t|t.format("%Y-%m-%d %H:%M").to_string());
+                    if routine.english(){format!("Scheduled “{}” daily at {}. Next: {next} (local time).",task.task_text,task.time)}else{format!("Запланировала «{}» ежедневно в {}. Следующий запуск: {next} по местному времени.",task.task_text,task.time)}
+                }else if task.monitor {
                     let policy = match super::monitor::Watch::parse(&task.task_text) {
                         Some(super::monitor::Watch::Site(_)) => {
                             "Сообщу первый результат и изменения доступности сайта."
@@ -463,26 +508,13 @@ impl Schedule {
         Ok(result)
     }
 
+    #[cfg(test)]
     pub fn claim(&self, now: Stamp) -> io::Result<Option<Task>> {
-        let _guard = self.guard.lock().unwrap();
-        let mut tasks = self.load()?;
-        let Some(entry) = tasks
-            .iter_mut()
-            .filter(|task| task.due(now).is_some_and(|due| due <= now))
-            .min_by_key(|task| task.due(now))
-        else {
-            return Ok(None);
-        };
-        entry.last_run = Some(now.format(FORMAT).to_string());
-        entry.last_status = Some("running".into());
-        entry.last_error = None;
-        if entry.recurring == "once" {
-            entry.enabled = false;
-        }
-        let entry = entry.clone();
-        self.store(&tasks)?;
-        Ok(Some(entry))
+        Ok(match self.poll(now,Some(now-TimeDelta::seconds(30)))?{
+            Some(Tick::Ready(task))=>Some(task),_=>None,
+        })
     }
+
 
     pub fn finish(
         &self,
@@ -504,6 +536,11 @@ impl Schedule {
         if task.monitor {
             task.last_state.clone_from(&attempt.last_state);
             task.last_result = Some(message.chars().take(240).collect());
+        }
+        if task.routine.is_some(){
+            task.result_at.clone_from(&attempt.last_run); task.last_result=Some(message.chars().take(9000).collect());
+            // Commit the displayed result and dedup keys together. A failed store never claims delivery.
+            task.seen=attempt.seen.clone();
         }
         if !unknown {
             task.last_status = Some(if success { "success" } else { "failed" }.into());
@@ -546,7 +583,7 @@ mod tests {
     fn a_claim_with_unknown_outcome_survives_restart_without_a_retry() {
         let directory = tempfile::tempdir().unwrap();
         let schedule = Schedule::open(directory.path());
-        let now = timestamp("2026-03-01-13-00-00").unwrap();
+        let now = timestamp("2026-03-01-12-00-00").unwrap();
         let task = Task {
             task_text: "Проверка".into(),
             created_at: "2026-03-01-11-00-00".into(),

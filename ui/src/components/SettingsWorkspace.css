@@ -234,7 +234,6 @@
 .settings-task-empty { border:1px dashed var(--vera-border); border-radius:14px; padding:22px; text-align:center; }
 .settings-workspace .settings-task-card { border:0; border-radius:15px; margin:0 0 13px; padding:15px 20px; background:var(--settings-surface); }
 .settings-workspace .settings-task-card + .settings-task-card { border-top:0; }
-.settings-workspace .settings-task-card .settings-task-schedule-row { gap:10px; }
 .settings-workspace .settings-task-card .settings-task-mode { margin:0; }
 
 @media(max-width:700px) {

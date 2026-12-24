@@ -196,6 +196,7 @@ pub struct Reply {
 }
 
 impl Reply {
+    pub(crate) fn terminal_ready(&self) -> bool { self.code == "terminal_ready" }
     pub(crate) fn result(self) -> ToolResult {
         let label = match self.code.as_str() {
             "ok" => "Снимок страницы",

@@ -57,10 +57,17 @@ Vite компилирует интерфейс и в dev-режиме подаё
 
 ```powershell
 npm --prefix ui ci
+npm --prefix ui run security:update
 npm --prefix ui start
 cmd /c build.bat
 & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' vera.iss
 ```
+
+Перед `start` и `dev` локально проверяется установленный Vite по GHSA-p4f5-76q4-ffq7.
+Если версия уже исправлена, шаг `security:update` можно пропустить. Эта команда
+требует доступа к npm, обновляет Vite в пределах 8.x, запускает `npm audit fix`
+без `--force` и аудит с dev-зависимостями. Проверьте изменения обоих файлов
+`package.json` и `package-lock.json` перед коммитом.
 
 Если `cargo.exe` отсутствует в `PATH`, скрипты сборки и dev-запуска сначала ищут
 его в каталоге Cargo пользователя. Также поддерживается подготовленный в

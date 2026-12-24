@@ -2,7 +2,7 @@
 use super::{Plan, Stage};
 use crate::{
     tools::{artifact, web},
-    Kernel, ModelMessage, StreamError, TurnInput,
+    Kernel, StreamError, TurnInput,
 };
 use regex::Regex;
 use std::sync::{atomic::Ordering, LazyLock};
@@ -97,11 +97,28 @@ impl Report {
 static REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[(\d{1,4})\]").unwrap());
 // The model supplies text only. The heading and slide boundary are known
 // from the checked outline, independent of the model's Markdown dialect.
-fn slide_body(part: &str, title: &str) -> Option<String> {
+fn slide_body(part: &str, title: &str, evidence: &str) -> Option<String> {
+    let mut visual = Vec::new();
     let mut bullets = vec![];
     // Keep at most three distinct theses even when a small model replies in prose.
     for line in part.lines() {
         let clean = line.replace("**", "");
+        let marker = clean.trim();
+        if let Some(role) = marker.strip_prefix("@layout:") {
+            if matches!(role.trim(), "process" | "comparison" | "focus" | "cards") {
+                visual.push(format!("@layout: {}", role.trim()))
+            }
+            continue;
+        }
+        if let Some(spec) = marker.strip_prefix("@chart:") {
+            if artifact::grounded_chart(spec, evidence) {
+                visual.push(format!("@chart: {}", spec.trim()))
+            }
+            continue;
+        }
+        if marker.starts_with('@') || marker.starts_with("![") {
+            continue;
+        }
         let text = clean
             .trim()
             .trim_start_matches(['-', '*', '•', '#', ' '])
@@ -138,7 +155,10 @@ fn slide_body(part: &str, title: &str) -> Option<String> {
             break;
         }
     }
-    (!bullets.is_empty()).then(|| bullets.join("\n"))
+    (!bullets.is_empty() || visual.iter().any(|v| v.starts_with("@chart:"))).then(|| {
+        visual.extend(bullets);
+        visual.join("\n")
+    })
 }
 
 // A year or an alphanumeric identifier in a heading steers the entire
@@ -185,13 +205,9 @@ impl Kernel {
         let mut settings = (*input.settings).clone();
         settings.max_tokens = limit;
         let mut part = String::new();
-        let messages = [
-            ModelMessage::text("system", system),
-            ModelMessage::text("user", task),
-        ];
-        let calls = self
-            .provider
-            .complete(
+        let prompt=crate::context::derived_request(&input.context,task);
+        let messages = crate::context::current_and_history(system,&input.context,&prompt);
+        let calls = self.generate(input,"report",
                 &messages,
                 &settings,
                 &[],
@@ -355,8 +371,9 @@ impl Kernel {
             advance(&mut plan)?;
         }
         let mut body = String::new();
-        if !job.slides {
-            body.push_str(&format!("# {}\n", job.query));
+        body.push_str(&format!("# {}\n", job.query));
+        if job.slides {
+            body.push_str("@cover\n");
         }
         let outline = sections.join(" → ");
         let mut tail = String::new();
@@ -377,7 +394,7 @@ impl Kernel {
                     sections[i]
                 ));
                 body.push_str(&format!("\n# {}\n", sections[i]));
-                "Дай только три кратких тезиса для этого слайда, до 80 символов каждый, по одному на строку. Не пиши заголовки и номера слайдов.".to_string()
+                "Один, два или три кратких тезиса, по одному на строке. Можно начать с @layout: process (этапы), comparison (сравнение), focus (одна мысль) или cards (аспекты). Если в источнике есть сопоставимые величины, первой строкой напиши @chart: единица | метка=число | метка=число. Метки, единица и значения строго как в выдержке; иначе без графика. Не повторяй заголовок.".to_string()
             } else if job.long {
                 task.push_str(&format!("\nПлан: {outline}\nКонец предыдущего раздела: {tail}\nСейчас напиши только раздел «{}».",sections[i]));
                 body.push_str(&format!("\n## {}\n", sections[i]));
@@ -397,7 +414,7 @@ impl Kernel {
                 )
                 .await?;
             let mut part = if job.slides {
-                let Some(slides) = slide_body(&part, &sections[i]) else {
+                let Some(slides) = slide_body(&part, &sections[i], evidence) else {
                     return self.delta("Не удалось проверить структуру слайдов. Файл не создан.");
                 };
                 slides
@@ -464,10 +481,16 @@ impl Kernel {
         }
         let call = self.start_direct_tool(req.tool(), &req.arguments())?;
         let stop = input.stop.clone();
-        let result =
-            tokio::task::spawn_blocking(move || artifact::write_report(&target, &body, &stop))
-                .await
-                .map_err(|_| StreamError::ToolWorker)?;
+        let user = input
+            .context
+            .last()
+            .map(|(_, text)| text.clone())
+            .unwrap_or_default();
+        let result = tokio::task::spawn_blocking(move || {
+            artifact::write_report(&target, &body, &stop, &user)
+        })
+        .await
+        .map_err(|_| StreamError::ToolWorker)?;
         self.tool_finish(&call, &result)?;
         if result.outcome == "ok" {
             advance(&mut plan)?;
@@ -545,11 +568,11 @@ mod tests {
             headings("1. Свет [1]\n2. Свет\n3. Оптика"),
             ["Свет", "Оптика"]
         );
-        let body = slide_body("## Свет\n- Тезис [1]\n• Вывод", "Свет").unwrap();
+        let body = slide_body("## Свет\n- Тезис [1]\n• Вывод", "Свет", "").unwrap();
         assert_eq!(body, "• Тезис [1]\n• Вывод");
-        assert!(slide_body("# Свет", "Свет").is_none());
+        assert!(slide_body("# Свет", "Свет", "").is_none());
         assert_eq!(
-            slide_body(&"- текст\n".repeat(12), "Свет").unwrap(),
+            slide_body(&"- текст\n".repeat(12), "Свет", "").unwrap(),
             "• текст"
         );
         assert!(!grounded_labels(

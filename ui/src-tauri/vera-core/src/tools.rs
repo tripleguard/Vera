@@ -2,6 +2,7 @@ pub(crate) mod artifact;
 pub(crate) mod bash;
 pub(crate) mod browser;
 pub(crate) mod changes;
+pub(crate) mod rewind_files;
 pub(crate) mod code;
 pub(crate) mod discovery;
 pub(crate) mod documents;
@@ -20,6 +21,7 @@ pub(crate) mod reminders;
 pub(crate) mod ping;
 pub(crate) mod system;
 pub(crate) mod terminal;
+pub(crate) mod terminal_panel;
 pub(crate) mod web;
 pub(crate) mod workspace;
 

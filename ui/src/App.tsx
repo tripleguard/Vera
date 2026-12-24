@@ -1,14 +1,21 @@
 import { SettingsHome, SettingsSearch, settingsCatalog } from './components/SettingsRail';
+import { AutomationInbox } from './components/AutomationInbox';
 import { SettingsSelect, SettingsSwitch } from './components/SettingsControls';
 import { useInterfacePreferences, setInterfacePreference } from './services/interfacePreferences';
 import { SkillGlyph } from './components/SkillGlyph';
+import { ContextMeter } from './components/ContextMeter';
+import { MessageRewindActions, MessageRewindCancel } from './components/MessageRewind';
+import { startRewind, loadRewindState, cancelRewind, type RewindResult } from './services/sessionRewind';
+import { isCompactCommand, suggestCompact } from './services/sessionContext';
 import { VeraWordmark } from './components/VeraWordmark';
 import { tr, fmt, intlLocale, useVeraLocale, setVeraLocale, type VeraLocale } from './services/i18n';
+import { workspaceFolderError } from './services/workspaceFolderErrors';
 import { WorkspaceLogPanel, type LogEntry } from './components/WorkspaceLogPanel';
+import { addEntry, diagnosticText, TurnLogBuffer } from './services/modelJournal';
 import { WorkspaceFileMenu, WorkspaceFileNameDialog, type WorkspaceFileMenuPosition, type WorkspaceFileTarget } from './components/WorkspaceFileMenu';
 import { useSyncExternalStore, useEffect, useState, useRef, useCallback, useMemo, useLayoutEffect, useId, memo, lazy, Suspense, type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowLeft, Menu, X, ExternalLink, FolderOpen, FileText, FileStack, FilePlus2, Mic, MicOff, ArrowUp, Check, ChevronDown, ChevronRight, Pin, Trash2, Search, Plus, Save, PanelRight, PanelLeft, Volume2, Globe2, Minus, Maximize2, Minimize2, TerminalSquare, UploadCloud, Folder, File as FileIcon, RefreshCw, BookOpen, Wrench, Settings, Square } from 'lucide-react';
+import { ArrowLeft, HardDrive, Menu, X, ExternalLink, FolderOpen, FileText, FileStack, FilePlus2, Mic, MicOff, ArrowUp, Check, ChevronDown, ChevronRight, Pin, Trash2, Search, Plus, Save, PanelRight, PanelLeft, Volume2, Globe2, Minus, Maximize2, Minimize2, TerminalSquare, UploadCloud, Folder, File as FileIcon, RefreshCw, BookOpen, Wrench, Settings, Square } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { version as appVersion } from '../package.json';
 import { attachmentImage, connectAgent, type AgentConnection, veraFetch, WORKSPACE_DIRECTORY_STORAGE_KEY, type AttachmentRef } from './services/agentTransport';
@@ -27,6 +34,7 @@ import {
 import { ACTIVE_SESSION_EVENT, ACTIVE_SESSION_STORAGE_KEY, SESSIONS_REV_EVENT, SESSIONS_REV_STORAGE_KEY, bumpSessionsRevision, readActiveSessionId, writeActiveSessionId } from './services/sessionSync';
 
 const ipcRenderer = window.veraDesktop || null;
+import type { TerminalOpenRequest } from './components/WorkspaceTerminal';
 const WorkspaceTerminal = lazy(() => import('./components/WorkspaceTerminal'));
 const WorkspaceBrowser = lazy(() => import('./components/WorkspaceBrowser'));
 const NotesView = lazy(() => import('./components/NotesView'));
@@ -2005,10 +2013,24 @@ export default function App() {
     return <ChatView currentThemeId={currentThemeId} onThemeChange={setCurrentThemeId} isLightMode={isLightMode} />;
 }
 
+type RewindDraftAttachment = {id:string;name:string;size?:number;image?:AttachmentRef};
+type RewindDraftSnapshot = {text:string;file:File|null;attachment:RewindDraftAttachment|null};
+type PendingMessageRewind = {session:string;result:RewindResult};
+type RewindDraftMemory = {prior:RewindDraftSnapshot;staged:RewindDraftSnapshot};
+const sameWorkspace=(a:string|null,b:string|null)=>(a||'').replace(/[\\/]+$/,'').replace(/\\/g,'/').toLowerCase()===(b||'').replace(/[\\/]+$/,'').replace(/\\/g,'/').toLowerCase();
+function rewindDraftFor(session:string,result:RewindResult,fallback?:Message):RewindDraftSnapshot {
+    const id=result.attachment_id;
+    return {text:result.text,file:null,attachment:id?{
+        id,name:result.attachment_name||fallback?.file||tr('Вложение','Attachment'),
+        size:result.attachment_size??fallback?.fileSize,
+        image:result.attachment_kind==='image'?{sessionId:session,attachmentId:id}:fallback?.imageAttachment,
+    }:null};
+}
 interface Message {
     role: string;
     text: string;
     storedId?: number;
+    pendingTaskId?: string;
     streamKey?: string;
     thoughts?: string;
     processingDurationMs?: number;
@@ -2307,16 +2329,19 @@ const MessageRow = memo(function MessageRow({
     isLightMode,
     onImageOpen,
     onImageContextMenu,
-}: MessageProps) {
-    const rowClassName = `vera-workspace-message-row flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`;
+    onRewind,
+}: MessageProps & {onRewind?: (msg: Message) => void}) {
+    const showActions = msg.role === 'user' && msg.storedId != null && !!onRewind;
+    const rowClassName = `vera-workspace-message-row flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}${showActions ? ' has-rewind-actions' : ''}`;
     return (
-        <div className={rowClassName} data-streaming={msg.streaming || undefined}>
+        <div className={rowClassName} data-streaming={msg.streaming || undefined} data-message-id={msg.storedId}>
             <MessageBubble
                 msg={msg}
                 isLightMode={isLightMode}
                 onImageOpen={onImageOpen}
                 onImageContextMenu={onImageContextMenu}
             />
+            {showActions && <MessageRewindActions onChoose={() => onRewind?.(msg)}/>}
         </div>
     );
 });
@@ -2428,6 +2453,7 @@ function WorkspaceTreeRow({
     directoryChildren,
     loadingPaths,
     onToggleDirectory,
+    onEnterDirectory,
     onOpenFile,
     onFileMenu,
 }: {
@@ -2438,6 +2464,7 @@ function WorkspaceTreeRow({
     directoryChildren: Record<string, WorkspaceEntry[]>;
     loadingPaths: Set<string>;
     onToggleDirectory: (entry: WorkspaceEntry) => void;
+    onEnterDirectory: (path: string) => void;
     onOpenFile: (entry: WorkspaceEntry) => void;
     onFileMenu: (event: FileMenuEvent, directory: string) => void;
 }) {
@@ -2456,32 +2483,38 @@ function WorkspaceTreeRow({
 
     return (
         <>
-            <button
-                type="button"
-                className={`workspace-tree-row ${entry.isDirectory ? 'is-directory' : 'is-file'}`}
-                style={{ paddingLeft: `${8 + depth * 15}px` }}
-                draggable={!entry.isDirectory}
-                onDragStart={handleDragStart}
-                onClick={() => entry.isDirectory && onToggleDirectory(entry)}
-                onDoubleClick={() => !entry.isDirectory && onOpenFile(entry)}
-                onContextMenu={event => onFileMenu(event, entry.isDirectory ? entry.path : parentPath)}
-                onKeyDown={event => {
-                    if (isFileMenuKey(event)) onFileMenu(event, entry.isDirectory ? entry.path : parentPath);
-                }}
-                title={entry.path}
-            >
-                <span className="workspace-tree-chevron">
-                    {entry.isDirectory && (
-                        isLoading
-                            ? <RefreshCw size={12} className="workspace-spin" />
-                            : isExpanded
-                                ? <ChevronDown size={12} />
-                                : <ChevronRight size={12} />
-                    )}
-                </span>
-                {entry.isDirectory ? <Folder size={14} /> : <FileIcon size={14} />}
-                <span className="workspace-tree-name">{entry.name}</span>
-            </button>
+            {entry.isDirectory ? (
+                <div className="workspace-directory-line" style={{ paddingLeft: 8 + depth * 15 }}>
+                    <button type="button" className="workspace-tree-expand" aria-expanded={isExpanded}
+                        aria-label={(isExpanded ? tr("Свернуть папку", "Collapse folder") : tr("Раскрыть папку", "Expand folder")) + ': ' + entry.name}
+                        onClick={() => onToggleDirectory(entry)} onContextMenu={event => onFileMenu(event, entry.path)}>
+                        {isLoading ? <RefreshCw size={12} className="workspace-spin" /> : isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    </button>
+                    <button type="button" className="workspace-tree-row is-directory" onClick={() => onEnterDirectory(entry.path)}
+                        onContextMenu={event => onFileMenu(event, entry.path)}
+                        onKeyDown={event => {
+                            if (isFileMenuKey(event)) onFileMenu(event, entry.path);
+                            else if (event.key === 'Enter') { event.preventDefault(); onEnterDirectory(entry.path); }
+                            else if ((event.key === 'ArrowRight' && !isExpanded) || (event.key === 'ArrowLeft' && isExpanded)) {
+                                event.preventDefault(); onToggleDirectory(entry);
+                            }
+                        }} title={entry.path} aria-label={tr("Перейти в папку", "Open folder") + ': ' + entry.name}>
+                        <Folder size={14} /><span className="workspace-tree-name">{entry.name}</span>
+                    </button>
+                </div>
+            ) : (
+                <button type="button" className="workspace-tree-row is-file"
+                    style={{ paddingLeft: 8 + depth * 15 }} draggable onDragStart={handleDragStart}
+                    onDoubleClick={() => onOpenFile(entry)}
+                    onContextMenu={event => onFileMenu(event, parentPath)}
+                    onKeyDown={event => {
+                        if (isFileMenuKey(event)) onFileMenu(event, parentPath);
+                        else if (event.key === 'Enter') { event.preventDefault(); onOpenFile(entry); }
+                    }} title={entry.path}>
+                    <span className="workspace-tree-chevron" /><FileIcon size={14} />
+                    <span className="workspace-tree-name">{entry.name}</span>
+                </button>
+            )}
             {isExpanded && (directoryChildren[entry.path] || []).map(child => (
                 <WorkspaceTreeRow
                     key={child.path}
@@ -2492,6 +2525,7 @@ function WorkspaceTreeRow({
                     directoryChildren={directoryChildren}
                     loadingPaths={loadingPaths}
                     onToggleDirectory={onToggleDirectory}
+                    onEnterDirectory={onEnterDirectory}
                     onOpenFile={onOpenFile}
                     onFileMenu={onFileMenu}
                 />
@@ -2509,16 +2543,13 @@ function watchDirectory(notify: () => void) {
 function useDirectory() {
     return useSyncExternalStore(watchDirectory, currentDirectory);
 }
-async function chooseDirectory() {
-    if (!ipcRenderer) return;
-    const selected = await ipcRenderer.invoke('workspace-select-directory') as string | null;
-    if (selected) {
-        localStorage.setItem(WORKSPACE_DIRECTORY_STORAGE_KEY, selected);
-        window.dispatchEvent(new Event(directoryEvent));
-    }
+function commitWorkspaceDirectory(selected: string) {
+    localStorage.setItem(WORKSPACE_DIRECTORY_STORAGE_KEY, selected);
+    window.dispatchEvent(new Event(directoryEvent));
 }
 
 function WorkspacePanel({
+    terminalRequest,
     mode,
     onModeChange,
     visible,
@@ -2526,6 +2557,7 @@ function WorkspacePanel({
     session,
     onClose,
 }: {
+    terminalRequest: TerminalOpenRequest | null;
     mode: WorkspacePanelMode;
     onModeChange: (mode: WorkspacePanelMode) => void;
     visible: boolean;
@@ -2556,6 +2588,14 @@ function WorkspacePanel({
     const clampPanelWidth = (width: number, maxWidth: number) =>
         Math.round(Math.max(WORKSPACE_MIN_PANEL_WIDTH, Math.min(maxWidth, width)));
     const rootPath = useDirectory();
+    // The virtual drive list is a view, not a workspace grant. Preserve the last real folder.
+    const [showDrives, setShowDrives] = useState(!rootPath);
+    const [drives, setDrives] = useState<{name: string; path: string}[]>([]);
+    const [navigating, setNavigating] = useState(false);
+    const [loadingDrives, setLoadingDrives] = useState(false);
+    const navigation = useRef(0);
+    const focusNavigation = useRef(false);
+    const browsingDrives = showDrives || !rootPath;
     const [rootEntries, setRootEntries] = useState<WorkspaceEntry[]>([]);
     const [directoryChildren, setDirectoryChildren] = useState<Record<string, WorkspaceEntry[]>>({});
     const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
@@ -2573,7 +2613,71 @@ function WorkspacePanel({
     useEffect(() => {
         closeFileMenu();
         closeCreateFile();
-    }, [rootPath, mode, visible, closeFileMenu, closeCreateFile]);
+    }, [rootPath, browsingDrives, mode, visible, closeFileMenu, closeCreateFile]);
+
+    useEffect(() => {
+        ++navigation.current;
+        setNavigating(false);
+        setShowDrives(!rootPath);
+        setFileError('');
+    }, [rootPath]);
+
+    useEffect(() => () => { ++navigation.current; }, []);
+
+    const refreshDrives = useCallback(async () => {
+        if (!ipcRenderer) return;
+        setLoadingDrives(true);
+        setFileError('');
+        try {
+            setDrives(await ipcRenderer.invoke<{name: string; path: string}[]>('workspace-list-drives'));
+        } catch (reason) {
+            setFileError(workspaceFolderError(String(reason)));
+        } finally {
+            setLoadingDrives(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        if (browsingDrives && visible && mode === 'files') void refreshDrives();
+    }, [browsingDrives, visible, mode, refreshDrives]);
+
+    useLayoutEffect(() => {
+        if (!focusNavigation.current) return;
+        focusNavigation.current = false;
+        const tree = panel.current?.querySelector<HTMLElement>(".workspace-tree");
+        (tree?.querySelector<HTMLElement>(".workspace-parent-row, .workspace-drive-row") || tree)?.focus({ preventScroll: true });
+    }, [rootPath, browsingDrives]);
+
+    async function navigateFolder(target: string | null, fromParent = false) {
+        if (!ipcRenderer || navigating) return;
+        const id = ++navigation.current;
+        const before = currentDirectory();
+        setNavigating(true);
+        setFileError('');
+        try {
+            const path = fromParent && before ? await ipcRenderer.invoke<string | null>('workspace-parent-folder', before) : target;
+            if (id !== navigation.current || currentDirectory() !== before) return;
+            if (!path) {
+                focusNavigation.current = true;
+                setShowDrives(true);
+                return;
+            }
+            const confirmed = await ipcRenderer.invoke<string>('workspace-confirm-folder', path);
+            if (id !== navigation.current || currentDirectory() !== before) return;
+            focusNavigation.current = true;
+            setShowDrives(false);
+            if (before !== confirmed) {
+                setRootEntries([]);
+                setDirectoryChildren({});
+                setExpandedPaths(new Set());
+                commitWorkspaceDirectory(confirmed);
+            }
+        } catch (reason) {
+            if (id === navigation.current) setFileError(workspaceFolderError(String(reason)));
+        } finally {
+            if (id === navigation.current) setNavigating(false);
+        }
+    }
 
     const loadDirectory = useCallback(async (directoryPath: string) => {
         if (!ipcRenderer || !directoryPath) return [];
@@ -2581,15 +2685,17 @@ function WorkspacePanel({
     }, []);
 
     const refreshRoot = useCallback(async () => {
-        if (!rootPath) return;
+        if (!rootPath || browsingDrives) return;
         setFileError('');
         setLoadingPaths(previous => new Set(previous).add(rootPath));
         try {
             const entries = await loadDirectory(rootPath);
+            if (currentDirectory() !== rootPath) return;
             setRootEntries(entries);
             setDirectoryChildren({});
             setExpandedPaths(new Set());
         } catch (error) {
+            if (currentDirectory() !== rootPath) return;
             setFileError(error instanceof Error ? error.message : tr("Не удалось прочитать папку"));
         } finally {
             setLoadingPaths(previous => {
@@ -2598,18 +2704,19 @@ function WorkspacePanel({
                 return next;
             });
         }
-    }, [loadDirectory, rootPath]);
+    }, [loadDirectory, rootPath, browsingDrives]);
 
     useEffect(() => {
-        if (rootPath) {
-            refreshRoot();
-        }
-    }, [refreshRoot, rootPath]);
+        setRootEntries([]);
+        setExpandedPaths(new Set());
+        setDirectoryChildren({});
+        if (rootPath && !browsingDrives) void refreshRoot();
+    }, [refreshRoot, rootPath, browsingDrives]);
 
     useEffect(() => {
         let current = true;
         const refreshFiles = () => {
-            if (rootPath) void loadDirectory(rootPath).then(entries => {
+            if (rootPath && !browsingDrives) void loadDirectory(rootPath).then(entries => {
                 if (current) setRootEntries(entries);
             }).catch(() => { /* Keep the last listing until manual refresh. */ });
         };
@@ -2618,7 +2725,7 @@ function WorkspacePanel({
             current = false;
             window.removeEventListener('vera-workspace-files-changed', refreshFiles);
         };
-    }, [loadDirectory, rootPath]);
+    }, [loadDirectory, rootPath, browsingDrives]);
 
     const toggleDirectory = async (entry: WorkspaceEntry) => {
         if (expandedPaths.has(entry.path)) {
@@ -2633,9 +2740,10 @@ function WorkspacePanel({
             setLoadingPaths(previous => new Set(previous).add(entry.path));
             try {
                 const entries = await loadDirectory(entry.path);
+                if (currentDirectory() !== rootPath) return;
                 setDirectoryChildren(previous => ({ ...previous, [entry.path]: entries }));
             } catch (error) {
-                setFileError(error instanceof Error ? error.message : tr("Не удалось прочитать папку"));
+                if (currentDirectory() === rootPath) setFileError(error instanceof Error ? error.message : tr("Не удалось прочитать папку"));
                 return;
             } finally {
                 setLoadingPaths(previous => {
@@ -2658,7 +2766,7 @@ function WorkspacePanel({
     };
 
     const showFileMenu = (event: FileMenuEvent, directory: string) => {
-        if (!rootPath || !ipcRenderer) return;
+        if (!rootPath || !ipcRenderer || browsingDrives) return;
         event.preventDefault();
         event.stopPropagation();
         const anchor = event.currentTarget;
@@ -2759,10 +2867,10 @@ function WorkspacePanel({
                 <div className="workspace-files-view" onContextMenu={event => showFileMenu(event, rootPath)}>
                     <div className="workspace-panel-heading">
                         <div>
-                            <strong>{rootName || tr("Файлы")}</strong>
+                            <strong title={browsingDrives ? undefined : rootPath}>{browsingDrives ? tr("Этот компьютер", "This PC") : rootName}</strong>
                         </div>
                         <div className="workspace-heading-actions">
-                            {rootPath && (
+                            {!browsingDrives && rootPath && (
                                 <>
                                     <button type="button" onClick={() => setCreateTarget({ root: rootPath, directory: rootPath })}
                                         title={tr("Создать файл")} aria-label={tr("Создать файл")}>
@@ -2771,29 +2879,41 @@ function WorkspacePanel({
                                     <button type="button" onClick={refreshRoot} title={tr("Обновить")}>
                                         <RefreshCw size={14} />
                                     </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => ipcRenderer?.invoke('workspace-open-file', rootPath)}
-                                        title={tr("Открыть в проводнике")}
-                                    >
+                                    <button type="button" onClick={() => ipcRenderer?.invoke('workspace-open-file', rootPath)}
+                                        title={tr("Открыть в проводнике")}>
                                         <ExternalLink size={14} />
+                                    </button>
+                                    <button type="button" className="workspace-drives-button" onClick={() => navigateFolder(null)}
+                                        disabled={navigating} title={tr("Диски", "Drives")} aria-label={tr("Перейти к дискам", "Go to drives")}>
+                                        <HardDrive size={14} />
                                     </button>
                                 </>
                             )}
-                            <button type="button" onClick={chooseDirectory} title={tr("Выбрать папку")}>
-                                <FolderOpen size={14} />
-                            </button>
+                            {browsingDrives && <>
+                                <button type="button" onClick={refreshDrives} title={tr("Обновить")} disabled={loadingDrives}><RefreshCw size={14} /></button>
+                                {rootPath && <button type="button" className="workspace-return-folder" disabled={navigating}
+                                    onClick={() => navigateFolder(rootPath)} title={tr("Вернуться в рабочую папку", "Return to workspace")}>
+                                    <FolderOpen size={14}/>
+                                </button>}
+                            </>}
                         </div>
                     </div>
-                    {!rootPath && (
-                        <button type="button" className="workspace-select-directory" onClick={chooseDirectory}>
-                            <FolderOpen size={18} />
-                            <span>{tr("Выбрать папку")}</span>
-                        </button>
-                    )}
-                    {fileError && <div className="workspace-panel-error">{fileError}</div>}
-                    <div className="workspace-tree">
-                        {rootEntries.map(entry => (
+                    {fileError && <div role="alert" className="workspace-panel-error">{fileError}</div>}
+                    <div className="workspace-tree" tabIndex={-1} aria-busy={navigating || loadingDrives}>
+                        {!browsingDrives && rootPath ? <button type="button" className="workspace-tree-row workspace-parent-row"
+                            onClick={() => navigateFolder(null, true)} disabled={navigating}
+                            onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void navigateFolder(null, true); } }}
+                            title={tr("На уровень выше", "Up one level")} aria-label={tr("На уровень выше", "Up one level")}>
+                            <span className="workspace-tree-chevron" aria-hidden="true"/><span className="workspace-tree-name">../</span>
+                        </button> : null}
+                        {browsingDrives ? <>
+                            {loadingDrives && !drives.length && <div className="workspace-navigation-status" role="status">{tr("Загрузка…", "Loading…")}</div>}
+                            {drives.map(drive => <button key={drive.path} type="button" className="workspace-tree-row workspace-drive-row"
+                                disabled={navigating} title={drive.path} onClick={() => navigateFolder(drive.path)}
+                                onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void navigateFolder(drive.path); } }}>
+                                <span className="workspace-tree-chevron" /><HardDrive size={15}/><span className="workspace-tree-name">{drive.name}</span>
+                            </button>)}
+                        </> : rootEntries.map(entry => (
                             <WorkspaceTreeRow
                                 key={entry.path}
                                 entry={entry}
@@ -2803,12 +2923,12 @@ function WorkspacePanel({
                                 directoryChildren={directoryChildren}
                                 loadingPaths={loadingPaths}
                                 onToggleDirectory={toggleDirectory}
+                                onEnterDirectory={navigateFolder}
                                 onOpenFile={openFile}
                                 onFileMenu={showFileMenu}
                             />
                         ))}
                     </div>
-                    {rootPath && <div className="workspace-files-hint">{tr("Перетащите файл в чат или откройте двойным щелчком")}</div>}
                     {fileMenu && <WorkspaceFileMenu position={fileMenu} onClose={closeFileMenu}
                         onCreate={() => {
                             setCreateTarget({ root: fileMenu.root, directory: fileMenu.directory });
@@ -2820,7 +2940,7 @@ function WorkspacePanel({
                 onCreate={name => createFile(createTarget, name)} />}
             {terminalOpened && (
                 <Suspense fallback={<div className="workspace-panel-error">{tr("Загрузка терминала...")}</div>}>
-                    <WorkspaceTerminal active={visible && mode === 'terminal'} />
+                    <WorkspaceTerminal active={visible && mode === 'terminal'} request={terminalRequest} />
                 </Suspense>
             )}
             {mode === 'browser' && (
@@ -3017,6 +3137,8 @@ function ChatView({
     const [workspacePanelOpen, setWorkspacePanelOpen] = useState(false);
     const [workspacePanelMode, setWorkspacePanelMode] = useState<WorkspacePanelMode>('files');
     const [workspacePanelOpened, setWorkspacePanelOpened] = useState(false);
+    const [terminalPanelRequest, setTerminalPanelRequest] = useState<TerminalOpenRequest | null>(null);
+    const chooseDirectory = () => { hideCompactSidebar(); setWorkspacePanelMode('files'); setWorkspacePanelOpen(true); };
     useEffect(() => {
         if (workspacePanelOpen) setWorkspacePanelOpened(true);
     }, [workspacePanelOpen]);
@@ -3030,6 +3152,7 @@ function ChatView({
     const [isAgentReady, setIsAgentReady] = useState(false);
     const [isSessionHydrated, setIsSessionHydrated] = useState(!activeSessionId);
     const [agentRuntime, setAgentRuntime] = useState<AgentRuntimeState | null>(null);
+    const [automationRevision, setAutomationRevision] = useState(0);
     const [reminderNotice, setReminderNotice] = useState<{ timer: boolean; background?: boolean; message: string } | null>(null);
     const modelFailure = agentRuntime?.components.llm.status === 'error'
         ? agentRuntime.components.llm.error || tr("Не удалось запустить модель.")
@@ -3042,6 +3165,8 @@ function ChatView({
     const [logsOpen, setLogsOpen] = useState(chatPreferences.logsOnStart);
     useEffect(() => setLogsOpen(chatPreferences.logsOnStart), [chatPreferences.logsOnStart]);
     const [logs, setLogs] = useState<LogEntry[]>([]);
+    const visibleLogs = useMemo(() => logs.filter(row => !row.sessionId || row.sessionId === activeSessionId), [logs, activeSessionId]);
+    const journalRef = useRef(new TurnLogBuffer());
     const [settingsInitialSection, setSettingsInitialSection] = useState('appearance');
     const [runtimeInfo, setRuntimeInfo] = useState<RuntimeInfo>(() => ({
         version: appVersion,
@@ -3084,14 +3209,39 @@ function ChatView({
     const messagesPaneRef = useRef<HTMLDivElement | null>(null);
     const prependScrollRef = useRef<{ height: number; top: number } | null>(null);
     const skipAutoScrollRef = useRef(false);
-    const pendingUserMsgs = useRef<Set<string>>(new Set());
+    const [pendingRewind,setPendingRewind] = useState<PendingMessageRewind|null>(null);
+    const pendingRewindRef = useRef<PendingMessageRewind|null>(null);
+    const updatePendingRewind=useCallback((pending:PendingMessageRewind|null)=>{
+        pendingRewindRef.current=pending;setPendingRewind(pending);
+    },[]);
+    const [rewindAttachment,setRewindAttachment] = useState<RewindDraftAttachment|null>(null);
+    const [rewindNotice,setRewindNotice] = useState<string | null>(null);
+    const [rewindBusy,setRewindBusy] = useState<'start'|'cancel'|'submit'|null>(null);
+    const rewindBusyRef=useRef(false);
+    const [rewindSyncKey,setRewindSyncKey]=useState<string|null>(null);
+    const [rewindSyncRevision,setRewindSyncRevision]=useState(0);
+    const rewindSyncTicketRef=useRef(0);
+    const rewindUiScopeRef=useRef('');
+    const rewindDraftsRef=useRef(new Map<string,RewindDraftMemory>());
+    const rewindSubmittingRef=useRef<string|null>(null);
+    const [historyRevision,setHistoryRevision] = useState(0);
+    const rewoundRangesRef = useRef<Array<{session:string;first:number;last:number;token:string}>>([]);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
-    const composerInputRef = useRef<HTMLInputElement | null>(null);
+    const composerInputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
     const [mentionCaret, setMentionCaret] = useState<number | null>(null);
+    const [emptyCompaction, setEmptyCompaction] = useState(0);
     const [skillCatalog, setSkillCatalog] = useState<SkillEntry[] | null>(null);
     const [skillCatalogError, setSkillCatalogError] = useState(false);
     const [skillIndex, setSkillIndex] = useState(0);
     const skillListId = useId();
+    const commandListId = useId();
+    const { locale: composerLocale } = useVeraLocale();
+    const compactSuggestion = mentionCaret === input.length && isSessionHydrated ? suggestCompact(input, composerLocale) : null;
+    const completeCompact = (suggestion: string) => {
+        setInput(suggestion);
+        setMentionCaret(null);
+        window.requestAnimationFrame(() => { composerInputRef.current?.focus(); composerInputRef.current?.setSelectionRange(suggestion.length, suggestion.length); });
+    };
     const skillMention = mentionCaret === null ? null : /(?:^|\s)@([\p{L}\p{N}_-]*)$/u.exec(input.slice(0, mentionCaret));
     const skillQuery = skillMention?.[1].toLowerCase() ?? '';
     const skillMenuOpen = Boolean(skillMention && isSessionHydrated);
@@ -3129,6 +3279,72 @@ function ChatView({
     };
 
     const [attachedFile, setAttachedFile] = useState<File | null>(null);
+    const activePending = pendingRewind?.session===activeSessionId ? pendingRewind:null;
+    const pendingMismatch=!!activePending&&(activePending.result.scope_mismatch||!sameWorkspace(activePending.result.workspace,workspacePath));
+    const rewoundScope=activePending&&!pendingMismatch?{session:activePending.session,workspace:workspacePath}:null;
+    const activeRewindAttachment=rewoundScope?rewindAttachment:null;
+    const hasDraftAttachment=!!attachedFile||!!activeRewindAttachment;
+    const rewindScopeKey=JSON.stringify([activeSessionId,workspacePath]);
+    const rewindStateReady=!activeSessionId||rewindSyncKey===rewindScopeKey;
+    const rewindCanCompose=rewindStateReady&&!rewindBusy&&!pendingMismatch&&!activePending?.result.recovering;
+    useEffect(() => { if (attachedFile) setRewindAttachment(null); },[attachedFile]);
+    useEffect(()=>{
+        if(!activePending||pendingMismatch)return;
+        const memory=rewindDraftsRef.current.get(activePending.result.undo_token);
+        if(memory)memory.staged={text:input,file:attachedFile,attachment:rewindAttachment};
+    },[activePending,pendingMismatch,input,attachedFile,rewindAttachment]);
+    const installRewindDraft=useCallback((draft:RewindDraftSnapshot)=>{
+        setInput(draft.text);setAttachedFile(draft.file);setRewindAttachment(draft.attachment);
+        setMentionCaret(null);if(fileInputRef.current)fileInputRef.current.value='';
+    },[]);
+    const markRewindRange=useCallback((session:string,result:RewindResult)=>{
+        if(Number.isSafeInteger(result.removed_through_id)&&!rewoundRangesRef.current.some(range=>range.token===result.undo_token))
+            rewoundRangesRef.current=[...rewoundRangesRef.current,{session,first:result.message_id,last:result.removed_through_id,token:result.undo_token}].slice(-256);
+    },[]);
+    useEffect(()=>{
+        const key=rewindScopeKey,session=activeSessionId,workspace=workspacePath;
+        const changed=rewindUiScopeRef.current!==key;
+        rewindUiScopeRef.current=key;
+        const ticket=++rewindSyncTicketRef.current;
+        const previous=pendingRewindRef.current;
+        if(changed){
+            setRewindNotice(null);
+            if(previous&&(previous.session!==session||!sameWorkspace(previous.result.workspace,workspace)))
+                installRewindDraft({text:'',file:null,attachment:null});
+            if(previous&&previous.session!==session)updatePendingRewind(null);
+        }
+        setRewindSyncKey(null);
+        if(!session||!isConnected)return;
+        if(rewindBusyRef.current)return;
+        let live=true;
+        const latest=()=>live&&ticket===rewindSyncTicketRef.current&&activeSessionIdRef.current===session
+            &&sameWorkspace(currentDirectory(),workspace);
+        void loadRewindState({session,workspace}).then(result=>{
+            if(!latest())return;
+            const old=pendingRewindRef.current;
+            if(result?.undo_token){
+                markRewindRange(session,result);
+                let memory=rewindDraftsRef.current.get(result.undo_token);
+                if(!memory){
+                    memory={prior:{text:'',file:null,attachment:null},staged:rewindDraftFor(session,result)};
+                    rewindDraftsRef.current.set(result.undo_token,memory);
+                }
+                updatePendingRewind({session,result});
+                if(!result.scope_mismatch&&(old?.result.undo_token!==result.undo_token||changed||old?.result.scope_mismatch))
+                    installRewindDraft(memory.staged);
+            }else if(old?.session===session){
+                rewindDraftsRef.current.delete(old.result.undo_token);
+                updatePendingRewind(null);
+                setRewindAttachment(null);
+            }
+            setRewindSyncKey(key);
+        }).catch(()=>{
+            if(!latest())return;
+            // Do not guess whether a reversible rewind still exists after an uncertain IPC result.
+            setRewindNotice(tr('Не удалось проверить откат. Повторите проверку.','Unable to check rewind. Retry.'));
+        });
+        return ()=>{live=false;};
+    },[rewindScopeKey,activeSessionId,workspacePath,isConnected,rewindSyncRevision,installRewindDraft,updatePendingRewind,markRewindRange]);
     const [draftImage, setDraftImage] = useState<{ file: File; src: string } | null>(null);
     const attachmentPreviewUrl = draftImage && draftImage.file === attachedFile ? draftImage.src : null;
     const [voiceStarting, setVoiceStarting] = useState(false);
@@ -3165,6 +3381,8 @@ function ChatView({
         text: string,
         level: LogEntry['level'] = 'info',
         detail?: string,
+        sessionId: string | null = activeSessionIdRef.current,
+        taskId?: string,
     ) => {
         const entry: LogEntry = {
             id: ++logSequenceRef.current,
@@ -3173,11 +3391,9 @@ function ChatView({
                 minute: '2-digit',
                 second: '2-digit',
             }),
-            level,
-            text,
-            detail,
+            level, text: diagnosticText(text) ?? text, detail: diagnosticText(detail), sessionId, taskId,
         };
-        setLogs(prev => [...prev.slice(-299), entry]);
+        setLogs(prev => addEntry(prev, entry));
     }, []);
 
 
@@ -3751,6 +3967,7 @@ function ChatView({
 
     useEffect(() => {
         const browserRequests = new Map<string, AbortController>();
+        const journal = journalRef.current;
         return connectAgent(
             {
                 onOpen: (connection) => {
@@ -3784,6 +4001,7 @@ function ChatView({
                     setIsAgentReady(false);
                     setChatTasks({});
                     streamDraftsRef.current.clear();
+                    journal.clear();
                     closedStreamsRef.current.clear();
                     stoppingTasksRef.current.clear();
                     runningTaskRef.current = null;
@@ -3795,6 +4013,8 @@ function ChatView({
                     try {
 
                         const taskId = typeof data.task_id === 'string' ? data.task_id : '';
+                        if (data.type==='chat' && Number.isSafeInteger(data.message_id) && rewoundRangesRef.current.some(
+                            range => range.session===data.session_id && data.message_id>=range.first && data.message_id<=range.last)) return;
                         if (data.type === 'voice_session' && typeof data.session_id === 'string') {
                             if (!activeSessionIdRef.current) void selectSession(data.session_id).catch(error => {
                                 appendLog(tr("Не удалось открыть сессию голосового запроса"), 'error', String(error));
@@ -3802,7 +4022,33 @@ function ChatView({
                             return;
                         }
                         if (data.type === 'reminder_due' && typeof data.message === 'string') {
+                            if (String(data.reminder_id).startsWith('automation-')) {setAutomationRevision(n=>n+1); return;}
                             setReminderNotice({ timer: data.timer === true, background: String(data.reminder_id).startsWith('background-'), message: data.message });
+                            return;
+                        }
+                        if (data.type === 'terminal_panel_request') {
+                            const connection = agentRef.current;
+                            if (!connection?.connected || typeof data.request_id !== 'string') return;
+                            const id = data.request_id, signal = new AbortController();
+                            const current = () => connection === agentRef.current && connection.connected
+                                && data.session_id === activeSessionIdRef.current && !stoppingTasksRef.current.has(taskId)
+                                && Date.now() <= data.deadline;
+                            let finished = false;
+                            const done = (ready: boolean) => {
+                                if (finished) return;
+                                finished = true; window.clearTimeout(timer);
+                                browserRequests.delete(id);
+                                setTerminalPanelRequest(previous => previous?.id === id ? null : previous);
+                                if (!signal.signal.aborted && connection === agentRef.current && connection.connected)
+                                    connection.send({ type: 'browser_reply', request_id: id, reply: {
+                                        code: ready && current() ? 'terminal_ready' : 'unavailable' } });
+                            };
+                            const timer = window.setTimeout(() => done(false), Math.max(0, Math.min(15000, data.deadline - Date.now())));
+                            if (!current()) { done(false); return; }
+                            browserRequests.set(id,signal);
+                            signal.signal.addEventListener('abort', () => done(false), {once:true});
+                            hideCompactSidebar();
+                            setTerminalPanelRequest({id, done}); setWorkspacePanelMode('terminal'); setWorkspacePanelOpen(true);
                             return;
                         }
                         if (data.type === 'browser_cancel') {
@@ -3858,6 +4104,17 @@ function ChatView({
                                 });
                             }
                         }
+                        const eventSession = typeof data.session_id === 'string' ? data.session_id : null;
+                        if (eventSession && taskId) {
+                            if (data.type === 'thought_chunk' && !stoppingTasksRef.current.has(taskId)
+                                && !closedStreamsRef.current.has(taskId) && typeof data.text === 'string') {
+                                journal.add(eventSession, taskId, data.text);
+                            } else if (data.type === 'tool_call' || (data.type === 'chat' && data.role === 'assistant')
+                                || (data.type === 'task_status' && ['completed','cancelled','failed'].includes(data.state))) {
+                                const thought = journal.take(eventSession, taskId);
+                                if (thought) appendLog(tr('Мысли модели', 'Model reasoning'), 'info', thought, eventSession, taskId);
+                            }
+                        }
                         if (data.type === 'chat_chunk' || data.type === 'thought_chunk') {
                             enqueueChunk(data, taskId);
                             return;
@@ -3866,6 +4123,9 @@ function ChatView({
                         const streamKey = (sessionId ?? '') + '/' + taskId;
                         if (data.type === 'chat' && data.role === 'assistant') {
                             if (stoppingTasksRef.current.has(taskId) || (taskId && closedStreamsRef.current.has(taskId))) return;
+                            // Only the committed assistant message is final. Streaming drafts are never logged as replies.
+                            if (eventSession && taskId && typeof data.text === 'string' && data.text.trim())
+                                appendLog(tr('Ответ Веры', 'Vera reply'), 'success', data.text, eventSession, taskId);
                             const draft = streamDraftsRef.current.get(streamKey)?.message;
                             closeStream(streamKey, taskId);
                             if (sessionId !== activeSessionIdRef.current) return;
@@ -4000,7 +4260,7 @@ function ChatView({
                                 runningTaskRef.current = null;
                                 setActivityLabel(null);
                             }
-                            if (data.state === 'failed' && data.reason) {
+                            if (data.state === 'failed' && data.reason && rewindSubmittingRef.current!==taskId) {
                                 pushSystemMessage(fmt("Задача завершилась с ошибкой: {0}", [data.reason]));
                             }
                             return;
@@ -4046,18 +4306,23 @@ function ChatView({
                         }
 
                         if (data.type === 'chat') {
-                            const pendingText = data.text || (data.metadata?.file_name) || '';
-                            if (data.role === 'user' && !(taskId.startsWith('voice-'))
-                                && pendingUserMsgs.current.has(pendingText)) {
-                                pendingUserMsgs.current.delete(pendingText);
-                                return;
-                            }
-                            setMessages(prev => [...prev, {
-                                role: data.role, text: data.text,
+                            const received: Message = {
+                                role: data.role, text: data.metadata?.has_user_text === false ? '' : data.text,
+                                storedId: Number.isSafeInteger(data.message_id) ? data.message_id : undefined,
                                 file: typeof data.metadata?.file_name === 'string' ? data.metadata.file_name : undefined,
                                 fileSize: typeof data.metadata?.file_size === 'number' ? data.metadata.file_size : undefined,
                                 imageAttachment: readAttachmentRef(sessionId, data.metadata),
-                            }]);
+                            };
+                            // Match the native persisted ID to the actual submit, not identical text.
+                            setMessages(prev => {
+                                if (received.storedId != null && prev.some(message => message.storedId === received.storedId)) return prev;
+                                const own = data.role === 'user' && taskId ? prev.findIndex(msg => msg.pendingTaskId === taskId) : -1;
+                                if (own < 0) return [...prev, received];
+                                const next = [...prev];next[own] = {...next[own],storedId:received.storedId,pendingTaskId:undefined,
+                                    imageAttachment: received.imageAttachment ?? next[own].imageAttachment,
+                                    file:received.file ?? next[own].file, fileSize:received.fileSize ?? next[own].fileSize};
+                                return next;
+                            });
                             return;
                         }
                         if (data.type === 'skill_loaded') {
@@ -4127,9 +4392,17 @@ function ChatView({
     const handleSend = useCallback(async (e: React.FormEvent, planCommand?: string) => {
         e.preventDefault();
         const connection = agentRef.current;
-        if (planCommand && (input || attachedFile || activeTaskId)) return;
-        if (sendInProgressRef.current || !composerAvailable || (!planCommand && !input.trim() && !attachedFile) || !connection?.connected) return;
+        const compacting = isCompactCommand(planCommand ?? input);
+        if (planCommand && !compacting && (input || hasDraftAttachment || activeTaskId)) return;
+        if (activePending&&(planCommand||compacting)){
+            setRewindNotice(tr('Сначала отправьте исправленный текст или отмените откат.','Send the edited text or cancel rewind first.'));
+            return;
+        }
+        if(!rewindCanCompose||rewindBusyRef.current)return;
+        if (sendInProgressRef.current || !composerAvailable || (!planCommand && !input.trim() && !hasDraftAttachment) || !connection?.connected) return;
+        const staged=activePending;
         sendInProgressRef.current = true;
+        if(staged){rewindBusyRef.current=true;setRewindBusy('submit');setRewindNotice(null);rewindSyncTicketRef.current++;}
         const selection = sessionLoadGenerationRef.current;
         try {
             setActivityLabel(null);
@@ -4141,8 +4414,22 @@ function ChatView({
                 pushSystemMessage(tr("Не удалось загрузить предыдущий диалог. Сообщение не отправлено."));
                 return;
             }
-            let fullText = planCommand || input.trim();
-            let attachmentId = '';
+            const fullText = planCommand || input.trim();
+            if (compacting) {
+                // App command, not conversation or a model prompt. Never attach a draft file
+                // or replace the user's unsent text when they click the inspector action.
+                const id = activeSessionIdRef.current;
+                if (!id) {
+                    setEmptyCompaction(n => n + 1);
+                    if (!planCommand) { setInput(''); setMentionCaret(null); }
+                    return;
+                }
+                if (connection !== agentRef.current || !connection.connected) return;
+                connection.send({ type: 'command', session_id: id, text: fullText.toLowerCase(), task_id: crypto.randomUUID() });
+                if (!planCommand) { setInput(''); setMentionCaret(null); }
+                return;
+            }
+            let attachmentId = activeRewindAttachment?.id ?? '';
             let imagePreviewDataUrl = '';
             const selectedFile = attachedFile;
 
@@ -4165,7 +4452,8 @@ function ChatView({
                 } catch (err) {
                     const detail = err instanceof Error ? err.message : String(err);
                     appendLog(tr("Не удалось прочитать вложение"), 'error', detail);
-                    pushSystemMessage(fmt("Не удалось прочитать «{0}»: {1}", [selectedFile.name, detail]));
+                    if(staged)setRewindNotice(fmt("Не удалось прочитать «{0}»: {1}",[selectedFile.name,detail]));
+                    else pushSystemMessage(fmt("Не удалось прочитать «{0}»: {1}", [selectedFile.name, detail]));
                     return;
                 }
             }
@@ -4185,17 +4473,18 @@ function ChatView({
 
             if (!runningTaskRef.current) ignoreLateChunksRef.current = false;
 
+            const pendingTaskId = `ui-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
             const userMsg: Message = {
                 role: 'user',
+                pendingTaskId,
                 text: fullText,
-                file: selectedFile?.name,
-                fileSize: selectedFile?.size,
+                file: selectedFile?.name ?? activeRewindAttachment?.name,
+                fileSize: selectedFile?.size ?? activeRewindAttachment?.size,
                 imagePreview: imagePreviewDataUrl || undefined,
                 imageAttachment: imagePreviewDataUrl && attachmentId
-                    ? { sessionId: targetSessionId, attachmentId } : undefined,
+                    ? { sessionId: targetSessionId, attachmentId } : activeRewindAttachment?.image,
             };
             setMessages(prev => [...prev, userMsg]);
-            pendingUserMsgs.current.add(fullText || (selectedFile ? selectedFile.name : ''));
 
             const payload = {
                 type: 'command',
@@ -4203,27 +4492,44 @@ function ChatView({
                 text: fullText,
                 attachment_id: attachmentId || null,
                 thinking_level: thinkingLevel,
-                task_id: `ui-${Date.now()}-${Math.floor(Math.random() * 100000)}`,
+                task_id: pendingTaskId,
             };
 
-            connection.send(payload);
-            if (selectedFile) {
-                setAttachedFile(current => current === selectedFile ? null : current);
-                if (fileInputRef.current) fileInputRef.current.value = '';
+            setChatTasks(prev => ({ ...prev, [payload.task_id]: { sessionId: targetSessionId } }));
+            if(staged){
+                rewindSubmittingRef.current=payload.task_id;
+                try{
+                    const admission=connection.send(payload);
+                    if(!admission)throw new Error('Agent disconnected');
+                    await admission;
+                }catch(reason){
+                    if(activeSessionIdRef.current===targetSessionId){
+                        setMessages(prev=>prev.filter(message=>message.pendingTaskId!==payload.task_id));
+                        setRewindNotice(typeof reason==='string'?reason:tr('Сообщение не отправлено. Откат не подтверждён.','Message not sent. Rewind is still staged.'));
+                    }
+                    setChatTasks(prev=>{const next={...prev};delete next[payload.task_id];return next;});
+                    return;
+                }finally{rewindSubmittingRef.current=null;}
+                rewindDraftsRef.current.delete(staged.result.undo_token);
+                if(pendingRewindRef.current?.result.undo_token===staged.result.undo_token)updatePendingRewind(null);
+            }else connection.send(payload);
+            if(activeSessionIdRef.current===targetSessionId&&(!staged||sameWorkspace(staged.result.workspace,currentDirectory()))){
+                if(selectedFile){
+                    setAttachedFile(current=>current===selectedFile?null:current);
+                    if(fileInputRef.current)fileInputRef.current.value='';
+                }
+                setInput('');setRewindAttachment(null);setRewindNotice(null);
             }
-            {
-                setChatTasks(prev => ({ ...prev, [payload.task_id]: { sessionId: targetSessionId } }));
-            }
-            appendLog(tr("Запрос отправлен"), 'info', fullText || selectedFile?.name);
-            setInput('');
+            appendLog(tr("Запрос отправлен"), 'info', fullText || selectedFile?.name || activeRewindAttachment?.name, targetSessionId, pendingTaskId);
         } catch (error) {
             const detail = error instanceof Error ? error.message : String(error);
             appendLog(tr("Не удалось отправить сообщение"), 'error', detail);
             pushSystemMessage(tr("Не удалось отправить сообщение. Попробуйте ещё раз."));
         } finally {
             sendInProgressRef.current = false;
+            if(staged){rewindBusyRef.current=false;setRewindBusy(null);setRewindSyncRevision(n=>n+1);}
         }
-    }, [appendLog, input, activeTaskId, attachedFile, thinkingLevel, composerAvailable, pushSystemMessage, reconcileActiveSession, startNewSession]);
+    }, [appendLog,input,activeTaskId,attachedFile,thinkingLevel,composerAvailable,pushSystemMessage,reconcileActiveSession,startNewSession,hasDraftAttachment,activeRewindAttachment,activePending,rewindCanCompose,updatePendingRewind]);
 
     const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
@@ -4231,12 +4537,13 @@ function ChatView({
     }, []);
 
     const handleRemoveFile = useCallback(() => {
-        setAttachedFile(null);
+        setAttachedFile(null);setRewindAttachment(null);
         if (fileInputRef.current) fileInputRef.current.value = '';
         composerInputRef.current?.focus({ preventScroll: true });
     }, []);
 
     const toggleVoice = useCallback(async () => {
+        if(pendingRewindRef.current?.session===activeSessionIdRef.current||rewindBusyRef.current)return;
         const connection = agentRef.current;
         if (voiceStartRef.current || !connection || !connection.connected) return;
         if (agentRuntime?.voiceBackground) {
@@ -4316,6 +4623,67 @@ function ChatView({
         || agentRuntime?.components.tts.status === 'ready');
     const micLabel = (agentRuntime?.voiceBackground ? tr("Выключить фоновую активацию") : micActive ? tr("Остановить голосовой ввод") : tr("Включить голосовой ввод"));
 
+    const rewindEnabled = isConnected && isSessionHydrated && rewindStateReady && !activePending && !rewindBusy
+        && !Object.keys(chatTasks).length && !speechActive && !micActive && !voiceStarting;
+    const rewindCaptureRef=useRef<RewindDraftSnapshot>({text:'',file:null,attachment:null});
+    rewindCaptureRef.current={text:input,file:attachedFile,attachment:activeRewindAttachment};
+    const refreshRewindChat=useCallback(async(session:string)=>{
+        bumpSessionsRevision();
+        window.dispatchEvent(new Event('vera-workspace-files-changed'));
+        if(session!==activeSessionIdRef.current)return;
+        for(const [key,value] of streamDraftsRef.current)if(value.sessionId===session)streamDraftsRef.current.delete(key);
+        sessionLoadRef.current=null;
+        setTaskPlan(null);journalRef.current.clear(session);setLogs(rows=>rows.filter(row=>row.sessionId && row.sessionId!==session));setPreviewImage(null);setImageContextMenu(null);
+        setHistoryRevision(n=>n+1);
+        try{await selectSession(session);}
+        catch{if(session===activeSessionIdRef.current)setRewindNotice(tr('Не удалось обновить чат. Откройте сессию снова.','Could not refresh chat. Reopen this session.'));}
+        if(activeSessionIdRef.current===session)focusComposerSoon();
+    },[selectSession,focusComposerSoon]);
+    const chooseRewind=useCallback(async(message:Message)=>{
+        const session=activeSessionIdRef.current,workspace=currentDirectory();
+        if(!rewindEnabled||rewindBusyRef.current||sendInProgressRef.current||!session||message.role!=='user'||message.storedId==null)return;
+        const prior=rewindCaptureRef.current;
+        rewindBusyRef.current=true;setRewindBusy('start');setRewindNotice(null);rewindSyncTicketRef.current++;
+        try{
+            const result=await startRewind({session,workspace,messageId:message.storedId});
+            if(!result.undo_token)throw new Error('Pending rewind token missing');
+            const staged=rewindDraftFor(session,result,message);
+            rewindDraftsRef.current.set(result.undo_token,{prior,staged});
+            markRewindRange(session,result);
+            if(session===activeSessionIdRef.current){
+                updatePendingRewind({session,result});
+                if(sameWorkspace(result.workspace,currentDirectory())&&!result.scope_mismatch)installRewindDraft(staged);
+            }
+            await refreshRewindChat(session);
+        }catch(reason){
+            if(session===activeSessionIdRef.current&&sameWorkspace(workspace,currentDirectory()))
+                setRewindNotice(typeof reason==='string'?reason:tr('Не удалось выполнить откат.','Could not rewind.'));
+        }finally{
+            rewindBusyRef.current=false;setRewindBusy(null);setRewindSyncRevision(n=>n+1);
+        }
+    },[rewindEnabled,markRewindRange,updatePendingRewind,installRewindDraft,refreshRewindChat]);
+    const undoMessageRewind=useCallback(async()=>{
+        const pending=pendingRewindRef.current;
+        if(!pending||pending.session!==activeSessionIdRef.current||rewindBusyRef.current||sendInProgressRef.current)return;
+        const {session,result}=pending,token=result.undo_token;
+        rewindBusyRef.current=true;setRewindBusy('cancel');setRewindNotice(null);rewindSyncTicketRef.current++;
+        try{
+            await cancelRewind({session,workspace:result.workspace||''},token);
+            const prior=rewindDraftsRef.current.get(token)?.prior;
+            rewindDraftsRef.current.delete(token);
+            rewoundRangesRef.current=rewoundRangesRef.current.filter(range=>range.token!==token);
+            if(session===activeSessionIdRef.current){
+                updatePendingRewind(null);
+                installRewindDraft(sameWorkspace(result.workspace,currentDirectory())&&prior?prior:{text:'',file:null,attachment:null});
+            }
+            await refreshRewindChat(session);
+        }catch(reason){
+            if(session===activeSessionIdRef.current)setRewindNotice(typeof reason==='string'?reason:tr('Не удалось отменить откат.','Could not cancel rewind.'));
+        }finally{
+            rewindBusyRef.current=false;setRewindBusy(null);setRewindSyncRevision(n=>n+1);
+        }
+    },[updatePendingRewind,installRewindDraft,refreshRewindChat]);
+    const ComposerField=rewoundScope?'textarea':'input';
     const imageMenu = <ImageContextMenu menu={imageContextMenu} onClose={() => setImageContextMenu(null)} />;
 
     return (
@@ -4374,7 +4742,7 @@ function ChatView({
                 />
             )}
             <main
-                className={`vera-workspace-main${messages.length === 0 && isSessionHydrated && composerAvailable && !logsOpen && !activeTaskId && !attachedFile ? ' is-welcome' : ''}`}
+                className={`vera-workspace-main${messages.length === 0 && !activePending && isSessionHydrated && composerAvailable && !logsOpen && !activeTaskId && !attachedFile ? ' is-welcome' : ''}`}
                 onDragEnter={handleDragEnter}
                 onDragOver={handleDragOver}
                 onDragLeave={handleDragLeave}
@@ -4407,7 +4775,7 @@ function ChatView({
                 <div className="conversation-title">
                     {workspaceName && messages.length > 0 && <small>{workspaceName}</small>}
                     <strong>{notesOpen ? tr("Заметки") : skillsOpen ? tr("Навыки") : projectsOpen ? tr("Проекты")
-                        : activeSessionId && messages.length ? (sessionTitle?.id === activeSessionId ? sessionTitle.title : messages[0]?.role === 'user' && messages[0].text.slice(0, 100)) || tr("Диалог") : tr("Новая сессия")}</strong>
+                        : activeSessionId && (messages.length||activePending) ? (sessionTitle?.id === activeSessionId ? sessionTitle.title : messages[0]?.role === 'user' && messages[0].text.slice(0, 100)) || activePending?.result.text?.slice(0,100) || tr("Диалог") : tr("Новая сессия")}</strong>
                 </div>
                 <div className="vera-workspace-window-actions no-drag-region">
                     <button
@@ -4502,6 +4870,7 @@ function ChatView({
                                 isLightMode={isLightMode}
                                 onImageOpen={handleImageOpen}
                                 onImageContextMenu={openImageContextMenu}
+                                onRewind={rewindEnabled ? chooseRewind : undefined}
                             />
                         );
                     })}
@@ -4519,10 +4888,10 @@ function ChatView({
                 <div ref={messagesEndRef} />
             </div>
 
-            {(composerAvailable || logsOpen) && (
+            {(composerAvailable || logsOpen || activePending || isConnected) && (
             <div className={`vera-workspace-composer-wrap${composerAvailable ? '' : ' logs-before-ready'}`}>
                 <AnimatePresence initial={false}>
-                    {logsOpen && <WorkspaceLogPanel entries={logs} onClear={() => setLogs([])} reduceMotion={reduceMotion} />}
+                    {logsOpen && <WorkspaceLogPanel entries={visibleLogs} onClear={() => {journalRef.current.clear(activeSessionId);setLogs(rows=>rows.filter(row=>row.sessionId && row.sessionId!==activeSessionId));}} reduceMotion={reduceMotion} />}
                 </AnimatePresence>
                 {composerAvailable && taskPlan && (
                     <div className="vera-task-plan">
@@ -4538,14 +4907,19 @@ function ChatView({
                                 <p>{taskPlan.goal}</p>
                                 {taskPlan.steps.map((s, i) => <div key={i}>{s.done ? '✓' : '○'} {s.title}</div>)}
                                 {!activeTaskId && !taskPlan.resume && <p>{tr("Проверьте результат команды вручную. Автоповтор отключён.")}</p>}
-                                {!activeTaskId && <button type="button" disabled={!!input || !!attachedFile}
+                                {!activeTaskId && <button type="button" disabled={!!input || hasDraftAttachment||!!activePending||!rewindCanCompose}
                                     onClick={e => void handleSend(e, tr("/забыть-план"))}>{tr("Удалить план")}</button>}
                             </div>
                         </details>
                         {!activeTaskId && taskPlan.resume && <button type="button" className="vera-plan-resume"
-                            disabled={!!input || !!attachedFile} onClick={e => void handleSend(e, tr("/продолжить"))}>{tr("Продолжить")}</button>}
+                            disabled={!!input || hasDraftAttachment||!!activePending||!rewindCanCompose} onClick={e => void handleSend(e, tr("/продолжить"))}>{tr("Продолжить")}</button>}
                     </div>
                 )}
+                {!composerAvailable&&isConnected&&<ContextMeter key={JSON.stringify([activeSessionId,workspacePath,runtimeInfo.model_name,runtimeInfo.model_path,isConnected,isAgentReady,historyRevision])}
+                    session={activeSessionId} workspace={workspacePath} model={runtimeInfo.model_name} connected={isConnected}
+                    activeTask={Boolean(activeTaskId)} emptyCompaction={emptyCompaction}/>}
+                {!composerAvailable&&activePending&&<div className="flex justify-end"><MessageRewindCancel
+                    disabled={!!rewindBusy||!isConnected} busy={rewindBusy==='cancel'} onCancel={()=>void undoMessageRewind()}/></div>}
                 {composerAvailable && <>
                 {attachedFile && !attachmentPreviewUrl && (
                     <div className="attachment-preview-wrap">
@@ -4582,7 +4956,7 @@ function ChatView({
                     className="hidden"
                 />
 
-                {messages.length === 0 && (
+                {messages.length === 0 && !activePending && (
                     <div className="conversation-welcome">
                         <h1><VeraWordmark welcome /></h1>
                         {ipcRenderer && <button type="button" className="welcome-directory"
@@ -4593,7 +4967,30 @@ function ChatView({
                         </button>}
                     </div>
                 )}
+                <ContextMeter key={JSON.stringify([activeSessionId,workspacePath,runtimeInfo.model_name,runtimeInfo.model_path,isConnected,isAgentReady,historyRevision])}
+                    session={activeSessionId} workspace={workspacePath} model={runtimeInfo.model_name} connected={isConnected}
+                    activeTask={Boolean(activeTaskId)} emptyCompaction={emptyCompaction}/>
+                {(rewindNotice||pendingMismatch||activePending?.result.recovering)&&<div className="rewind-inline-error" role="alert">
+                    {rewindNotice||(pendingMismatch?tr('Откат в другой папке. Вернитесь в неё или отмените.','Rewind belongs to another workspace. Return there or cancel.'):
+                        tr('Откат прерван. Повторите отмену.','Rewind interrupted. Retry cancellation.'))}
+                    {!rewindStateReady&&!rewindBusy&&<button type="button" className="underline ml-2" onClick={()=>setRewindSyncRevision(n=>n+1)}>{tr('Повторить','Retry')}</button>}
+                </div>}
+                {Boolean(activePending?.result.untracked?.length)&&!rewindNotice&&<p className="rewind-inline-note" role="status">{tr('Действия вне журнала не отменены.','Untracked actions were not undone.')}</p>}
+                {activeRewindAttachment && !attachedFile && <div className="attachment-preview-wrap">
+                    <div className="attachment-card"><div className="attachment-icon"><FileText size={18}/></div>
+                        <div className="attachment-body"><div className="attachment-name" title={activeRewindAttachment.name}>{activeRewindAttachment.name}</div>
+                            <div className="attachment-meta-line">{tr('Исходное вложение','Original attachment')}{activeRewindAttachment.size ? ' · '+formatFileSize(activeRewindAttachment.size) : ''}</div>
+                        </div><button type="button" className="attachment-remove" title={tr('Убрать файл')} aria-label={tr('Убрать файл')} onClick={handleRemoveFile}><X size={14}/></button>
+                    </div>
+                </div>}
                 <form onSubmit={handleSend} className="vera-workspace-composer">
+                    {compactSuggestion && <div className="composer-skill-menu" id={commandListId} role="listbox" aria-label={tr('Команды чата','Chat commands')}>
+                        <button id={commandListId + '-0'} type="button" role="option" aria-selected="true" tabIndex={-1}
+                            onMouseDown={event => event.preventDefault()} onClick={() => completeCompact(compactSuggestion)}>
+                            <FileStack size={16}/><span><strong>{compactSuggestion}</strong>
+                            <span className="composer-skill-description">{tr('Сжать контекст, сохранив сообщения','Compact context and keep original messages')}</span></span>
+                        </button>
+                    </div>}
                     {skillMenuOpen && (
                         <div className="composer-skill-menu" id={skillListId} role="listbox" aria-label={tr("Навыки Vera")}>
                             {skillMatches.map((skill, index) => (
@@ -4630,17 +5027,17 @@ function ChatView({
                         <button
                             type="button"
                             onClick={() => fileInputRef.current?.click()}
-                            className={`vera-workspace-composer-tool ${attachedFile ? 'active' : ''}`}
-                            disabled={!isSessionHydrated}
+                            className={`vera-workspace-composer-tool ${hasDraftAttachment ? 'active' : ''}`}
+                            disabled={!isSessionHydrated||!rewindCanCompose}
                             title={tr("Прикрепить файл")}
                             aria-label={tr("Прикрепить файл")}
                         >
                             <Plus size={18} />
                         </button>
 
-                        <input
-                            ref={composerInputRef}
-                            type="text"
+                        <ComposerField
+                            ref={(element: HTMLInputElement| HTMLTextAreaElement | null)=>{composerInputRef.current=element;}}
+                            {...(rewoundScope ? { rows: 2 } : { type:'text' })}
                             value={input}
                             onChange={(event) => {
                                 setInput(event.currentTarget.value);
@@ -4655,7 +5052,18 @@ function ChatView({
                                 }
                             }}
                             onKeyDown={event => {
-                                if (!skillMenuOpen || event.nativeEvent.isComposing) return;
+                                if (event.nativeEvent.isComposing) return;
+                                if (compactSuggestion) {
+                                    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setMentionCaret(null); }
+                                    else if (event.key === 'Tab' || (event.key === 'Enter' && !isCompactCommand(input))) {
+                                        event.preventDefault(); completeCompact(compactSuggestion);
+                                    }
+                                    return;
+                                }
+                                if (!skillMenuOpen) {
+                                    if (rewoundScope && event.key==='Enter' && !event.shiftKey) {event.preventDefault();event.currentTarget.form?.requestSubmit();}
+                                    return;
+                                }
                                 if (event.key === 'Escape') {
                                     event.preventDefault();
                                     event.stopPropagation();
@@ -4672,15 +5080,15 @@ function ChatView({
                             role="combobox"
                             aria-label={tr("Сообщение")}
                             aria-autocomplete="list"
-                            aria-expanded={skillMenuOpen}
-                            aria-controls={skillMenuOpen ? skillListId : undefined}
-                            aria-activedescendant={skillMatches.length ? skillListId + '-' + selectedSkillIndex : undefined}
-                            disabled={!isSessionHydrated}
+                            aria-expanded={skillMenuOpen || !!compactSuggestion}
+                            aria-controls={skillMenuOpen ? skillListId : compactSuggestion ? commandListId : undefined}
+                            aria-activedescendant={skillMatches.length ? skillListId + '-' + selectedSkillIndex : compactSuggestion ? commandListId + '-0' : undefined}
+                            disabled={!isSessionHydrated||!rewindCanCompose}
                             placeholder={!isSessionHydrated
                                 ? tr("Загрузка предыдущего диалога...")
                                 : modelStarting ? tr("Сообщение отправится после загрузки модели")
                                 : (attachmentPreviewUrl ? tr("Спросите об изображении…") : attachedFile ? tr("Спросите о прикреплённом файле...") : tr("Написать сообщение..."))}
-                            className="vera-workspace-composer-input"
+                            className={`vera-workspace-composer-input${rewoundScope?' rewound-textarea':''}`}
                         />
                         {(activeTaskId || speechActive) && (
                             <button
@@ -4714,16 +5122,18 @@ function ChatView({
                             type="button"
                             onClick={toggleVoice}
                             className="vera-workspace-mic-button"
-                            disabled={voiceStarting || (!agentRuntime?.voiceBackground && !micActive && (!isAgentReady || !isSessionHydrated))}
+                            disabled={!!activePending||!rewindCanCompose||voiceStarting || (!agentRuntime?.voiceBackground && !micActive && (!isAgentReady || !isSessionHydrated))}
                             title={micLabel}
                             aria-label={micLabel}
                             aria-pressed={micActive}
                         >
                             {micActive ? <Mic size={17} /> : <MicOff size={17} />}
                         </button>
+                        {activePending&&<MessageRewindCancel disabled={!!rewindBusy||!isConnected} busy={rewindBusy==='cancel'}
+                            onCancel={()=>void undoMessageRewind()}/>}
                         {!activeTaskId && !speechActive && (
                             <button type="submit" className="composer-send" title={tr("Отправить")} aria-label={tr("Отправить")}
-                                disabled={!isSessionHydrated || (!input.trim() && !attachedFile)}>
+                                disabled={!isSessionHydrated||!rewindCanCompose||(!input.trim()&&!hasDraftAttachment)}>
                                 <ArrowUp size={17} />
                             </button>
                         )}
@@ -4779,6 +5189,7 @@ function ChatView({
                     <TerminalSquare size={11} />
                 </button>
             </div>
+            <AutomationInbox version={automationRevision} />
             {reminderNotice && (
                 <div className="flex items-center justify-between gap-3 border-t px-4 py-2 text-sm" role="status">
                     <span className="whitespace-pre-line break-words"><strong>{reminderNotice.background ? tr("Фоновые задачи") : reminderNotice.timer ? tr("Таймер") : tr("Напоминание")}</strong> {reminderNotice.message}</span>
@@ -4789,6 +5200,7 @@ function ChatView({
             </main>
             {(workspacePanelOpen || workspacePanelOpened) && (
                 <WorkspacePanel
+                    terminalRequest={terminalPanelRequest}
                     mode={workspacePanelMode}
                     visible={workspacePanelOpen}
                     onModeChange={setWorkspacePanelMode}

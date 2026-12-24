@@ -1,0 +1,7 @@
+.vera-auto-inbox{flex:0 1 auto;min-height:0;max-height:34vh;overflow:auto;overscroll-behavior:contain;border-top:1px solid var(--border, #bba8a866);padding:.5rem 1rem;font-size:.86rem;line-height:1.45;color:inherit;background:inherit}
+.vera-auto-inbox header,.vera-auto-confirm{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}
+.vera-auto-inbox header{justify-content:space-between;font-size:.72rem;font-weight:650;opacity:.78}
+.vera-auto-title{font-weight:600;overflow-wrap:anywhere}
+.vera-auto-inbox button{border:1px solid currentColor;border-radius:.42rem;padding:.1rem .5rem;line-height:1.4;background:transparent;color:inherit;cursor:pointer}
+.vera-auto-inbox button:disabled{opacity:.55}.vera-auto-result{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;margin-top:.3rem}
+.vera-auto-result a{font-weight:600;text-decoration:underline;text-underline-offset:.15em}

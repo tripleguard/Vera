@@ -47,6 +47,7 @@ pub(super) struct Pending {
     pub request: crate::Request,
     pub message_id: u64,
     pub scope: String,
+    pub epoch:String,
     pub receiver: tokio::sync::oneshot::Receiver<Option<String>>,
 }
 pub(super) struct Evidence {
@@ -81,7 +82,7 @@ impl crate::Inner {
             match item.receiver.try_recv() {
                 Err(TryRecvError::Empty) => self.waiting.push_back(item),
                 Ok(Some(tail)) => {
-                    if item
+                    if !self.history.scope_now(&item.request.session_id).ok().flatten().is_some_and(|s|s.epoch==item.epoch) || item
                         .request
                         .workspace
                         .as_deref()

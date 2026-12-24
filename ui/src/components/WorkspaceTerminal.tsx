@@ -1,10 +1,13 @@
 import { tr, fmt } from "../services/i18n";
+import { workspaceFolderError } from '../services/workspaceFolderErrors';
 import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 
-export default function WorkspaceTerminal({ active }: { active: boolean }) {
+export type TerminalOpenRequest = { id: string; done(ready: boolean): void };
+
+export default function WorkspaceTerminal({ active, request }: { active: boolean; request: TerminalOpenRequest | null }) {
     const hostRef = useRef<HTMLDivElement>(null);
     const terminalRef = useRef<Terminal | null>(null);
     const fitRef = useRef<(() => void) | null>(null);
@@ -95,7 +98,8 @@ export default function WorkspaceTerminal({ active }: { active: boolean }) {
             }).catch(error => {
                 if (disposed) return;
                 setPhase('error');
-                term.writeln(fmt("Не удалось запустить CMD: {0}", [String(error?.message || error)]));
+                const reason = String(error?.message || error);
+                term.writeln(fmt("Не удалось запустить CMD: {0}", [reason.startsWith('folder_') ? workspaceFolderError(reason) : reason]));
             });
         } else {
             setPhase('error');
@@ -114,6 +118,18 @@ export default function WorkspaceTerminal({ active }: { active: boolean }) {
         };
     }, [generation]);
 
+    const attempt = useRef<string | null>(null);
+    useEffect(() => {
+        if (!active || !request) return;
+        // An explicitly reopened, previously exited shell can be started once, as by the Restart button.
+        if (attempt.current !== request.id && (phase === 'exited' || phase === 'error')) {
+            attempt.current = request.id;
+            setPhase('starting'); setGeneration(value => value + 1); return;
+        }
+        attempt.current = request.id;
+        if (phase !== 'starting') request.done(phase === 'running');
+    }, [active, request, phase]);
+
     useEffect(() => {
         if (!active) return;
         const frame = requestAnimationFrame(() => {
@@ -124,7 +140,7 @@ export default function WorkspaceTerminal({ active }: { active: boolean }) {
     }, [active]);
 
     return (
-        <div className="workspace-terminal-view" style={{ display: active ? undefined : 'none' }}>
+        <div className="workspace-terminal-view" data-phase={phase} style={{ display: active ? undefined : 'none' }}>
             <div className="workspace-panel-heading">
                 <strong>CMD</strong>
                 <div className="workspace-heading-actions">

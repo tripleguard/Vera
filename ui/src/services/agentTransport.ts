@@ -1,8 +1,9 @@
 import { tr } from "./i18n";
+import { deliverContextEvent } from './sessionContext';
 import { Channel, invoke } from '@tauri-apps/api/core';
 export interface AgentConnection {
     readonly connected: boolean;
-    send(message: Record<string, any>): void;
+    send(message: Record<string, any>): void | Promise<unknown>;
 }
 
 interface AgentHandlers {
@@ -214,7 +215,13 @@ export function connectAgent(handlers: AgentHandlers, reconnectMs: number): () =
         const deliver = (data: unknown) => {
             if (data && typeof data === 'object' && 'type' in data && data.type === 'runtime_info'
                 && 'model_name' in data && typeof data.model_name === 'string') rustModel = data.model_name;
-            if (current && data && typeof data === 'object') handlers.onMessage(data);
+            if (current && data && typeof data === 'object') {
+                if ('type' in data && (data.type === 'context_report' || data.type === 'context_notice')) deliverContextEvent(data);
+                else {
+                    if('type' in data&&(data.type==='chat'||data.type==='task_status'))deliverContextEvent(data);
+                    handlers.onMessage(data);
+                }
+            }
         };
         const connection: AgentConnection = {
             get connected() { return current && opened; },
@@ -258,6 +265,8 @@ export function connectAgent(handlers: AgentHandlers, reconnectMs: number): () =
                 void request.catch(error => deliver(cancelling ? { type: 'cancel_rejected', task_id } : {
                     type: 'task_status', task_id, session_id, state: 'failed', reason: describeError(error),
                 }));
+                // Rewind drafts only settle after native admission, not on an optimistic click.
+                return request;
             },
         };
         disconnect = () => { current = false; unwatch(); };

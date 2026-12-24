@@ -96,6 +96,7 @@ mod win {
     }
     const SCRIPT: &str = r#"
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+$ProgressPreference='SilentlyContinue'
 while ($null -ne ($veraLine=[Console]::ReadLine())) {
  $global:LASTEXITCODE=0
  $ErrorActionPreference='Stop'
@@ -103,7 +104,7 @@ while ($null -ne ($veraLine=[Console]::ReadLine())) {
   . ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($veraLine)))) 2>&1 | Out-Default
   $veraOK=$? -and ($LASTEXITCODE -eq 0)
  } catch { [Console]::WriteLine($_.Exception.Message); $veraOK=$false }
- [Console]::WriteLine("VERA_MARK"+[int]$veraOK)
+ [Console]::WriteLine('VERA_MARK'+[int]$veraOK)
 }
 "#;
     impl Log {
@@ -196,12 +197,6 @@ while ($null -ne ($veraLine=[Console]::ReadLine())) {
                     .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
             let marker = uuid::Uuid::new_v4().simple().to_string();
             let script = SCRIPT.replace("VERA_MARK", &marker);
-            let encoded = base64::engine::general_purpose::STANDARD.encode(
-                script
-                    .encode_utf16()
-                    .flat_map(u16::to_le_bytes)
-                    .collect::<Vec<_>>(),
-            );
             let job = Job::new(24, true)?;
             let mut child = Command::new(exe)
                 .current_dir(root)
@@ -209,8 +204,13 @@ while ($null -ne ($veraLine=[Console]::ReadLine())) {
                     "-NonInteractive",
                     "-NoProfile",
                     "-NoLogo",
-                    "-EncodedCommand",
-                    &encoded,
+                    // On Windows PowerShell 5.1 -EncodedCommand serializes redirected
+                    // warnings to CLIXML even with -OutputFormat Text. Only the fixed,
+                    // generated-marker bootstrap is passed here. Actual approved commands
+                    // remain base64 framed on stdin; they never become process arguments.
+                    "-OutputFormat", "Text",
+                    "-Command",
+                    &script,
                 ])
                 .creation_flags(CREATE_NO_WINDOW)
                 .stdin(Stdio::piped())
@@ -506,7 +506,17 @@ while ($null -ne ($veraLine=[Console]::ReadLine())) {
                 |_, _| true,
             )
         };
+        let denied = m.run("a",dir.path(),serde_json::json!({"action":"start","command":"Start-Process powershell"}),
+            Arc::new(AtomicBool::new(false)),true,inbox.clone().into(),|_,_| false);
+        assert_eq!(denied.error_code,Some("denied"));
+        assert!(m.0.lock().unwrap().is_none(),"denial cannot spawn a shell");
         assert_eq!(call("a", "run", "$value=40").outcome, "ok");
+        let text = call("a", "run", "Write-Progress 'busy' -PercentComplete 10; Write-Warning 'WARN123'; Write-Output 'OUT123'");
+        assert_eq!(text.outcome,"ok");
+        assert!(text.message.contains("WARN123") && text.message.contains("OUT123") && !text.message.contains("#< CLIXML"),"{}",text.message);
+        let err=call("a","run","Write-Error 'ERR123'");
+        assert_eq!(err.error_code,Some("powershell_failed"));
+        assert!(err.message.contains("ERR123") && !err.message.contains("#< CLIXML"),"{}",err.message);
         assert_eq!(
             call("b", "run", "$value=0").error_code,
             Some("terminal_busy")

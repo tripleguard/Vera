@@ -30,6 +30,8 @@ mod tests {
         ] {
             assert!(intent(s, false).is_none(), "{s}");
         }
+        assert!(intent("What is the exact name of the test environment in our fictional project? Return only the name.",false).is_none());
+        assert!(intent("Please test the project",false).unwrap().run);
         let write = intent(
             "Создай в проекте demo/index.html, внутри только заголовок",
             false,
@@ -315,7 +317,10 @@ pub(crate) fn intent(text: &str, recent: bool) -> Option<Intent> {
         (p[0].as_str(), p[1].as_str()),
         ("через", "терминал") | ("в", "терминале") | ("in", "terminal")
     ));
-    let launch = (explicit_terminal && !write && !is(&["напиши", "создай", "составь"])
+    // "the test environment" / "test results" are nouns, not permission to
+    // run anything. Accept English "test" here only as an imperative verb.
+    let test_command=w.first().is_some_and(|s|s=="test")||w.windows(2).any(|p|matches!(p[0].as_str(),"please"|"then"|"and"|"also")&&p[1]=="test");
+    let launch = test_command || (explicit_terminal && !write && !is(&["напиши", "создай", "составь"])
         && is(&["проверь", "покажи", "выведи", "узнай", "посмотри", "check", "show"]))
         || is(&[
         "запусти",
@@ -326,7 +331,6 @@ pub(crate) fn intent(text: &str, recent: bool) -> Option<Intent> {
         "протестируй",
         "run",
         "execute",
-        "test",
     ]);
     if is(&["bash"]) && !ps && !write {
         return None;

@@ -724,7 +724,6 @@ fn main() {
         }));
     }
     builder
-        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(setup)
         .invoke_handler(tauri::generate_handler![

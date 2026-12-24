@@ -16,6 +16,10 @@ const MAX_SSE_FRAME: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ModelMessage<'a> {
+    #[serde(skip)]
+    pub historical: bool,
+    #[serde(skip)]
+    attachment_tokens:usize,
     pub role: &'static str,
     content: Option<Content<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,6 +50,7 @@ struct ImageUrl<'a> {
 impl<'a> ModelMessage<'a> {
     pub fn text(role: &'static str, text: &'a str) -> Self {
         Self {
+            historical:false,attachment_tokens:0,
             role,
             content: Some(Content::Text(text)),
             tool_calls: None,
@@ -67,6 +72,7 @@ impl<'a> ModelMessage<'a> {
 
     pub fn calls(calls: &'a [ToolCall]) -> Self {
         Self {
+            historical:false,attachment_tokens:0,
             role: "assistant",
             content: None,
             tool_calls: Some(calls),
@@ -74,6 +80,19 @@ impl<'a> ModelMessage<'a> {
         }
     }
 
+    pub fn attachment(mut self,text:&str)->Self{self.attachment_tokens=crate::context::tokens(text);self}
+    pub(crate) fn compact_source_ids(&self)->Vec<i64>{match &self.content{Some(Content::Text(s))=>s.lines().filter_map(|line|{let (n,role)=line.strip_prefix('#')?.split_once(' ')?;(role.starts_with("USER ")||role.starts_with("ASSISTANT ")).then(||n.parse::<i64>().ok()).flatten()}).collect(),_=>Vec::new()}}
+    pub fn contains_plain(&self,fragment:&str)->bool {matches!(&self.content,Some(Content::Text(t)) if t.contains(fragment))}
+    pub fn cost(&self)->(usize,usize) {
+        use crate::context::tokens;
+        let (body,image)=match &self.content {
+            Some(Content::Text(text))=>(tokens(text),0),
+            Some(Content::Parts(parts))=>(parts.iter().map(|p|match p { ContentPart::Text{text}=>tokens(text),_=>0 }).sum(),1536),
+            None=>(0,0),
+        };
+        let calls=self.tool_calls.map_or(0,|calls|calls.iter().map(|c|tokens(&c.id)+tokens(&c.function.name)+tokens(&c.function.arguments)+12).sum());
+        (body.saturating_sub(self.attachment_tokens)+calls+self.tool_call_id.map_or(0,tokens)+6,image+self.attachment_tokens)
+    }
     pub fn with_text(mut self, text: &'a str) -> Self {
         self.content = (!text.is_empty()).then_some(Content::Text(text));
         self
@@ -94,7 +113,9 @@ pub(crate) struct Provider {
     selected_model: OnceLock<String>,
     advertised_vision: AtomicU8,
     ollama: AtomicBool,
+    llama_cpp:AtomicBool,
     managed: bool,
+    slot: std::sync::atomic::AtomicUsize,
 }
 
 impl Provider {
@@ -122,7 +143,9 @@ impl Provider {
             selected_model: OnceLock::new(),
             advertised_vision: AtomicU8::new(0),
             ollama: AtomicBool::new(false),
+            llama_cpp:AtomicBool::new(false),
             managed,
+            slot:0.into(),
         })
     }
 
@@ -130,6 +153,22 @@ impl Provider {
         self.selected_model.get().unwrap_or(&self.requested_model)
     }
 
+    pub(crate) fn known_llama(&self)->bool{self.managed||self.llama_cpp.load(Ordering::Acquire)}
+    pub(crate) fn external(&self)->bool{!self.managed}
+    pub fn window(&self,launch:usize)->(Option<usize>,&'static str) {
+        let v=self.slot.load(Ordering::Acquire);
+        if v>0 {(Some(v),"slot")} else if self.managed {(Some(launch),"managed-launch")} else {(None,"configured")}
+    }
+    async fn read_slot(&self,base:&reqwest::Url){
+        if !self.managed{return}
+        // Never send llama.cpp-specific discovery calls to an arbitrary external provider.
+        if let Ok(Ok(Some(n)))=tokio::time::timeout(Duration::from_millis(900),async{
+            let mut r=self.http.get(base.join("/props").unwrap()).send().await?.error_for_status()?;
+            let mut data=Vec::new();while let Some(chunk)=r.chunk().await? {if data.len()+chunk.len()>65536{return Ok(None)}data.extend(chunk);}
+            let v:Value=serde_json::from_slice(&data).unwrap_or_default();
+            Ok::<_,reqwest::Error>(v.pointer("/default_generation_settings/n_ctx").and_then(Value::as_u64).and_then(|n|usize::try_from(n).ok()).filter(|n|(256..=4_194_304).contains(n)))
+        }).await {self.slot.store(n,Ordering::Release)}
+    }
     pub fn advertised_vision(&self) -> Option<bool> {
         match self.advertised_vision.load(Ordering::Acquire) {
             1 => Some(false),
@@ -206,8 +245,12 @@ impl Provider {
                 .find(|entry| entry.id == self.requested_model)
         };
         if let Some(entry) = selected {
+            self.read_slot(base).await;
             let _ = self.selected_model.set(entry.id.clone());
             self.ollama.store(ollama, Ordering::Release);
+            // Identify compatible options from metadata already returned by the local server.
+            // This does not discover or enable a provider, nor claim a known slot/window.
+            self.llama_cpp.store(entry.rest.get("owned_by").and_then(Value::as_str)==Some("llamacpp"),Ordering::Release);
             let vision = if self.requested_model.is_empty() && models.data.len() > 1 {
                 None
             } else {
@@ -257,18 +300,15 @@ impl Provider {
         settings: &ModelSettings,
         tools: &[Value],
         tool_choice: &'static str,
+        compact:Option<(&[i64],bool)>,
         mut thought: impl FnMut(String),
         mut emit: impl FnMut(&str) -> Result<(), StreamError>,
-    ) -> Result<Vec<ToolCall>, StreamError> {
+    ) -> Result<(Vec<ToolCall>,Option<usize>), StreamError> {
         let base = self.base.as_ref().map_err(|_| StreamError::Transport)?;
         if !valid_model_id(self.model()) {
             return Err(StreamError::ModelUnavailable);
         }
-        let limit = if settings.max_tokens == 0 {
-            1024
-        } else {
-            settings.max_tokens
-        };
+        let limit = crate::context::reply(settings);
         #[derive(Serialize)]
         struct Payload<'a> {
             messages: &'a [ModelMessage<'a>],
@@ -278,7 +318,7 @@ impl Provider {
         let level = settings.thinking_level;
         let budget = level.tokens();
         let mut options = serde_json::json!({"model": self.model(), "stream": true,
-            "max_tokens": limit.clamp(1, 4096) + budget, "temperature": settings.temperature,
+            "max_tokens": limit, "temperature": settings.temperature,
             "top_p": settings.top_p, "seed": settings.seed});
         if !tools.is_empty() {
             options["tools"] =
@@ -286,6 +326,7 @@ impl Provider {
             options["tool_choice"] = tool_choice.into();
         }
         if self.managed {
+            options["stream_options"] = serde_json::json!({"include_usage":true});
             options["top_k"] = settings.top_k.into();
             options["min_p"] = settings.min_p.into();
             options["repeat_penalty"] = settings.repeat_penalty.into();
@@ -297,15 +338,34 @@ impl Provider {
         } else if self.ollama.load(Ordering::Acquire) || budget > 0 {
             options["reasoning_effort"] = level.effort().into();
         }
+        if let Some((ids,guided))=compact.filter(|_|self.known_llama()){
+            // Local llama-server supports template_kwargs, not generic reasoning_effort.
+            // Only the private extractive checkpoint request gets these options.
+            options["chat_template_kwargs"]=serde_json::json!({"enable_thinking":false});
+            options["stream_options"]=serde_json::json!({"include_usage":true});
+            if guided && !ids.is_empty(){
+                let item=if ids.len()<=512{serde_json::json!({"type":"integer","enum":ids})}else{serde_json::json!({"type":"integer"})};
+                let schema=serde_json::json!({"type":"object","properties":{"sources":{"type":"array","items":item,"minItems":1,"maxItems":4}},"required":["sources"],"additionalProperties":false});
+                options["response_format"]=serde_json::json!({"type":"json_schema","json_schema":{"name":"vera_checkpoint_sources","strict":true,"schema":schema}});
+            }
+        }
         let mut response = self
             .http
             .post(base.join("chat/completions").unwrap())
             .json(&Payload { messages, options })
             .send()
             .await
-            .map_err(|_| StreamError::Transport)?
-            .error_for_status()
             .map_err(|_| StreamError::Transport)?;
+        if !response.status().is_success() {
+            if matches!(response.status().as_u16(),400|413|422) {
+                let mut raw=Vec::new(); while let Ok(Some(c))=response.chunk().await {
+                    raw.extend_from_slice(&c[..c.len().min(8192-raw.len())]);if raw.len()==8192{break}
+                }
+                let detail=String::from_utf8_lossy(&raw).to_lowercase();
+                if compact.is_some_and(|(_,guided)|guided)&&self.known_llama() && ["json_schema","response_format","grammar"].iter().any(|k|detail.contains(k)){return Err(StreamError::StructuredUnavailable)}
+                if ["context_length_exceeded","exceed_context_size_error","maximum context length","exceeds the available context","longer than the context","context window is too small","prompt is too long"].iter().any(|key|detail.contains(key)){return Err(StreamError::ContextLimit)}
+            } return Err(StreamError::Transport)
+        }
         if !response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -319,18 +379,22 @@ impl Provider {
         let mut done = false;
         while let Some(bytes) = response.chunk().await.map_err(|_| StreamError::Transport)? {
             done = decoder.push(&bytes, &mut emit)?;
-            if budget > 0 && !decoder.reasoning.is_empty() {
+            if !decoder.reasoning.is_empty() {
                 thought(std::mem::take(&mut decoder.reasoning));
-            } else {
-                decoder.reasoning.clear();
             }
             if done {
                 break;
             }
         }
         let calls = decoder.finish(done)?;
+        // Some local adapters expose reasoning inline instead of in a separate delta.
+        // Never reconstruct missing analysis or treat unframed content as reasoning.
+        decoder.collect_inline_reasoning();
+        if !decoder.reasoning.is_empty() {
+            thought(std::mem::take(&mut decoder.reasoning));
+        }
         decoder.publish(&mut emit)?;
-        Ok(calls)
+        Ok((calls,decoder.prompt_tokens))
     }
 }
 
@@ -387,6 +451,7 @@ fn vision_metadata(entry: &Value) -> Option<bool> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StreamError {
     Transport,
+    ContextLimit,
     ModelUnavailable,
     InvalidFrame,
     Incomplete,
@@ -399,12 +464,14 @@ pub(crate) enum StreamError {
     PlanStorage,
     Cancelled,
     OutputLimit,
+    StructuredUnavailable,
     AttachmentUnavailable,
 }
 
 impl StreamError {
     pub fn details(self) -> (&'static str, &'static str) {
         match self {
+            Self::ContextLimit => ("context_limit","Запрос не помещается в контекст модели. Разбейте запрос, прикрепите меньший фрагмент или уменьшите резерв ответа."),
             Self::Transport => ("provider_error", "Ошибка соединения с локальной моделью"),
             Self::ModelUnavailable => (
                 "model_unavailable",
@@ -435,6 +502,7 @@ impl StreamError {
             ),
             Self::ToolWorker => ("tool_error", "Не удалось выполнить инструмент"),
             Self::Cancelled => ("cancelled", "Запрос отменён"),
+            Self::StructuredUnavailable=>("structured_unavailable","Локальный сервер не поддерживает ограниченный формат сводки"),
             Self::OutputLimit => ("output_limit", "Модель исчерпала лимит токенов ответа"),
             Self::AttachmentUnavailable => (
                 "attachment_unavailable",
@@ -446,6 +514,7 @@ impl StreamError {
 
 #[derive(Default)]
 struct Sse {
+    prompt_tokens: Option<usize>,
     reasoning: String,
     reasoning_bytes: usize,
     reasoning_suffix: String,
@@ -508,7 +577,8 @@ struct Choice {
 
 #[derive(Deserialize)]
 struct Frame {
-    choices: Vec<Choice>,
+    #[serde(default)] choices: Vec<Choice>,
+    usage:Option<Value>,
 }
 
 // A forced end of reasoning can be followed by more analysis in content
@@ -575,6 +645,19 @@ impl Sse {
         let clean = think_tags().replace_all(&self.reasoning_suffix[..ready], "");
         self.reasoning.push_str(&clean);
         self.reasoning_suffix.drain(..ready);
+    }
+
+    fn collect_inline_reasoning(&mut self) {
+        // Prefer the provider's dedicated stream if both forms are present.
+        if self.reasoning_bytes != 0 || !self.guard_answer || self.pending.is_empty() { return; }
+        let pending = std::mem::take(&mut self.pending);
+        let mut start = None;
+        for tag in think_tags().find_iter(&pending) {
+            if tag.as_str().starts_with("</") {
+                if let Some(from) = start.take() { self.reasoning_part(&pending[from..tag.start()]); }
+            } else { start = Some(tag.end()); }
+        }
+        self.pending = pending;
     }
 
     fn content_part(
@@ -691,6 +774,7 @@ impl Sse {
                 let frame: Frame =
                     serde_json::from_slice(&self.data).map_err(|_| StreamError::InvalidFrame)?;
                 self.data.clear();
+                if let Some(n)=frame.usage.as_ref().and_then(|u|u.get("prompt_tokens")).and_then(Value::as_u64).and_then(|n|usize::try_from(n).ok()).filter(|n|*n>0) {self.prompt_tokens=Some(n);}
                 if let Some(choice) = frame.choices.into_iter().next() {
                     if self.stopped {
                         return Err(StreamError::InvalidFrame);
@@ -752,6 +836,25 @@ impl Sse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_diagnostics_require_explicit_balanced_spans_and_prefer_dedicated_reasoning() {
+        let cases = [
+            ("<think>fixture marker</think> final", "", "fixture marker"),
+            ("<think>fixture marker</think> final", "dedicated", "dedicated"),
+            ("<think>not finished", "", ""),
+            ("untagged prefix</think> final", "", ""),
+            ("<think>marker<tool_call>private arguments</tool_call></think> final", "", "marker"),
+        ];
+        for (input, field, expected) in cases {
+            let mut sse = Sse::default();
+            sse.guard_answer = true;
+            sse.reasoning_part(field);
+            for c in input.chars() { sse.content_part(&c.to_string(), &mut |_| Ok(())).unwrap(); }
+            sse.collect_inline_reasoning();
+            assert_eq!(sse.reasoning, expected);
+        }
+    }
 
     #[test]
     fn reasoning_hides_split_tool_markup_without_creating_calls() {

@@ -1,0 +1,44 @@
+/* Outside the typing row: the meter remains reachable even with both side panels open. */
+.ctx-shelf { position: relative; z-index: 18; display: flex; justify-content: flex-end; align-items: center; gap: .45rem; margin: 0 2px 3px; min-width: 0; color: var(--vera-text); }
+.ctx-shelf button { cursor: pointer; }
+.ctx-shelf button:disabled { opacity: .48; cursor: default; }
+.ctx-shelf button:focus-visible { outline: 2px solid var(--vera-workspace-accent); outline-offset: 1px; }
+.ctx-trigger, .ctx-notice, .ctx-panel header, .ctx-action, .ctx-panel footer, .ctx-disclosure { display: flex; align-items: center; }
+.ctx-trigger { flex: 0 0 auto; gap: 5px; padding: 3px 7px; min-height: 25px; border-radius: 6px; color: var(--vera-workspace-subtle); font-size: 11px; line-height: 16px; }
+.ctx-trigger:is(:hover,[aria-expanded=true]) { color: var(--vera-text); background: var(--vera-workspace-hover); }
+.ctx-trigger strong { font-weight: 600; font-variant-numeric: tabular-nums; }
+.ctx-ring circle { fill: none; stroke: currentColor; stroke-width: 1.65; opacity: .3; }
+.ctx-ring .ctx-unknown { opacity: .72; stroke-dasharray: 1.8 2.2; }
+.ctx-ring .ctx-fill { opacity: 1; stroke: var(--vera-workspace-accent); }
+.ctx-notice { margin-right: auto; gap: 5px; min-width: 0; color: var(--vera-workspace-subtle); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+.ctx-notice button, .ctx-panel header button { flex-shrink: 0; border-radius: 5px; padding: 4px; }
+.ctx-panel { position: absolute; z-index: 2; right: 0; bottom: calc(100% + 3px); width: min(350px, 100%); max-height: min(405px, var(--ctx-space, 49vh)); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 13px 15px; border: 1px solid var(--vera-workspace-line); border-radius: 12px; box-shadow: 0 5px 25px rgb(0 0 0/.15); text-align: left; background: var(--vera-workspace-main-bg); color: var(--vera-workspace-text); font-size: 12px; line-height: 1.45; }
+.ctx-panel header { justify-content: space-between; gap: 8px; margin-bottom: 7px; }
+.ctx-panel h2 { font-size: 14px; letter-spacing: -.012em; font-weight: 650; }
+.ctx-panel .ctx-sub { margin: 7px 0; color: var(--vera-workspace-subtle); font-size: 11px; }
+.ctx-panel .ctx-source { margin-top: 0; }
+.ctx-metric strong { font-size: 22px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.ctx-metric { margin-top: 5px; }
+.ctx-stats { display: grid; grid-template-columns: minmax(0,1fr) max-content; gap: 3px 10px; align-items: baseline; margin: 8px 0; }
+.ctx-stats > div { display: contents; }
+.ctx-stats dt { color: var(--vera-workspace-subtle); }
+.ctx-stats dd { text-align: right; font-variant-numeric: tabular-nums; }
+.ctx-parts { padding-inline: 8px; border-left: 2px solid var(--vera-workspace-line); font-size: 11px; }
+.ctx-disclosure { min-height: 28px; gap: 5px; border-radius: 5px; }
+.ctx-disclosure:hover, .ctx-ref:hover { color: var(--vera-workspace-accent); }
+.ctx-action { gap: 4px; min-height: 29px; padding: 4px 8px; border-radius: 6px; font-size: 12px; font-weight: 550; }
+.ctx-secondary { color: var(--vera-workspace-subtle); border: 1px solid var(--vera-workspace-line); }
+.ctx-action:hover:enabled, .ctx-panel header button:hover, .ctx-notice button:hover { background: var(--vera-workspace-hover); }
+.ctx-checkpoint { border-top: 1px solid var(--vera-workspace-line); margin-top: 8px; padding-top: 6px; }
+.ctx-ref-count { color: var(--vera-workspace-subtle); font-variant-numeric: tabular-nums; }
+.ctx-quotes { list-style: none; padding: 0; margin: 0; }
+.ctx-quotes li + li { border-top: 1px solid var(--vera-workspace-line); }
+.ctx-quotes li { padding: 5px 0; overflow-wrap: anywhere; }
+.ctx-ref { display: inline; border-radius: 4px; padding: 1px 3px; color: var(--vera-workspace-accent); text-decoration: underline; text-underline-offset: 2px; }
+.ctx-original { padding: 7px; margin-block: 4px; border-radius: 5px; background: var(--vera-workspace-panel-soft); }
+.ctx-original p { margin: 3px 0; white-space: pre-wrap; user-select: text; }
+.ctx-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+@container conversation (max-width: 440px) {
+    .ctx-shelf { flex-wrap: wrap; }
+    .ctx-notice { flex: 1 1 120px; }
+}

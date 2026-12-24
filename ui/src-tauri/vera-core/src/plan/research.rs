@@ -28,7 +28,7 @@ pub(crate) fn invalid(text: &str) -> bool {
 }
 fn sources(input: &TurnInput, goal: &str, base: usize) -> Vec<Source> {
     let mut allowed = vec![];
-    if input.context.len() > 1 || input.resume.is_some() {
+    if input.view.prior || input.resume.is_some() {
         allowed.push(Source::Chat)
     }
     if input.has_memory
@@ -59,7 +59,7 @@ pub(crate) fn candidate(input: &TurnInput, text: &str) -> bool {
     let words = text.split_whitespace().take(18).count();
     input.settings.ctx_size >= 3072
         && !text.starts_with('/')
-        && (words >= 18 || words >= 8 && input.context.len() >= 7 || text.len() >= 600)
+        && (words >= 18 || words >= 8 && input.view.established || text.len() >= 600)
 }
 
 pub(crate) fn schema(input: &TurnInput, goal: &str, state: &Evidence) -> Value {

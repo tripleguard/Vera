@@ -62,6 +62,9 @@ test('overview, custom settings controls, autosave queue, restart, scheduling an
     await wait(`Boolean(document.querySelector('button[title="Настройки"]:enabled'))`,'settings ready');
     await click('button[title="Настройки"]');
     await wait(`document.querySelectorAll('.settings-home-row').length===7`,'seven overview pages');
+    assert.equal(await run(`new Set([...document.querySelectorAll('.settings-home-row')].map(row =>
+        row.querySelector('.settings-home-icon svg[aria-hidden="true"] path')?.getAttribute('d')
+    ).filter(Boolean)).size`), 7, 'each settings section has its own decorative glyph');
     assert.equal(await run(`document.querySelectorAll('.vera-settings select,.settings-footer').length`),0);
     await widget.evaluate(`window.veraDesktop.send('theme-updated','sakura');true`);
     await wait(`document.documentElement.dataset.veraTheme==='sakura'`,'light theme');
