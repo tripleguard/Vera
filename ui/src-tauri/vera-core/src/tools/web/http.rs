@@ -11,12 +11,16 @@ use std::{
     time::Duration,
 };
 
+#[path = "cooldown.rs"]
+mod cooldown;
+
 const MAX_REDIRECTS: usize = 3;
 
 #[derive(Default)]
 pub(crate) struct Http {
     client: OnceLock<Option<Client>>,
     research: Option<ResearchBudget>,
+    engines: Arc<[cooldown::Cooldown; 2]>,
     #[cfg(feature = "web-fixtures")]
     fixture: OnceLock<Url>,
 }
@@ -93,6 +97,7 @@ pub(super) enum Error {
     Network,
     Timeout,
     HttpStatus(u16),
+    Limited(u16, u64),
     InvalidResponse,
 }
 
@@ -105,6 +110,12 @@ impl Error {
             ),
             Self::Network => ("network_error", "Не удалось связаться с источником.".into()),
             Self::Timeout => ("network_timeout", "Источник не ответил вовремя.".into()),
+            Self::Limited(code, seconds) => {
+                let reason = if code == 429 { "Слишком много запросов к поисковику." } else { "Поисковик временно ограничил доступ." };
+                let wait = if seconds < 60 { format!("{seconds} сек.") } else { format!("{} мин.", seconds.div_ceil(60)) };
+                let status = if code >= 400 { format!(" (HTTP {code})") } else { String::new() };
+                ("search_limited", format!("{reason} Повторите поиск через {wait}{status}"))
+            }
             Self::HttpStatus(code) => ("http_status", format!("Источник вернул HTTP {code}.")),
             Self::InvalidResponse => (
                 "invalid_source",
@@ -182,6 +193,7 @@ impl Http {
         let _ = self.client(); // Keep the existing connection pool even on the first report.
         Self {
             client: self.client.clone(),
+            engines: self.engines.clone(),
             research: Some(ResearchBudget::new()),
             #[cfg(feature = "web-fixtures")]
             fixture: self.fixture.clone(),
@@ -257,6 +269,11 @@ impl Http {
         time: Duration,
     ) -> Result<Response, Error> {
         let client = self.client()?;
+        let engine = match url.host_str() {
+            Some("search.brave.com") if domains.is_none() => Some(&self.engines[0]),
+            Some("lite.duckduckgo.com") if domains.is_none() => Some(&self.engines[1]),
+            _ => None,
+        };
         let operation = async {
             for hop in 0..=MAX_REDIRECTS {
                 if !valid_url(&url) || domains.is_some_and(|domains| !domains.allows(&url)) {
@@ -267,6 +284,9 @@ impl Http {
                     Some(budget) => Some(budget.acquire(&url).await?),
                     None => None,
                 };
+                if let Some(error) = engine.and_then(|e| e.remaining()) {
+                    return Err(error);
+                }
                 let mut response = client
                     .get(self.destination(&url))
                     .header(ACCEPT_ENCODING, "identity")
@@ -278,10 +298,15 @@ impl Http {
                     .await
                     .map_err(Error::client)?;
                 let status = response.status();
-                if !status.is_success() && (status.as_u16()==429 || response.headers().contains_key(header::RETRY_AFTER)) {
-                    // Pause conservatively for this report, rather than retrying or
-                    // swapping search engines during a Retry-After window.
-                    if let Some(budget)=&self.research { let _=budget.paused.compare_exchange(0,status.as_u16(),Ordering::AcqRel,Ordering::Acquire); }
+                let retry = response.headers().get(header::RETRY_AFTER);
+                if let Some(timer) = engine {
+                    if matches!(status.as_u16(), 429 | 403) || (status.is_server_error() && retry.is_some()) {
+                        return Err(timer.pause(status.as_u16(), retry.and_then(|h| h.to_str().ok())));
+                    }
+                } else if !status.is_success() && (status.as_u16() == 429 || retry.is_some()) {
+                    if let Some(budget) = &self.research {
+                        let _ = budget.paused.compare_exchange(0, status.as_u16(), Ordering::AcqRel, Ordering::Acquire);
+                    }
                 }
                 if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
                     let location = response
@@ -333,6 +358,13 @@ impl Http {
                     if take < chunk.len() {
                         clipped = true;
                         break;
+                    }
+                }
+                if let Some(timer) = engine {
+                    let html = String::from_utf8_lossy(&bytes);
+                    if html.contains("anomaly-modal") || html.contains("id=\"challenge-form\"")
+                        || html.contains("<title>Brave Search CAPTCHA") || url.path().starts_with("/captcha") {
+                        return Err(timer.pause(status.as_u16(), None));
                     }
                 }
                 return Ok(Response {

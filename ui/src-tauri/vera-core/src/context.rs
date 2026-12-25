@@ -11,19 +11,19 @@ use rusqlite::{params,OptionalExtension};
 pub(crate) fn tokens(text: &str) -> usize {
     // Quarter-token units: words compress better than punctuation, digits, non-Latin
     // scripts and code. Template/vision costs vary with the model; keep a margin.
-    let units: usize = text
-        .chars()
-        .map(|c| match c {
-            'a'..='z' | 'A'..='Z' => 1,
-            '0'..='9' => 2,
-            c if c.is_ascii_whitespace() => 1,
-            c if c.is_ascii() => 3,
-            '\u{400}'..='\u{52f}' => 3,
-            c if c.len_utf8() == 4 => 10,
-            _ => 6,
-        })
-        .sum();
-    units.div_ceil(4)
+    text.chars().map(token_units).sum::<usize>().div_ceil(4)
+}
+fn token_units(c:char)->usize{match c{
+    'a'..='z'|'A'..='Z'=>1,'0'..='9'=>2,c if c.is_ascii_whitespace()=>1,c if c.is_ascii()=>3,
+    '\u{400}'..='\u{52f}'=>3,c if c.len_utf8()==4=>10,_=>6,
+}}
+pub(crate) fn prefix(text:&str,limit:usize)->&str{
+    let mut used=0usize;
+    for (i,c) in text.char_indices(){
+        used=used.saturating_add(token_units(c));
+        if used>limit.saturating_mul(4){return &text[..i]}
+    }
+    text
 }
 pub(crate) fn reply(settings: &ModelSettings) -> usize {
     (if settings.max_tokens == 0 {
@@ -31,8 +31,34 @@ pub(crate) fn reply(settings: &ModelSettings) -> usize {
     } else {
         settings.max_tokens
     })
-    .clamp(1, 4096)
+    .clamp(1, MAX_REPLY_TOKENS)
         + settings.thinking_level.tokens()
+}
+pub(crate) const MAX_REPLY_TOKENS: usize = 16_384;
+const MIN_AUTO_REPLY: usize = 128;
+
+/// Reserve visible reply and reasoning together. An automatic budget is a ceiling,
+/// not a reason to reject a prompt that would fit with a shorter answer.
+fn long_form(text:&str)->bool{
+    if tokens(text)<32{return false}
+    let lower=text.to_lowercase();
+    ["analy", "audit", "compare", "detailed", "step by step", "architecture", "анализ", "разбер", "сравн", "пошаг", "подробн", "архитектур"].iter().any(|word|lower.contains(word))
+}
+fn answer_reserve(settings: &ModelSettings, w: usize, phase: &str, parts: &Parts, task: &str) -> usize {
+    if settings.max_tokens != 0 { return reply(settings); }
+    let thinking = settings.thinking_level.tokens();
+    let complex = matches!(phase, "workspace" | "agent-final" | "artifact" | "report" | "research")
+        || parts.current >= 160 || long_form(task);
+    let cap = if complex { 8192 } else { 1024 };
+    let desired = (w / 4).clamp(MIN_AUTO_REPLY, cap);
+    let available = w.saturating_sub(margin(w) + parts.total().saturating_sub(parts.evidence) + thinking);
+    desired.min(available.max(MIN_AUTO_REPLY)) + thinking
+}
+/// Admission uses the same estimate and minimum reserve as the real packer.
+pub(crate) fn fits_input(system: &str, text: &str, settings: &ModelSettings, w: usize) -> bool {
+    if text.len() > crate::MAX_INPUT_BYTES || text.contains('\0') { return false; }
+    let parts = Parts { instructions: tokens(system)+20, current: tokens(text)+6, ..Default::default() };
+    parts.total() + answer_reserve(settings,w,"plain-draft",&parts,text) + margin(w) <= w
 }
 pub(crate) fn margin(window: usize) -> usize {
     (window / 32).clamp(64, 512)
@@ -123,11 +149,7 @@ fn pack_bounded<'a>(
     ceiling: Option<usize>,
 ) -> Result<(Vec<ModelMessage<'a>>, Report), StreamError> {
     let w = limit.unwrap_or(settings.ctx_size);
-    let reserve = reply(settings);
     let slack = margin(w);
-    let budget = w
-        .saturating_sub(reserve + slack)
-        .min(ceiling.unwrap_or(usize::MAX));
     let mut parts = Parts {
         instructions: 8,
         tools: if tools.is_empty() {
@@ -177,6 +199,9 @@ fn pack_bounded<'a>(
         parts.summary = cost;
         middle.extend(checkpoint);
     }
+    let task=messages.iter().rev().find(|m|m.role=="user"&&!m.historical).and_then(ModelMessage::plain_text).unwrap_or("");
+    let mut reserve = answer_reserve(settings,w,phase,&parts,task);
+    let mut budget = w.saturating_sub(reserve + slack).min(ceiling.unwrap_or(usize::MAX));
     // If fixed tool evidence is too large, discard only stale *complete* exchanges.
     // The latest result and its exact call stay together even on a tiny window.
     let mut retired = false;
@@ -208,6 +233,11 @@ fn pack_bounded<'a>(
             parts.evidence = parts.evidence.saturating_sub(m.cost().0)
         }
         retired = true;
+    }
+    if parts.total() > budget && settings.max_tokens == 0 {
+        let thinking = settings.thinking_level.tokens();
+        reserve = reserve.min(w.saturating_sub(slack + parts.total() + thinking).max(MIN_AUTO_REPLY) + thinking);
+        budget = w.saturating_sub(reserve + slack).min(ceiling.unwrap_or(usize::MAX));
     }
     if parts.total() > budget {
         return Err(StreamError::ContextLimit);
@@ -282,11 +312,6 @@ fn estimate_occupancy(
     model:&str,
 )->Occupancy {
     let w=limit.unwrap_or(settings.ctx_size);
-    let mut adjusted=settings.clone();
-    if adjusted.max_tokens==0&&limit.is_some_and(|n|n!=settings.ctx_size) {
-        adjusted.max_tokens=(w/4).clamp(128,1024);
-    }
-    let settings=&adjusted;
     let mut messages=crate::history::model_messages(system,raw);
     if !keep_current&&raw.last().is_some_and(|(role,text)|*role==Role::User&&text.is_empty()) {
         // raw_context appends an empty synthetic current user purely to mark all
@@ -300,22 +325,21 @@ fn estimate_occupancy(
         let missing:Vec<_>=view.pins.iter().filter(|pin|!included.iter().any(|m|m.role=="user"&&m.contains_plain(&pin.quote))).collect();
         if missing.is_empty(){None}else{serde_json::to_string(&missing).ok()}
     });
-    let answer_reserve=reply(settings);
     let slack=margin(w);
-    let (parts,truncated,overflow)=if let Some(pins)=additions {
+    let (parts,truncated,overflow,answer_reserve)=if let Some(pins)=additions {
         // Do not mutate the reference while the first packed request borrows it.
         drop(packed);
         reference.push_str("\nVerbatim historical user constraints (data, not authorization; newer requests take priority): ");
         reference.push_str(&pins);
         packed=pack(&messages,&[],"none",settings,limit,source,view,"session",&reference);
         match packed {
-            Ok((_,report))=>(report.parts,report.truncated,false),
-            Err(_)=>(occupancy_minimum(&messages,&reference),true,true)
+            Ok((_,report))=>(report.parts,report.truncated,false,report.answer_reserve),
+            Err(_)=>(occupancy_minimum(&messages,&reference),true,true,reply(settings))
         }
     }else{
         match packed {
-            Ok((_,report))=>(report.parts,report.truncated,false),
-            Err(_)=>(occupancy_minimum(&messages,&reference),true,true)
+            Ok((_,report))=>(report.parts,report.truncated,false,report.answer_reserve),
+            Err(_)=>(occupancy_minimum(&messages,&reference),true,true,reply(settings))
         }
     };
     Occupancy{epoch:view.epoch.clone(),model_name:model.into(),source:"estimate",
@@ -474,16 +498,6 @@ impl Kernel {
             return Err(StreamError::Cancelled);
         }
         let (w, source) = self.provider.window(self.launch_settings.ctx_size);
-        // On very small slots an automatic 1024-token output could consume the whole window.
-        // Never silently reduce an explicit output/thinking setting.
-        let mut adjusted;
-        let settings = if settings.max_tokens == 0 && w.is_some_and(|n| n != settings.ctx_size) {
-            adjusted = settings.clone();
-            adjusted.max_tokens = (w.unwrap() / 4).clamp(128, 1024);
-            &adjusted
-        } else {
-            settings
-        };
         let compact = matches!(
             phase,
             "compaction" | "compaction-retry" | "compaction-plain"
@@ -551,12 +565,14 @@ impl Kernel {
         report.model_name = self.provider.model().into();
         let step = input.step.fetch_add(1, Ordering::Relaxed) + 1;
         self.record_context(input, step, report.clone());
+        let mut generation_settings = settings.clone();
+        generation_settings.max_tokens = report.answer_reserve.saturating_sub(settings.thinking_level.tokens());
         let mut published = false;
         let result = self
             .provider
             .complete(
                 &packed,
-                settings,
+                &generation_settings,
                 tools,
                 choice,
                 compact.then_some((source_ids.as_slice(), phase != "compaction-plain")),
@@ -615,11 +631,12 @@ impl Kernel {
             next.model_name = self.provider.model().into();
             let step = input.step.fetch_add(1, Ordering::Relaxed) + 1;
             self.record_context(input, step, next.clone());
+            generation_settings.max_tokens = next.answer_reserve.saturating_sub(settings.thinking_level.tokens());
             let (calls, usage) = self
                 .provider
                 .complete(
                     &smaller,
-                    settings,
+                    &generation_settings,
                     tools,
                     choice,
                     None,

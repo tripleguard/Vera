@@ -1,5 +1,5 @@
 //! Task-local working directory. Never change the process directory or the UI grant.
-use super::{bash, local_path, project, Tool, ToolResult};
+use super::{shell, local_path, project, Tool, ToolResult};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -82,7 +82,7 @@ impl Directory {
         Ok(())
     }
     fn invalid() -> ToolResult {
-        ToolResult::error("invalid_command", "Путь вне выбранного проекта или недопустим. Используй относительный путь; cd .. только внутри проекта, cd @/ для возврата в корень.")
+        ToolResult::error("invalid_command", format!("Путь вне выбранного проекта или недопустим. Используй относительный путь: {}",shell::navigation_hint()))
     }
     pub fn describe(&self, root: &Path, list: bool) -> String {
         if !list {
@@ -130,7 +130,7 @@ impl Directory {
                     .ok_or_else(Self::invalid)?;
                 args["path"] = json!(normalized);
             }
-            Tool::Bash => {
+            Tool::Shell => {
                 // Unknown arguments are never stripped to manufacture a valid call.
                 if !args.as_object().is_some_and(|o| o.len() == 1) {
                     return Ok(prepared);
@@ -147,10 +147,7 @@ impl Directory {
                     return Ok(prepared);
                 }
                 let mut command = raw.as_str();
-                if let Some(nav) = command.strip_prefix("cd ") {
-                    let (part, following) = nav
-                        .split_once("&&")
-                        .map_or((nav, None), |(a, b)| (a, Some(b.trim())));
+                if let Some((part, following)) = shell::navigation(command) {
                     let part = part.trim();
                     let literal = if part.starts_with(['"', '\'']) {
                         local_path::quoted_literal(part)
@@ -162,25 +159,20 @@ impl Directory {
                         None
                     }
                     .ok_or_else(Self::invalid)?;
-                    if following.is_some_and(|s| !bash::read_only(s)) {
-                        return Err(ToolResult::error("invalid_command","После cd допустима только одна команда чтения (ls, pwd, cat). Для запуска программ требуется отдельное разрешение."));
+                    if following.is_some_and(|s| !shell::read_only(s)) {
+                        return Err(ToolResult::error("invalid_command","После смены папки допустима только одна команда чтения. Запуск программ требует отдельного разрешения."));
                     }
                     self.change(root, literal)?;
                     prepared.navigated = true;
-                    command = following.unwrap_or("pwd");
-                } else if command == "cd" {
-                    return Err(ToolResult::error(
-                        "invalid_command",
-                        "Укажи папку: cd src, cd .. или cd @/.",
-                    ));
+                    command = following.unwrap_or(shell::cwd_text());
                 }
-                if command == "pwd" {
+                if command.eq_ignore_ascii_case(shell::cwd_text()) || command=="pwd" {
                     // Record a verified root-relative listing as last_read; never replay navigation.
-                    args["command"] = json!(format!("ls \"{}\"", self.label()));
+                    args["command"] = json!(shell::list_command(self.label()));
                     prepared.result = Some(ToolResult::ok(self.describe(root, prepared.navigated)));
-                } else if bash::read_only(command) {
+                } else if shell::read_only(command) {
                     let normalized =
-                        bash::relocate(command, |p| self.relative_path(root, p, false))
+                        shell::relocate(command, |p| self.relative_path(root, p, false))
                             .ok_or_else(Self::invalid)?;
                     args["command"] = json!(normalized);
                 }
@@ -209,7 +201,7 @@ mod tests {
             "cd src && cd ..",
         ] {
             assert!(
-                cwd.prepare(root.path(), Tool::Bash, &mut json!({"command":bad}))
+                cwd.prepare(root.path(), Tool::Shell, &mut json!({"command":bad}))
                     .is_err(),
                 "{bad}"
             );
@@ -217,7 +209,7 @@ mod tests {
         }
         let mut args = json!({"command":"cd src && ls -la"});
         assert!(
-            cwd.prepare(root.path(), Tool::Bash, &mut args)
+            cwd.prepare(root.path(), Tool::Shell, &mut args)
                 .ok()
                 .unwrap()
                 .navigated
@@ -250,16 +242,35 @@ mod tests {
         }
         cwd.prepare(
             root.path(),
-            Tool::Bash,
+            Tool::Shell,
             &mut json!({"command":"cd 'other dir'"}),
         )
         .ok()
         .unwrap();
         assert_eq!(cwd.label(), "src/other dir");
-        cwd.prepare(root.path(), Tool::Bash, &mut json!({"command":"cd ../.."}))
+        cwd.prepare(root.path(), Tool::Shell, &mut json!({"command":"cd ../.."}))
             .ok()
             .unwrap();
         assert_eq!(cwd.label(), ".");
+    }
+    #[test]
+    fn powershell_navigation_is_virtual_and_atomic() {
+        let root=tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("src/sub")).unwrap();
+        let mut cwd=Directory::default();
+        for bad in ["Set-Location ..","Set-Location C:/Windows","Set-Location src; Remove-Item safe.txt","Set-Location src; Get-ChildItem; Write-Output x"] {
+            assert!(cwd.prepare(root.path(),Tool::Shell,&mut json!({"command":bad})).is_err(),"{bad}");
+            assert_eq!(cwd.label(),".");
+        }
+        let mut args=json!({"command":"Set-Location src; Get-ChildItem"});
+        assert!(cwd.prepare(root.path(),Tool::Shell,&mut args).unwrap().navigated);
+        assert_eq!(cwd.label(),"src");
+        assert_eq!(args["command"],"Get-ChildItem -LiteralPath \"src\"");
+        let mut args=json!({"command":"Get-Content -LiteralPath sub/a.txt"});
+        cwd.prepare(root.path(),Tool::Shell,&mut args).unwrap();
+        assert_eq!(args["command"],"Get-Content -LiteralPath \"src/sub/a.txt\"");
+        cwd.prepare(root.path(),Tool::Shell,&mut json!({"command":"Set-Location @/"})).unwrap();
+        assert_eq!(cwd.label(),".");
     }
     #[test]
     fn symlink_or_missing_directory_cannot_become_working_directory() {
@@ -271,7 +282,7 @@ mod tests {
             assert!(cwd
                 .prepare(
                     root.path(),
-                    Tool::Bash,
+                    Tool::Shell,
                     &mut json!({"command":"cd outside"})
                 )
                 .is_err());
@@ -279,7 +290,7 @@ mod tests {
         assert!(cwd
             .prepare(
                 root.path(),
-                Tool::Bash,
+                Tool::Shell,
                 &mut json!({"command":"cd missing"})
             )
             .is_err());

@@ -12,7 +12,8 @@ pub(crate) struct Budget {
 impl Budget {
     pub fn new(settings: &ModelSettings, system: &str, context: &[(Role, String)]) -> Self {
         let ctx = settings.ctx_size;
-        let available = ctx.saturating_sub(crate::context::reply(settings) + crate::context::margin(ctx));
+        let reserve=if settings.max_tokens==0 {(ctx/4).clamp(128,8192)+settings.thinking_level.tokens()}else{crate::context::reply(settings)};
+        let available = ctx.saturating_sub(reserve + crate::context::margin(ctx));
         // Old turns are optional, not part of the mandatory tool allowance.
         let required=crate::context::tokens(system)+context.last().map_or(0,|(_,s)|crate::context::tokens(s))+24;
         let bytes=available.saturating_sub(required).saturating_mul(2);
@@ -164,7 +165,7 @@ pub fn recoverable(result: &ToolResult, coding: bool) -> bool {
             && matches!(
                 result.error_code,
                 Some(
-                    "bash_failed"
+                    "shell_failed" | "bash_failed"
                         | "powershell_failed"
                         | "project_input"
                         | "project_ambiguous"

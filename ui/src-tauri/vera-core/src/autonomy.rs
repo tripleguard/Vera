@@ -36,14 +36,14 @@ impl Journal {
                 }
                 "запись"
             }
-            Tool::Bash
+            Tool::Shell
                 if args["command"]
                     .as_str()
-                    .is_some_and(crate::tools::bash::read_only) =>
+                    .is_some_and(crate::tools::shell::read_only) =>
             {
                 "чтение"
             }
-            Tool::Bash | Tool::Powershell | Tool::Terminal => "команда",
+            Tool::Shell | Tool::ExecShell | Tool::Terminal => "команда",
             Tool::Check => "кнопка",
             Tool::Preview => "страница",
             Tool::Context => {
@@ -61,7 +61,7 @@ impl Journal {
             // A failed check starts a repair pass, bounded by the initial grant.
             self.focus = match result.error_code {
                 Some(
-                    "bash_failed"
+                    "shell_failed" | "bash_failed"
                     | "powershell_failed"
                     | "preview_resource"
                     | "preview_failed"
@@ -107,14 +107,14 @@ impl Journal {
 fn recovery(error: Option<&str>) -> &'static str {
     match error {
         Some("file_missing" | "project_input" | "invalid_command") => {
-            "Проверь текущую папку: pwd, ls. cd папка или cd @/. Повторяй только исправленный вызов."
+            crate::tools::shell::navigation_hint()
         }
         Some("project_ambiguous") => "Уточни фрагмент или явно выбери все совпадения.",
         Some("project_conflict") => "Сверь текущий файл, выбери уникальный фрагмент.",
         Some("preview_resource" | "preview_failed" | "preview_empty" | "browser_load_failed") => {
             "Проверь точку входа, ссылки и ошибки скриптов."
         }
-        Some("bash_failed" | "powershell_failed") => {
+        Some("shell_failed" | "bash_failed" | "powershell_failed") => {
             "Изучи первую ошибку, проверь зависимости и исправь причину до повторной проверки."
         }
         Some("repeated_call") => "Смени способ проверки, не повторяй тот же вызов.",
@@ -135,7 +135,7 @@ pub fn phase(plan: &ToolPlan, next: Option<&Stage>, focus: Option<&str>, small: 
         Tool::Check => next == Some(&Stage::Interaction),
         Tool::Preview => matches!(mode, "browser" | "auto"),
         Tool::Terminal => matches!(mode, "test" | "auto" | "browser"),
-        Tool::Powershell => matches!(mode, "test" | "auto"),
+        Tool::ExecShell => matches!(mode, "test" | "auto"),
         Tool::Mkdir => matches!(mode, "edit" | "auto"),
         Tool::Write => mode != "inspect" && (!small || mode != "test" || focus.is_some()),
         _ => true,
@@ -158,14 +158,14 @@ mod tests {
         let plan = ToolPlan::coding(&i);
         let denied = ToolPlan::workspace();
         let checking = phase(&plan, Some(&Stage::Run), None, true);
-        assert!(checking.permits(Tool::Powershell) && !checking.permits(Tool::Write));
+        assert!(checking.permits(Tool::ExecShell) && !checking.permits(Tool::Write));
         j.record(
-            Tool::Powershell,
+            Tool::ExecShell,
             &json!({"command":"secret"}),
             &ToolResult::error("powershell_failed", "private output"),
         );
         let fix = phase(&plan, Some(&Stage::Run), j.focus.as_deref(), true);
-        assert!(fix.permits(Tool::Write) && !fix.permits(Tool::Powershell));
+        assert!(fix.permits(Tool::Write) && !fix.permits(Tool::ExecShell));
         assert!(!phase(&denied, Some(&Stage::Edit), Some("edit"), false).permits(Tool::Write));
         for n in 0..100 {
             j.record(

@@ -24,6 +24,12 @@ pub(crate) fn model_setup_text(language: Language, diagnostic: &str) -> &str {
 pub(crate) fn tool_text<'a>(lang: Language, tool: &str, r: &'a ToolResult) -> Cow<'a,str> {
  let raw = r.message.as_str();
  if !lang.is_en() || !(r.error_code.is_some() || matches!(tool, "power" | "window" | "system_sound" | "recycle_bin" | "open_app" | "close_app" | "open_local_path" | "heartbeat" | "reminders" | "session_search" | "check_source")) { return Cow::Borrowed(raw); }
+ if r.error_code == Some("search_limited") {
+    return Cow::Owned(raw.replace("Слишком много запросов к поисковику.", "Too many search requests.")
+        .replace("Поисковик временно ограничил доступ.", "Search access is temporarily restricted.")
+        .replace("Повторите поиск через", "Try searching again in")
+        .replace("мин.", "min.").replace("сек.", "sec."));
+ }
  let simple = match raw {
     "Укажите задержку от 1 секунды до 24 часов." => "Choose a delay between one second and 24 hours.",
     "Некорректное имя приложения." => "The application name is invalid.",

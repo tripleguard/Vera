@@ -21,6 +21,8 @@ fn transformed(s:&str,cs:&[&Change])->Res<String>{let mut o=vec![];xml::patch_sh
     assert_eq!(transformed(&sheet,&[&invalid]),Err("shape"));
 }
 #[test]fn product_codes_are_cell_data_not_programming(){
+    assert_eq!(intent("Найди в интернете код валюты и создай таблицу Rates.xlsx, запиши результат в B2").unwrap().mode,"create");
+    assert!(intent("Найди документацию и напиши код для изменения Rates.xlsx").is_none());
     for text in ["В Budget.xlsx запиши в B2 текстовый код 007","Update the product code in Budget.xlsx cell A1"]{assert_eq!(intent(text).unwrap().mode,"edit");}
     for text in ["Напиши код, чтобы обновить Budget.xlsx","Write code to edit Budget.xlsx"]{assert!(intent(text).is_none());}
 }
@@ -37,4 +39,27 @@ fn transformed(s:&str,cs:&[&Change])->Res<String>{let mut o=vec![];xml::patch_sh
  assert_ne!(execute(root,&edit,snap.version.as_ref(),arg,lang,&stop).outcome,"ok");assert_eq!(std::fs::read(&p).unwrap(),data);}
  let valid=json!({"mode":"edit","path":"Book.xlsx","changes":[{"sheet":"A","start":"A1","values":[[8]]},{"sheet":"A","start":"append","values":[[11]]},{"sheet":"Сводка","add_sheet":true,"start":"B2","values":[[{"formula":"PRODUCT(A1:A2)"}]]}]});
  let r=execute(root,&edit,snap.version.as_ref(),valid.clone(),lang,&stop);assert_eq!(r.outcome,"ok","{}",r.message);assert_eq!(other,part("xl/worksheets/sheet2.xml"));assert!(String::from_utf8(part("xl/worksheets/sheet1.xml")).unwrap().contains("SUM(A1:A2)"));assert_eq!(snapshot(root,&edit,lang).ok().unwrap().hint,"A, B, Сводка");let updated=std::fs::read(&p).unwrap();assert_ne!(updated,data);assert_eq!(execute(root,&edit,snap.version.as_ref(),valid,lang,&stop).error_code,Some(CONFLICT));assert_eq!(std::fs::read(&p).unwrap(),updated);
+}
+
+#[test]
+fn retry_is_limited_to_precommit_validation_and_explicit_identity() {
+    let req = Intent{mode:"edit",named:Some("Book.xlsx".into())};
+    let args = json!({"mode":"edit","path":"Book.xlsx","changes":[{"sheet":"Results","start":"A1","values":[[7]]}]});
+    let missing = ToolResult::error("missing_sheet","fixture");
+    assert!(retryable(&req,&args,"Создай лист Results",&missing));
+    assert!(retryable(&req,&args,"Add a new sheet Results",&missing));
+    assert!(!retryable(&req,&args,"Change A1 on Results",&missing));
+    for code in ["args","shape","overlap"] {
+        assert!(retryable(&req,&args,"Edit Book.xlsx",&ToolResult::error(code,"fixture")));
+    }
+    for code in ["name","conflict","io","cancelled","range","existing_sheet","complex","missing","limit","exists"] {
+        assert!(!retryable(&req,&args,"Create sheet Results",&ToolResult::error(code,"fixture")));
+    }
+    assert!(!retryable(&req,&args,"Create sheet Results",&ToolResult::ok("fixture".into())));
+    let mut outside=args.clone(); outside["path"]=json!("../Book.xlsx");
+    assert!(!retryable(&req,&outside,"Create sheet Results",&missing));
+    let mut other=args.clone(); other["path"]=json!("Other.xlsx");
+    assert!(!retryable(&req,&other,"Create sheet Results",&missing));
+    let mut mode=args.clone(); mode["mode"]=json!("create");
+    assert!(!retryable(&req,&mode,"Create sheet Results",&missing));
 }

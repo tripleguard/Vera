@@ -3,7 +3,7 @@ pub(crate) mod project;
 pub(crate) mod report;
 pub(crate) mod research;
 use crate::{
-    tools::{bash, documents, local_path, words_outside_quotes},
+    tools::{shell, documents, local_path, words_outside_quotes},
     Kernel, Role, StreamError, Tool, ToolResult, TurnInput,
 };
 use serde::{Deserialize, Serialize};
@@ -215,10 +215,10 @@ impl Plan {
         }
         if self.coding()
             || self.extended
-                && tool == Tool::Bash
+                && tool == Tool::Shell
                 && args["command"]
                     .as_str()
-                    .is_some_and(|s| !bash::read_only(s))
+                    .is_some_and(|s| !shell::read_only(s))
         {
             self.guarded = true;
             return true;
@@ -245,11 +245,11 @@ impl Plan {
                         Stage::Run | Stage::Service | Stage::Site | Stage::Interaction
                     )
                 }),
-                Tool::Powershell | Tool::Bash
-                    if tool == Tool::Powershell
+                Tool::ExecShell | Tool::Shell
+                    if tool == Tool::ExecShell
                         || args["command"]
                             .as_str()
-                            .is_some_and(|s| !bash::read_only(s)) =>
+                            .is_some_and(|s| !shell::read_only(s)) =>
                 {
                     self.checked
                         .retain(|s| !matches!(s, Stage::Run | Stage::Site | Stage::Interaction))
@@ -294,20 +294,12 @@ impl Plan {
             Tool::Check if result.message.contains("Содержимое страницы:") => {
                 Stage::Interaction
             }
-            Tool::Powershell => Stage::Run,
-            Tool::Bash
-                if self.extended
-                    && args["command"]
-                        .as_str()
-                        .is_some_and(|s| !bash::read_only(s)) =>
-            {
-                Stage::Run
-            }
-            Tool::Bash => {
-                if let Some(cmd) = args["command"].as_str().filter(|s| bash::read_only(s)) {
+            Tool::ExecShell => Stage::Run,
+            Tool::Shell => {
+                if let Some(cmd) = args["command"].as_str().filter(|s| shell::read_only(s)) {
                     self.last_read = Some(cmd.to_owned());
                 }
-                self.stages.iter().find(|s|matches!(s,Stage::File(name) if args["command"].as_str().and_then(bash::file_read).is_some_and(|p|name.eq_ignore_ascii_case(p)))).cloned().unwrap_or(Stage::Project)
+                self.stages.iter().find(|s|matches!(s,Stage::File(name) if args["command"].as_str().and_then(shell::file_read).is_some_and(|p|name.eq_ignore_ascii_case(p)))).cloned().unwrap_or(Stage::Project)
             }
             Tool::Memory if result.message != "Совпадений нет." => Stage::Memory,
             Tool::BrowserRead if result.message.contains("Содержимое страницы:") => {
@@ -435,7 +427,7 @@ impl Kernel {
 impl Stage {
     pub fn tool(&self) -> Option<Tool> {
         Some(match self {
-            Stage::Project | Stage::File(_) => Tool::Bash,
+            Stage::Project | Stage::File(_) => Tool::Shell,
             Stage::Document(_) => Tool::ReadDocument,
             Stage::Browser => Tool::BrowserRead,
             Stage::Memory => Tool::Memory,
@@ -527,8 +519,8 @@ fn bind_files(goal: &str, stages: &mut Vec<Stage>) {
         if !files.contains(&file) {
             files.push(file)
         }
-        if files.len() > 4 {
-            return;
+        if files.len() > crate::tools::MAX_NAMED_PATHS {
+            break;
         }
     }
     if !files.is_empty() {
@@ -604,6 +596,7 @@ pub(crate) fn named_inputs(text: &str, project: bool) -> Vec<Stage> {
             "папк",
             "репозит",
             "workspace",
+            "shell",
             "bash",
             "баш",
             "исходник",
@@ -615,6 +608,7 @@ pub(crate) fn named_inputs(text: &str, project: bool) -> Vec<Stage> {
             "файл",
             "репозит",
             "workspace",
+            "shell",
             "bash",
             "баш",
             "исходник",
@@ -622,7 +616,7 @@ pub(crate) fn named_inputs(text: &str, project: bool) -> Vec<Stage> {
     {
         stages.push(Stage::Project)
     }
-    for path in local_path::explicit_paths(text, 5) {
+    for path in local_path::explicit_paths(text, crate::tools::MAX_NAMED_PATHS + 1) {
         if documents::Format::from_name(&path).is_some() {
             stages.push(Stage::Document(path))
         }
@@ -646,7 +640,7 @@ impl Plan {
             .filter_map(|s| {
                 let (name, args) = match s {
                     Stage::File(path) if self.coding() => {
-                        ("bash", serde_json::json!({"command":format!("cat {path}")}))
+                        (shell::TOOL_NAME, serde_json::json!({"command":shell::read_command(path)}))
                     }
                     Stage::Document(path) => ("read_document", serde_json::json!({"path":path})),
                     Stage::Browser => ("browser_read", serde_json::json!({})),
@@ -699,22 +693,22 @@ mod tests {
             last_read: None,
         };
         let ok = ToolResult::ok("exit=0".into());
-        p.observe(Tool::Bash, &serde_json::json!({"command":"ls"}), &ok);
+        p.observe(Tool::Shell, &serde_json::json!({"command":"ls"}), &ok);
         assert_eq!(p.missing().count(), 2);
         p.observe(
-            Tool::Bash,
+            Tool::Shell,
             &serde_json::json!({"command":"cat ./a.txt"}),
             &ok,
         );
         assert_eq!(p.missing().count(), 1);
         p.observe(
-            Tool::Bash,
+            Tool::Shell,
             &serde_json::json!({"command":"cat b.txt"}),
             &ToolResult::error("file_missing", "x"),
         );
         assert_eq!(p.missing().count(), 1);
         p.extended = true;
-        assert!(p.before(Tool::Bash, &serde_json::json!({"command":"npm test"})));
+        assert!(p.before(Tool::Shell, &serde_json::json!({"command":"npm test"})));
         assert_eq!(p.view()["resume"], false);
     }
 

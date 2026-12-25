@@ -118,6 +118,7 @@ const TOOL_ACTIVITY_LABELS: Record<string, string> = {
     get project_write() { return tr("Записывает файл проекта") },
     get project_mkdir() { return tr("Создаёт папку проекта") },
     get preview_site() { return tr("Проверяет сайт в браузере") },
+    get shell() { return tr("Работает в терминале проекта") },
     get powershell() { return tr("Выполняет команду PowerShell") },
     get web_search() { return tr("Ищет в интернете") },
     get browser() { return tr("Работает во встроенном браузере") },
@@ -954,7 +955,7 @@ function SettingsModal({
         const fields = [
             [config?.silence_timeout, 0, 3600], [config?.model?.ctx_size, 1024, 262144],
             [config?.model?.temperature, 0, 5], [config?.model?.top_p, 0, 1],
-            [config?.model?.max_tokens, 0, 4096], [config?.model?.top_k, 0, 1000],
+            [config?.model?.max_tokens, 0, 16384], [config?.model?.top_k, 0, 1000],
             [config?.model?.min_p, 0, 1], [config?.model?.repeat_penalty, .1, 3],
             [config?.model?.threads, 0, 256], [config?.model?.threads_batch, 0, 256],
             [config?.tts?.volume, 0, 100], [config?.tts?.speed, .7, 2], [config?.tts?.total_steps, 1, 10],
@@ -1675,7 +1676,7 @@ function SettingsModal({
                                         {([
                                             ['temperature',tr("Температура"),t('Выше — разнообразнее ответы.','Higher produces more varied answers.'),.3,0,5,.05,'float'],
                                             ['top_p',tr("Разнообразие (Top-p)"),t('Порог вероятности выборки.','Sampling probability cutoff.'),.8,0,1,.05,'float'],
-                                            ['max_tokens',t('Лимит токенов ответа','Response token limit'),t('0 — стандартный бюджет Веры.','0 = Vera’s default budget.'),0,0,4096,1,'number'],
+                                            ['max_tokens',t('Лимит токенов ответа','Response token limit'),t('0 — автоматически, с учётом задачи и свободного контекста.','0 = automatic, based on task and available context.'),0,0,16384,1,'number'],
                                             ...(!config.model?.use_external_server ? [
                                                 ['top_k','Top-k',t('0 — без ограничения.','0 = unrestricted.'),20,0,1000,1,'number'],
                                                 ['min_p','Min-p',t('0 — отключён.','0 = off.'),0,0,1,.01,'float'],
@@ -4188,7 +4189,7 @@ function ChatView({
                             return;
                         }
                         if (data.type === 'tool_result') {
-                            setActivityLabel(data.name === 'bash' && Number.isInteger(data.step)
+                            setActivityLabel((data.name === 'shell' || data.name === 'bash') && Number.isInteger(data.step)
                                 ? fmt("Анализирует результат · шаг {0}", [data.step])
                                 : null);
                             const outcome = data.outcome || data.status;
@@ -4234,8 +4235,8 @@ function ChatView({
                             return;
                         }
                         if (data.type === 'tool_call') {
-                            const label = data.name === 'bash' && Number.isInteger(data.step)
-                                ? fmt("Bash · шаг {0}", [data.step])
+                            const label = (data.name === 'shell' || data.name === 'bash') && Number.isInteger(data.step)
+                                ? fmt("Оболочка · шаг {0}", [data.step])
                                 : getToolActivityLabel(String(data.name || 'tool'));
                             setActivityLabel(label);
                             const args = data.args && Object.keys(data.args).length
@@ -4317,6 +4318,10 @@ function ChatView({
                 return;
             }
             const fullText = planCommand || input.trim();
+            if (new TextEncoder().encode(fullText).byteLength > 256 * 1024 || fullText.includes('\0')) {
+                pushSystemMessage(tr("Текст превышает 256 КиБ или содержит NUL. Разделите сообщение.", "Text exceeds 256 KiB or contains NUL. Split the message."));
+                return;
+            }
             if (compacting) {
                 // App command, not conversation or a model prompt. Never attach a draft file
                 // or replace the user's unsent text when they click the inspector action.
@@ -4414,13 +4419,28 @@ function ChatView({
                 }finally{rewindSubmittingRef.current=null;}
                 rewindDraftsRef.current.delete(staged.result.undo_token);
                 if(pendingRewindRef.current?.result.undo_token===staged.result.undo_token)updatePendingRewind(null);
-            }else connection.send(payload);
+            }else{
+                // Native context admission is authoritative; retain the user's
+                // input and selected file when it rejects an oversized turn.
+                try{
+                    const admission=connection.send(payload);
+                    if(!admission)throw new Error('Agent disconnected');
+                    await admission;
+                }catch(reason){
+                    if(activeSessionIdRef.current===targetSessionId){
+                        setMessages(prev=>prev.filter(message=>message.pendingTaskId!==payload.task_id));
+                        pushSystemMessage(reason instanceof Error?reason.message:String(reason));
+                    }
+                    setChatTasks(prev=>{const next={...prev};delete next[payload.task_id];return next;});
+                    return;
+                }
+            }
             if(activeSessionIdRef.current===targetSessionId&&(!staged||sameWorkspace(staged.result.workspace,currentDirectory()))){
                 if(selectedFile){
                     setAttachedFile(current=>current===selectedFile?null:current);
                     if(fileInputRef.current)fileInputRef.current.value='';
                 }
-                setInput('');setRewindAttachment(null);setRewindNotice(null);
+                setInput(current=>current===input?'':current);setRewindAttachment(null);setRewindNotice(null);
             }
             appendLog(tr("Запрос отправлен"), 'info', fullText || selectedFile?.name || activeRewindAttachment?.name, targetSessionId, pendingTaskId);
         } catch (error) {

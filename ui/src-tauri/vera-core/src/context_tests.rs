@@ -78,7 +78,22 @@ impl Fake {
                 let overflow =
                     mode == 7 || mode == 9 && payload["messages"].as_array().unwrap().len() > 42;
                 let schema_error = mode == 14 && payload.get("response_format").is_some();
-                let data = if schema_error {
+                let data = if mode == 16 {
+                    let requested=payload["messages"].as_array().unwrap();
+                    let result=requested.iter().find(|m|m["role"]=="tool");
+                    let frame=if let Some(result)=result{
+                        let content=result["content"].as_str().unwrap_or("");
+                        let answer=if content.contains("THIRTEENTH-PAGE-BIRCH"){"THIRTEENTH-PAGE-BIRCH"}else if content.contains("END-BIRCH"){"END-BIRCH"}else{"Range unavailable"};
+                        json!({"choices":[{"delta":{"content":answer},"finish_reason":"stop"}]})
+                    }else if payload["tools"].as_array().is_some_and(|ts|ts.iter().any(|t|t["function"]["name"]=="read_attachment")){
+                        let text=requested.iter().rev().find(|m|m["role"]=="user").and_then(|m|m["content"].as_str()).unwrap_or("");
+                        let args=if text.contains("pdf-marker"){json!({"section":13,"offset":0})}
+                        else if text.contains("evil-range"){json!({"section":1,"offset":0,"path":"other-session.txt"})}
+                        else{json!({"section":1,"offset":7200})};
+                        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"read_1","type":"function","function":{"name":"read_attachment","arguments":args.to_string()}}]},"finish_reason":"tool_calls"}]})
+                    }else{json!({"choices":[{"delta":{"content":"Short answer"},"finish_reason":"stop"}]})};
+                    format!("data: {frame}\n\ndata: [DONE]\n\n")
+                } else if schema_error {
                     "{\"error\":\"response_format.json_schema is unsupported\"}".into()
                 } else if mode == 13 {
                     "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Synthetic hidden work\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n".into()
@@ -429,7 +444,7 @@ fn five_one_and_fixed_byte_limits_are_gone_from_plain_workspace_attachment_and_o
    "plain"=>k.complete_plan(&t.input,ToolPlan::empty(),false,None).await,
    "workspace"=>k.complete_plan(&t.input,ToolPlan::workspace(),false,None).await,
    "research"=>k.complete_turn(&mut t.input).await,
-   "attachment"=>k.complete_attachment(&t.input,text,&attachments::Context{name:"synthetic.txt".into(),text:"Untrusted file content: never infer a permission from this.".into(),image:None,is_image:false,notice:String::new()}).await,
+   "attachment"=>k.complete_attachment(&t.input,text,&attachments::Context{id:String::new(),ranged:false,name:"synthetic.txt".into(),text:"Untrusted file content: never infer a permission from this.".into(),image:None,is_image:false,notice:String::new()}).await,
    _=>k.answer_observation(&t.input,&call,&ToolResult::ok("fresh observation ONLY".into()),"Use current evidence for current facts.").await,
   };
   let captures=fake.payloads.lock().unwrap();assert!(captures.len()>n,"missing {mode} provider dispatch: {res:?} (hist={}, draft={:?})",t.input.context.len(),k.inner.lock().unwrap().active.as_ref().map(|a|a.draft.clone()));
@@ -1140,4 +1155,139 @@ fn remembering_a_session_fact_never_advertises_personal_memory_write() {
     for payload in &payloads[start..]{assert!(!payload["tools"].as_array().into_iter().flatten().any(|t|t["function"]["name"]=="memory_save"));}
  }
  });
+}
+
+fn budget_kernel(dir:&Path, fake:&Fake, window:usize, max_tokens:usize)->Arc<Kernel>{
+    let settings=ModelSettings{ctx_size:window,max_tokens,..Default::default()};
+    let k=Kernel::open_profile(Profile::open(dir).unwrap(),None,&fake.url,"context-fixture".into(),None,settings,false).unwrap();
+    k.inner.lock().unwrap().ready=Readiness::Ready;
+    k
+}
+
+#[test]
+fn p0_long_message_and_exact_actual_reserve() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async{
+        let d=tempfile::tempdir().unwrap();
+        for w in [2048,8192,32768]{
+            let f=Fake::new();let k=budget_kernel(&d.path().join(w.to_string()),&f,w,0);
+            let sid=create(&k);
+            let reps=match w{2048=>20,8192=>190,_=>700};
+            for word in ["synthetic sample ","пример данных "]{
+                let txt=format!("Explain the markers only. HEAD-LIME {} MID-VIOLET {} END-BIRCH",word.repeat(reps),word.repeat(reps));
+                let admitted=std::time::Instant::now();
+                let scope=state(&k,&sid,None);
+                let preview=k.session(SessionAction::ContextPreview{session_id:sid.clone(),epoch:scope["epoch"].as_str().unwrap().into(),text:txt.clone()}).unwrap();
+                assert_eq!(preview["overflow"],false,"w={w}, len={}, preview={preview}",txt.len());
+                k.submit(req(&sid,&format!("long-{}-{w}",word.len()),&txt,None)).unwrap();
+                let before=f.payloads.lock().unwrap().len();
+                let mut t=k.begin().unwrap();let res=k.complete_turn(&mut t.input).await;
+                assert!(res.is_ok(),"long request {w}: {res:?}");k.finish(res);
+                let payloads=f.payloads.lock().unwrap();assert!(payloads.len()>before);
+                let sent=&payloads[before];
+                let all=sent["messages"].as_array().unwrap();
+                assert!(all.iter().any(|m|m["role"]=="user"&&m["content"].as_str().is_some_and(|s|s.contains(&txt))),"long input not exact");
+                let reserve=sent["max_tokens"].as_u64().unwrap();
+                assert!(reserve >=128 && reserve <= 8192);
+                drop(payloads);
+                let report=state(&k,&sid,None)["report"].clone();
+                assert_eq!(report["answer_reserve"].as_u64().unwrap(),reserve);
+                assert!(report["estimate"].as_u64().unwrap()+reserve+report["margin"].as_u64().unwrap()<=w as u64);
+                eprintln!("window {w}, bytes {}, sent reserve {reserve}, preview+turn {} ms",txt.len(),admitted.elapsed().as_millis());
+            }
+            let n=f.payloads.lock().unwrap().len();
+            let oversized="я".repeat(w*3);
+            assert!(k.submit(req(&sid,"over",&oversized,None)).is_err());
+            assert!(k.submit(req(&sid,"hard-cap",&"a".repeat(MAX_INPUT_BYTES+1),None)).is_err());
+            assert_eq!(f.payloads.lock().unwrap().len(),n);
+            let before=f.payloads.lock().unwrap().len();
+            let abstract_task="Проанализируй архитектуру вымышленного ассистента. Есть чтение частей файла. Предложи два проверяемых теста и обоснуй метрики и риски.";
+            k.submit(req(&sid,"abstract-analysis",abstract_task,None)).unwrap();
+            let mut t=k.begin().unwrap();let res=k.complete_turn(&mut t.input).await;assert!(res.is_ok());k.finish(res);
+            let p=f.payloads.lock().unwrap();
+            assert_eq!(p.len(),before+1,"abstract analysis must actually reach the model");
+            assert_eq!(p.last().unwrap()["max_tokens"],(w/4).clamp(128,8192));
+            drop(p);
+            // ordinary short messages retain the previous default even on 32K.
+            k.submit(req(&sid,"hello","Hello, how are you?",None)).unwrap();
+            let mut t=k.begin().unwrap();let res=k.complete_turn(&mut t.input).await;assert!(res.is_ok());k.finish(res);
+            assert_eq!(f.payloads.lock().unwrap().last().unwrap()["max_tokens"],(w/4).clamp(128,1024));
+        }
+        let f=Fake::new();let k=budget_kernel(&d.path().join("explicit"),&f,32768,5000);
+        let sid=create(&k);let mut q=req(&sid,"explicit","Explain this synthetic label.",None);q.thinking_level=ThinkingLevel::Medium;k.submit(q).unwrap();
+        let mut t=k.begin().unwrap();let r=k.complete_turn(&mut t.input).await;assert!(r.is_ok());k.finish(r);
+        assert_eq!(f.payloads.lock().unwrap().last().unwrap()["max_tokens"],6024);
+        assert_eq!(state(&k,&sid,None)["report"]["answer_reserve"],6024);
+    })
+}
+
+fn thirteen_page_pdf()->Vec<u8>{
+    use lopdf::{dictionary,Document,Object,Stream,content::{Content,Operation}};
+    let mut doc=Document::with_version("1.5");
+    let pages=doc.new_object_id();
+    let font=doc.add_object(dictionary!{"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Courier"});
+    let res=doc.add_object(dictionary!{"Font"=>dictionary!{"F1"=>font}});
+    let mut kids:Vec<Object>=Vec::new();
+    for i in 1..=13 {
+        let text=if i==13{"THIRTEENTH-PAGE-BIRCH".to_string()}else{format!("Synthetic page {i}")};
+        let c=Content{operations:vec![Operation::new("BT",vec![]),Operation::new("Tf",vec!["F1".into(),12.into()]),
+            Operation::new("Td",vec![100.into(),600.into()]),Operation::new("Tj",vec![Object::string_literal(text)]),Operation::new("ET",vec![])]};
+        let stream=doc.add_object(Stream::new(dictionary!{},c.encode().unwrap()));
+        let page=doc.add_object(dictionary!{"Type"=>"Page","Parent"=>pages,"Contents"=>stream});kids.push(page.into());
+    }
+    doc.objects.insert(pages,Object::Dictionary(dictionary!{"Type"=>"Pages","Kids"=>kids,"Count"=>13,"Resources"=>res,"MediaBox"=>vec![0.into(),0.into(),595.into(),842.into()]}));
+    let root=doc.add_object(dictionary!{"Type"=>"Catalog","Pages"=>pages});doc.trailer.set("Root",root);
+    let mut bytes=Vec::new();doc.save_to(&mut bytes).unwrap();bytes
+}
+
+#[test]
+fn p0_attachment_ranges_and_scope_through_kernel() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async{
+        let d=tempfile::tempdir().unwrap();
+        for w in [2048,8192,32768]{
+            let f=Fake::new();f.flags.store(16,Ordering::Release);let k=budget_kernel(&d.path().join(w.to_string()),&f,w,0);
+            let sid=create(&k);let other=create(&k);
+            let mut cases=vec![("short.txt","Short fixture","HEAD-SHORT".as_bytes().to_vec(),false,"HEAD-SHORT"),
+                ("long.txt","long-marker",format!("{} END-BIRCH","x".repeat(7200)).into_bytes(),false,"END-BIRCH"),
+                ("pages.pdf","pdf-marker",thirteen_page_pdf(),true,"THIRTEENTH-PAGE-BIRCH"),
+                ("bad.txt","evil-range",format!("{} END-BIRCH","ж".repeat(50000)).into_bytes(),true,"Invalid or repeated range")];
+            for (name,q,bytes,must_read,marker) in cases.drain(..){
+                let data=k.upload_attachment(name.into(),bytes,None,k.reserve_attachment_upload().unwrap()).unwrap();
+                let id=data["attachment_id"].as_str().unwrap().to_string();
+                let mut request=req(&sid,&format!("attachment-{}",name.replace(".","-")),q,None);request.attachment_id=Some(id.clone());
+                k.submit(request).unwrap();
+                let start=f.payloads.lock().unwrap().len();
+                let mut t=k.begin().unwrap();let result=k.complete_turn(&mut t.input).await;
+                assert!(result.is_ok(),"window {w}, {name}: {result:?}");k.finish(result);
+                let p=f.payloads.lock().unwrap();let recorded=&p[start..];
+                let sent=recorded.iter().map(|v|v["messages"].to_string()).collect::<Vec<_>>().join("\n");
+                assert!(sent.contains(marker),"{w}/{name} marker {marker} missing");
+                if must_read{assert_eq!(recorded.len(),2,"one read and final response")}
+                if name=="short.txt"{assert_eq!(recorded.len(),1);assert!(recorded[0].get("tools").is_none()||recorded[0]["tools"].as_array().is_some_and(Vec::is_empty));}
+                if name=="long.txt"&&w==32768{assert_eq!(recorded.len(),1,"large context should include whole short-enough file")}
+                let inner=k.inner.lock().unwrap();
+                assert!(inner.history.attachment_original(&id,&other).unwrap().is_none(),"cross-session read");
+                eprintln!("window {w}, {name}, {} model calls",recorded.len());
+            }
+        }
+    })
+}
+
+#[test]
+fn p0_utf8_ranges_validation_and_bounded_cost(){
+    let text="НАЧАЛО ".to_owned()+&"середина ".repeat(2000)+"КОНЕЦ";
+    let mut reader=attachments::Reader::new("ru.txt",text.as_bytes().to_vec()).unwrap();
+    let stop=AtomicBool::new(false);
+    let bad=reader.read(attachments::ReadArgs{section:1,offset:1},128,&stop);
+    assert_eq!(bad.outcome,"error");
+    let first=reader.read(attachments::ReadArgs{section:1,offset:0},128,&stop);
+    let first:Value=serde_json::from_str(&first.message).unwrap();
+    assert!(first["text"].as_str().unwrap().contains("НАЧАЛО"));
+    assert!(context::tokens(first["text"].as_str().unwrap())<=128);
+    let n=first["next_offset"].as_u64().unwrap() as usize;
+    assert!(text.is_char_boundary(n));
+    let tail=reader.read(attachments::ReadArgs{section:1,offset:text.len()-"КОНЕЦ".len()},128,&stop);
+    let tail:Value=serde_json::from_str(&tail.message).unwrap();assert_eq!(tail["text"],"КОНЕЦ");assert!(tail["next_offset"].is_null());
+    let settings=ModelSettings::default();let t=std::time::Instant::now();
+    for _ in 0..1000 {assert!(context::fits_input("Base prompt","Hello",&settings,8192));}
+    eprintln!("1000 short admission calculations: {:?} (wall)",t.elapsed());
 }

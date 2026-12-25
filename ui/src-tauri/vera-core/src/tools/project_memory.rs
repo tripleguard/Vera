@@ -1,5 +1,5 @@
 //! Project knowledge belongs to a verified directory in this profile, not to a chat.
-use super::{bash, local_path, project, Tool};
+use super::{shell, local_path, project, Tool};
 use crate::{memory, plan::Plan};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -411,7 +411,7 @@ impl Project {
         if ok {
             let path = match tool {
                 Tool::Write | Tool::Preview => args["path"].as_str(),
-                Tool::Bash => bash::file_read(command),
+                Tool::Shell => shell::file_read(command),
                 _ => None,
             };
             if let Some(rel) = path.filter(|s| s.len() <= 220) {
@@ -441,7 +441,7 @@ impl Project {
                     }
                 }
             }
-            if matches!(tool, Tool::Bash | Tool::Powershell | Tool::Terminal)
+            if matches!(tool, Tool::Shell | Tool::ExecShell | Tool::Terminal)
                 && safe_command(command)
                 && (tool != Tool::Terminal || args["action"] == "run")
             {
@@ -450,7 +450,7 @@ impl Project {
             }
             if let Some(problem) = &d.open_problem {
                 let resolution = match (problem.as_str(), tool) {
-                    ("file_missing", Tool::Bash) if bash::file_read(command).is_some() => {
+                    ("file_missing", Tool::Shell) if shell::file_read(command).is_some() => {
                         Some("файл удалось прочитать")
                     }
                     ("project_ambiguous" | "project_conflict", Tool::Write) => {
@@ -463,7 +463,7 @@ impl Project {
                         | "browser_load_failed",
                         Tool::Preview,
                     ) => Some("страница загрузилась"),
-                    ("bash_failed" | "powershell_failed", _) if safe_command(command) => {
+                    ("shell_failed" | "bash_failed" | "powershell_failed", _) if safe_command(command) => {
                         Some("проверка прошла")
                     }
                     _ => None,
@@ -482,7 +482,7 @@ impl Project {
             | "preview_failed"
             | "preview_empty"
             | "browser_load_failed"
-            | "bash_failed"
+            | "shell_failed" | "bash_failed"
             | "powershell_failed"),
         ) = code
         {
@@ -650,10 +650,10 @@ mod tests {
         let generation = store.id();
         let plan:Plan=serde_json::from_value(json!({"goal":"fix UI","root":a,"project_id":generation,"actions":0,"guarded":false,"extended":false,"stages":["Edit","Answer"],"checked":[]})).unwrap();
         history.save_plan(&session, "job", &plan, false).unwrap();
-        store.record(Tool::Bash, &json!({"command":"cat main.js"}), true, None);
-        store.record(Tool::Bash, &json!({"command":"npm run build"}), true, None);
+        store.record(Tool::Shell, &json!({"command":"cat main.js"}), true, None);
+        store.record(Tool::Shell, &json!({"command":"npm run build"}), true, None);
         store.record(
-            Tool::Bash,
+            Tool::Shell,
             &json!({"command":"npm run build --token=secret"}),
             true,
             None,
@@ -697,7 +697,7 @@ mod tests {
         assert!(!load(&a).command(Action::View).contains("ПЛАТАН"));
         let mut stale = load(&a);
         load(&a).command(Action::Forget(None));
-        stale.record(Tool::Bash, &json!({"command":"cargo check"}), true, None);
+        stale.record(Tool::Shell, &json!({"command":"cargo check"}), true, None);
         let clean = load(&a);
         assert_ne!(generation, clean.id());
         let view = clean.command(Action::View);

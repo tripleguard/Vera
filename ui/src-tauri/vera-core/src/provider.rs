@@ -1,5 +1,5 @@
 use crate::{
-    tools::{FunctionCall, ToolCall, MAX_ARGUMENT_BYTES, MAX_CALLS},
+    tools::{FunctionCall, ToolCall, MAX_ARGUMENT_BYTES, MAX_CALLS, MAX_READ_BATCH},
     ModelSettings,
 };
 use serde::{Deserialize, Serialize};
@@ -82,6 +82,9 @@ impl<'a> ModelMessage<'a> {
 
     pub fn attachment(mut self,text:&str)->Self{self.attachment_tokens=crate::context::tokens(text);self}
     pub(crate) fn compact_source_ids(&self)->Vec<i64>{match &self.content{Some(Content::Text(s))=>s.lines().filter_map(|line|{let (n,role)=line.strip_prefix('#')?.split_once(' ')?;(role.starts_with("USER ")||role.starts_with("ASSISTANT ")).then(||n.parse::<i64>().ok()).flatten()}).collect(),_=>Vec::new()}}
+    pub(crate) fn plain_text(&self)->Option<&str>{
+        match &self.content{Some(Content::Text(text))=>Some(text),_=>None}
+    }
     pub fn contains_plain(&self,fragment:&str)->bool {matches!(&self.content,Some(Content::Text(t)) if t.contains(fragment))}
     pub fn cost(&self)->(usize,usize) {
         use crate::context::tokens;
@@ -727,7 +730,7 @@ impl Sse {
             return Err(StreamError::UnsupportedTool);
         }
         let index = delta.index.unwrap_or(0);
-        if index >= MAX_CALLS || delta.kind.is_some_and(|kind| kind != "function") {
+        if index >= MAX_READ_BATCH || delta.kind.is_some_and(|kind| kind != "function") {
             return Err(StreamError::InvalidFrame);
         }
         self.calls
@@ -843,6 +846,11 @@ impl Sse {
                 return Err(StreamError::InvalidFrame);
             }
         }
+        if self.calls.len() > MAX_CALLS
+            && !self.calls.iter().all(ToolCall::large_batch_read)
+        {
+            return Err(StreamError::InvalidFrame);
+        }
         Ok(self.calls.clone())
     }
 }
@@ -850,6 +858,39 @@ impl Sse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extended_batches_are_bounded_and_read_only() {
+        fn decoder(n: usize, bad: Option<(&str, &str)>) -> Result<Vec<ToolCall>, StreamError> {
+            let mut s = Sse::new(true);
+            for index in 0..n {
+                let (name, args) = if index + 1 == n {
+                    bad.unwrap_or(("bash", "{\"command\":\"cat a.txt\"}"))
+                } else { ("bash", "{\"command\":\"cat a.txt\"}") };
+                s.add_call(CallDelta {
+                    index: Some(index), id: Some(format!("call_{index}")), kind: Some("function".into()),
+                    function: Some(FunctionDelta{name: Some(name.into()), arguments: Some(args.into())}),
+                })?;
+            }
+            s.finish(true)
+        }
+        assert_eq!(decoder(5, None).unwrap().len(), 5);
+        assert_eq!(decoder(MAX_READ_BATCH, None).unwrap().len(), MAX_READ_BATCH);
+        assert!(matches!(decoder(MAX_READ_BATCH+1, None), Err(StreamError::InvalidFrame)));
+        for bad in [
+            ("project_write", "{\"path\":\"a.txt\",\"content\":\"evil\"}"),
+            ("bash", "{\"command\":\"cd .. && ls\"}"),
+            ("bash", "{\"command\":\"rm a.txt\"}"),
+            ("bash", "{\"command\":\"cat a.txt\",\"extra\":true}"),
+            ("bash", "{"),
+            ("memory_save", "{}"),
+            ("excel_workbook", "{}")
+        ] {
+            assert!(matches!(decoder(5, Some(bad)), Err(StreamError::InvalidFrame)), "{bad:?}");
+        }
+        // Small ordinary batches keep the existing write protocol.
+        assert!(decoder(4, Some(("project_write", "{}"))).is_ok());
+    }
 
     #[test]
     fn inline_diagnostics_require_explicit_balanced_spans_and_prefer_dedicated_reasoning() {
@@ -973,6 +1014,31 @@ mod tests {
         assert_eq!(decoder.finish(false), Ok(vec![]));
         decoder.push(b"data: [DO", &mut |_| Ok(())).unwrap();
         assert_eq!(decoder.finish(false), Err(StreamError::Incomplete));
+    }
+
+    #[test]
+    fn standard_optional_reasoning_and_usage_frames_do_not_invalidate_answer() {
+        let events=[
+            serde_json::json!({"choices":[{"delta":{"role":"assistant","content":null,"reasoning":null,"reasoning_content":null},"finish_reason":null}]}),
+            serde_json::json!({"choices":[{"delta":{"reasoning":"Synthetic thought","reasoning_details":[{"type":"reasoning.text","text":"fixture"}]},"finish_reason":null}]}),
+            serde_json::json!({"choices":[{"delta":{"content":"HEAD-EMBER MID-PEARL END-BIRCH","reasoning":null},"finish_reason":null}]}),
+            serde_json::json!({"choices":[{"delta":{},"finish_reason":"stop"}]}),
+            serde_json::json!({"choices":[],"usage":{"prompt_tokens":42,"completion_tokens":4}}),
+        ];
+        let mut s=Sse::default();
+        let mut answer=String::new();
+        for event in events{
+            s.push(format!("data: {event}\n\n").as_bytes(),&mut|text|{answer.push_str(text);Ok(())}).unwrap();
+        }
+        assert!(s.push(b"data: [DONE]\n\n",&mut|_|Ok(())).unwrap());
+        assert!(s.finish(true).unwrap().is_empty());
+        s.publish(&mut|text|{answer.push_str(text);Ok(())}).unwrap();
+        assert_eq!(answer,"HEAD-EMBER MID-PEARL END-BIRCH");
+        assert_eq!(s.prompt_tokens,Some(42));
+        assert!(!answer.contains("Synthetic thought"));
+        // A stream may not resume action or content after its terminal frame.
+        let invalid=serde_json::json!({"choices":[{"delta":{"content":"late"},"finish_reason":null}]});
+        assert_eq!(s.push(format!("data: {invalid}\n\n").as_bytes(),&mut|_|Ok(())),Err(StreamError::InvalidFrame));
     }
 
     #[test]

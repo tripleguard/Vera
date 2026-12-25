@@ -1,6 +1,6 @@
 pub(crate) mod artifact;
 pub(crate) mod excel;
-pub(crate) mod bash;
+pub(crate) mod shell;
 pub(crate) mod browser;
 pub(crate) mod changes;
 pub(crate) mod rewind_files;
@@ -31,19 +31,23 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub(crate) const MAX_CALLS: usize = 4;
+// Larger batches contain only validated read-only proposals. This is NOT the
+// write/command batch limit or an increase in the per-turn work budget.
+pub(crate) const MAX_READ_BATCH: usize = 12;
+pub(crate) const MAX_NAMED_PATHS: usize = 12;
 pub(crate) const MAX_ARGUMENT_BYTES: usize = 2048;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tool {
     Workbook,
-    Bash,
+    Shell,
     Context,
     Terminal,
     Check,
     Write,
     Mkdir,
     Preview,
-    Powershell,
+    ExecShell,
     ReadDocument,
     Calculator,
     FindPath,
@@ -66,8 +70,8 @@ impl Tool {
             "project_write" => Some(Self::Write),
             "project_mkdir" => Some(Self::Mkdir),
             "preview_site" => Some(Self::Preview),
-            "powershell" => Some(Self::Powershell),
-            "bash" => Some(Self::Bash),
+            "powershell" => Some(Self::ExecShell), // legacy explicit execution name
+            "shell" | "bash" => Some(Self::Shell), // legacy read receipt/call
             "read_document" => Some(Self::ReadDocument),
             "browser_read" => Some(Self::BrowserRead),
             "cpu_load" => Some(Self::Cpu),
@@ -85,15 +89,19 @@ impl Tool {
     fn definition(self, paths: &[String]) -> Value {
         let (name, description, parameter, hint) = match self {
             Self::Workbook=>return excel::definition(),
-            Self::Terminal=>return json!({"type":"function","function":{"name":"project_terminal","description":"Постоянный PowerShell. run ждёт результата, start для фона и долгой сборки с извещением, status читает вывод, stop завершает сессию.","parameters":{"type":"object","properties":{"action":{"type":"string","enum":["run","start","status","stop"]},"command":{"type":"string","description":"Только для run и start, до 512 байт"}},"required":["action"],"additionalProperties":false}}}),
+            Self::Terminal=>return json!({"type":"function","function":{"name":"project_terminal","description":format!("Постоянный {}. run ждёт результата, start для фона и долгой сборки с извещением, status читает вывод, stop завершает сессию.",shell::OS_NAME),"parameters":{"type":"object","properties":{"action":{"type":"string","enum":["run","start","status","stop"]},"command":{"type":"string","description":"Только для run и start, до 512 байт"}},"required":["action"],"additionalProperties":false}}}),
             Self::Context=>return crate::autonomy::context_definition(),
             Self::Write=>return json!({"type":"function","function":{"name":"project_write","description":"Создай новый UTF-8 файл вместе с папками. Для правки существующего замени уникальный old на content. Пути от текущей папки; @/ — корень проекта.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Относительный путь"},"content":{"type":"string","description":"Текст без Markdown"},"old":{"type":"string","description":"Точная строка для замены, только при правке"},"all":{"type":"boolean","description":"Заменить все совпадения old. По умолчанию false."}},"required":["path","content"],"additionalProperties":false}}}),
             Self::Mkdir=>("project_mkdir","Создать папку с родителями","path","Путь от текущей папки; @/ — корень проекта"),
-            Self::Powershell=>("powershell","Windows PowerShell в проекте, с подтверждением. Один запуск до 512 байт.","command","Без powershell -Command"),
+            Self::Shell | Self::ExecShell => {
+                let execution=self==Self::ExecShell;
+                let mut params=json!({"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false});
+                if execution {params["properties"]["mode"]=json!({"type":"string","enum":["read","run"],"description":"run only after explicit user execution request; read is default."});}
+                return json!({"type":"function","function":{"name":shell::TOOL_NAME,"description":shell::description(execution),"parameters":params}})
+            }
             Self::Check=>("preview_click","Проверить кнопку открытой локальной страницы. Возвращает новый текст.","element","Ссылка r...e... из снимка"),
             Self::Preview=>("preview_site","Запусти локальный статический сайт и получи текст из браузера","path","Путь к HTML или server:порт собственного сервера"),
             Self::ReadDocument=>("read_document","Извлечь текст указанного документа","path","Точный путь из запроса"),
-            Self::Bash => ("bash","Чтение в текущей папке: ls [папка], pwd, cd папка, cd .., cd @/ (корень), cd папка && ls, cat/head/tail/wc -l файл, grep -rn слово папка, sed -n '1,30p' файл. cd действует внутри задачи. Иные цепочки и запуск требуют отдельного разрешения.","command","Команда без обёртки bash -c"),
             Self::Cpu | Self::Schedule=>{
                 let (name,description)=if self==Self::Cpu{("cpu_load","Измерить текущую загрузку процессора в процентах")}else{("background_list","Показать расписание и результаты фоновых проверок")};
                 return json!({"type":"function","function":{"name":name,"description":description,"parameters":{"type":"object","properties":{},"additionalProperties":false}}})
@@ -194,7 +202,7 @@ impl ToolPlan {
             p.allowed.push(if i.terminal || i.may_detach {
                 Tool::Terminal
             } else {
-                Tool::Powershell
+                Tool::ExecShell
             });
         }
         if i.preview {
@@ -205,10 +213,24 @@ impl ToolPlan {
         }
         p
     }
+    pub fn executing()->Self{
+        let mut p=Self::workspace();p.allowed.push(Tool::ExecShell);p
+    }
+    pub fn requested_tool(&self,call:&ToolCall)->Option<Tool>{
+        // Legacy names may remain in saved receipts and skill whitelists;
+        // never execute the retired raw command interface.
+        if call.function.name=="powershell" {return None}
+        let mut tool=Tool::from_name(&call.function.name)?;
+        if call.function.name==shell::TOOL_NAME {
+            let args:Value=serde_json::from_str(&call.function.arguments).ok()?;
+            if args["mode"]=="run" {tool=Tool::ExecShell;}
+        }
+        self.permits(tool).then_some(tool)
+    }
     pub fn spreadsheet() -> Self { let mut p=Self::empty(); p.allowed.push(Tool::Workbook); p }
     pub fn workspace() -> Self {
         Self {
-            allowed: vec![Tool::Bash],
+            allowed: vec![Tool::Shell],
             paths: vec![],
             needs_path: false,
             text_only: false,
@@ -216,7 +238,7 @@ impl ToolPlan {
     }
     pub fn for_request(text: &str) -> Self {
         let words = words_outside_quotes(text);
-        let paths = local_path::explicit_paths(text, MAX_CALLS + 1);
+        let paths = local_path::explicit_paths(text, MAX_NAMED_PATHS + 1);
         let has_path = !paths.is_empty();
         let local = has_path
             || (words.iter().any(|word| {
@@ -227,6 +249,12 @@ impl ToolPlan {
             }) && !words
                 .iter()
                 .any(|word| word.starts_with("интернет") || word == "онлайн"));
+        // A claim such as "the architecture has selective file reads" is
+        // not a request to locate a real file. The bare existence words
+        // are actionable only with explicit addresses or an interrogative.
+        let asks_existence = has_path || words.first().is_some_and(|word|matches!(word.as_str(),"есть"|"существует"|"is"|"does"))
+            || words.windows(2).any(|p|matches!((p[0].as_str(),p[1].as_str()),("есть","ли")|("существует","ли")))
+            || text.trim_end().ends_with('?');
         let about_abilities = words
             .iter()
             .any(|w| matches!(w.as_str(), "умеешь" | "можешь" | "умеет" | "способна"))
@@ -277,8 +305,8 @@ impl ToolPlan {
             } else if local
                 && (word.starts_with("найд")
                     || word.starts_with("проверь")
-                    || word.starts_with("существу")
-                    || matches!(word.as_str(), "есть" | "find" | "exists"))
+                    || matches!(word.as_str(), "find")
+                    || asks_existence && (word.starts_with("существу") || matches!(word.as_str(), "есть" | "exists")))
             {
                 Some(Tool::FindPath)
             } else if local
@@ -386,14 +414,17 @@ impl ToolPlan {
         self.allowed.retain(|t| f(*t))
     }
     pub fn definitions(&self) -> Vec<Value> {
-        self.allowed
-            .iter()
-            .map(|tool| tool.definition(&self.paths))
-            .collect()
+        self.allowed.iter()
+            .filter(|t| **t!=Tool::Shell || !self.allowed.contains(&Tool::ExecShell))
+            .map(|tool| tool.definition(&self.paths)).collect()
     }
 
     pub fn restrict<'a>(&mut self, names: impl Iterator<Item = &'a str>) {
-        let allowed: Vec<_> = names.filter_map(Tool::from_name).collect();
+        let mut allowed=Vec::new();
+        for name in names {
+            if let Some(tool)=Tool::from_name(name){allowed.push(tool)}
+            if name==shell::TOOL_NAME {allowed.push(Tool::ExecShell)}
+        }
         self.allowed.retain(|tool| allowed.contains(tool));
         self.needs_path &= allowed
             .iter()
@@ -401,7 +432,59 @@ impl ToolPlan {
     }
 
     pub fn too_many_paths(&self) -> bool {
-        self.paths.len() > MAX_CALLS && self.allowed.iter().any(|tool| *tool != Tool::Calculator)
+        self.paths.len() > MAX_NAMED_PATHS && self.allowed.iter().any(|tool| *tool != Tool::Calculator)
+    }
+
+    /// For larger, unambiguous named-path reads there is nothing to infer.
+    /// Dispatch in ordinary batches of at most MAX_CALLS through the normal
+    /// authorization, cancellation and receipt path. Never infer extra paths.
+    pub fn named_read_calls(&self, text: &str) -> Vec<ToolCall> {
+        // Conditional/negative requests need model interpretation, not an
+        // automatic decision to read every path merely mentioned.
+        let conditional = words_outside_quotes(text).iter().any(|w| matches!(w.as_str(),
+            "не" | "без" | "кроме" | "если" | "иначе" | "not" | "don" | "never" | "no" | "without" | "except" | "unless" | "if" | "otherwise"));
+        if conditional || self.paths.len() <= MAX_CALLS || self.too_many_paths() {
+            return vec![];
+        }
+        let name = match self.allowed.as_slice() {
+            [Tool::ReadText] => "read_text_file",
+            [Tool::FindPath] => "find_local_path",
+            _ => return vec![],
+        };
+        self.paths.iter().map(|path| ToolCall {
+            id: format!("named_{}", uuid::Uuid::new_v4().simple()),
+            kind: "function".into(),
+            function: FunctionCall {
+                name: name.into(),
+                arguments: json!({"path": path}).to_string(),
+            },
+        }).collect()
+    }
+
+    // Explicit paths are an independent bound, not an excuse to expand the
+    // normal call budget of unrelated tools. A combined check/read can use
+    // both authorized operations per file.
+    pub fn named_path_budget(&self) -> usize {
+        if self.paths.len() <= MAX_CALLS || self.too_many_paths() {
+            return MAX_CALLS;
+        }
+        let read_tools = self.allowed.iter().filter(|t| matches!(t, Tool::FindPath | Tool::ReadText)).count();
+        MAX_CALLS.max(self.paths.len().saturating_mul(read_tools))
+    }
+
+    // Validate *all* explicit destinations of an enlarged batch before dispatch.
+    // Shell still goes through the normal workspace resolver for every read.
+    pub fn permits_large_read_batch(&self, calls: &[ToolCall]) -> bool {
+        calls.iter().all(|call| {
+            let Some(tool) = Tool::from_name(&call.function.name) else {return false};
+            if !self.permits(tool) || !call.large_batch_read() { return false; }
+            if matches!(tool, Tool::ReadText | Tool::FindPath | Tool::ReadDocument) {
+                let Ok(args) = serde_json::from_str::<Value>(&call.function.arguments) else {return false};
+                let Some(path) = args["path"].as_str().and_then(local_path::local_path) else {return false};
+                return self.paths.iter().any(|p| local_path::same_path(p, &path));
+            }
+            true
+        })
     }
 
     pub fn permits(&self, tool: Tool) -> bool {
@@ -465,6 +548,7 @@ pub(crate) struct ToolReceipt {
     pub error_code: Option<&'static str>,
 }
 
+#[derive(Debug)]
 pub(crate) struct ToolResult {
     pub message: String,
     pub detail: Option<String>,
@@ -557,14 +641,14 @@ pub(crate) fn execute(tool: Tool, arguments: Value, user_text: &str) -> ToolResu
     };
     match tool {
         Tool::Workbook | Tool::ReadDocument
-        | Tool::Bash
+        | Tool::Shell
         | Tool::Context
         | Tool::Terminal
         | Tool::Check
         | Tool::Write
         | Tool::Mkdir
         | Tool::Preview
-        | Tool::Powershell
+        | Tool::ExecShell
         | Tool::Cpu
         | Tool::Schedule
         | Tool::Catalog
@@ -587,9 +671,48 @@ pub(crate) fn execute(tool: Tool, arguments: Value, user_text: &str) -> ToolResu
     }
 }
 
+impl ToolCall {
+    /// Conservative protocol allowlist for oversized batches. No stateful cd,
+    /// preview, writes, memory mutations, shell programs or unknown tools.
+    pub(crate) fn large_batch_read(&self) -> bool {
+        let Ok(args) = serde_json::from_str::<Value>(&self.function.arguments) else {return false};
+        if !args.as_object().is_some_and(|a| a.len() == 1) {return false;}
+        let (key, check): (&str, fn(&str) -> bool) = match self.function.name.as_str() {
+            "read_text_file" | "find_local_path" | "read_document" =>
+                ("path", |p| local_path::local_path(p).is_some()),
+            "calculator" => ("expression", |p| !p.trim().is_empty()),
+            "shell" | "bash" => ("command", |s| s.len() <= 512 && shell::read_only(s)),
+            _ => return false,
+        };
+        args[key].as_str().is_some_and(|s| !s.chars().any(char::is_control) && check(s))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_reads_queue_only_the_explicit_paths() {
+        let names = (0..6).map(|i| format!(r"C:\fixture\file{i}.txt")).collect::<Vec<_>>();
+        let request = format!("Read files {}", names.join(" "));
+        let plan = ToolPlan::for_request(&request);
+        assert!(!plan.too_many_paths());
+        let mut calls = plan.named_read_calls(&request);
+        assert_eq!(calls.len(), 6);
+        assert_eq!(plan.named_path_budget(), 6);
+        assert!(calls.iter().all(|c| c.function.name == "read_text_file"));
+        assert_eq!(calls.iter().map(|c| serde_json::from_str::<Value>(&c.function.arguments).unwrap()["path"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), names);
+        assert!(plan.permits_large_read_batch(&calls));
+        calls[5].function.arguments = json!({"path": r"C:\fixture\private.txt"}).to_string();
+        assert!(!plan.permits_large_read_batch(&calls));
+        let small = ToolPlan::for_request(&format!("Read files {}", names[..4].join(" ")));
+        assert!(small.named_read_calls("Read files").is_empty());
+        assert!(plan.named_read_calls("Read files except one").is_empty());
+        let excessive = ToolPlan::for_request(&format!("Read files {}", (0..13).map(|i|format!(r"C:\fixture\{i}.txt")).collect::<Vec<_>>().join(" ")));
+        assert!(excessive.too_many_paths());
+        assert!(excessive.named_read_calls("Read files").is_empty());
+    }
 
     #[test]
     fn route_explicit_operations_and_distinguish_quotes_or_examples() {
@@ -607,6 +730,12 @@ mod tests {
             assert!(plan.definitions().is_empty(), "{text}");
             assert!(!plan.needs_path);
         }
+        for text in ["Проанализируй условную архитектуру: есть чтение файла частями. Предложи метрики.",
+            "Analyze a hypothetical assistant: there exists support for selective file reads. Recommend benchmarks."]{
+            let plan=ToolPlan::for_request(text);
+            assert!(!plan.needs_path && plan.definitions().is_empty(),"{text}");
+        }
+        assert!(ToolPlan::for_request("Есть ли файл пример.txt?").needs_path);
         assert!(ToolPlan::for_request("Прочитай файл пример.txt").needs_path);
         assert!(ToolPlan::for_request("1/0?").permits(Tool::Calculator));
     }

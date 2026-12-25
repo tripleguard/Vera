@@ -490,7 +490,11 @@ async fn find(http: &Http, settings: &Settings, query: &str) -> Result<Vec<Hit>,
         {
             Ok(response) => response,
             Err(error) => {
-                last_error = error;
+                last_error = match (last_error, error) {
+                    (Error::Limited(_, a), Error::Limited(_, b)) if b < a => error,
+                    (Error::Limited(..), _) => last_error,
+                    _ => error,
+                };
                 if http.research_paused() { return Err(error); }
                 continue;
             }

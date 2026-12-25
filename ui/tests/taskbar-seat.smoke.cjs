@@ -13,21 +13,27 @@ Object.defineProperty(window,'veraDesktop',{configurable:true,get(){return nativ
 }});
 agent.profile.language = () => localStorage.getItem('seat.locale') || 'ru';
 agent.profile.set_language = ({language}) => {localStorage.setItem('seat.locale',language);return language;};
-window.seatClockOn=false;
-const originalSet=window.setTimeout.bind(window),originalClear=window.clearTimeout.bind(window),originalRandom=Math.random;
-const queue=new Map(), blinks=new Map();let seq=-1000,randomIndex=0;
-window.setTimeout=(cb,ms,...a)=>{if(window.seatClockOn && ((ms>=3000&&ms<=7000)||ms===145)){blinks.set(--seq,{cb:()=>cb(...a),ms});return seq;} if(!window.seatClockOn || !((ms>=20000&&ms<=40000)||ms===1750||ms===2750))return originalSet(cb,ms,...a);
-  queue.set(--seq,{cb:()=>cb(...a),ms}); return seq;};
-window.clearTimeout=id=>{if(!blinks.delete(id)&&!queue.delete(id))originalClear(id)};
-window.seatTimes=()=>[...queue.values()].map(q=>q.ms);
-window.advanceBlink=()=>{const item=[...blinks].find(([,e])=>e.ms===145||e.ms>=3000);if(!item)throw Error('missing blink timeout');blinks.delete(item[0]);item[1].cb();return item[1].ms;};
-window.rollOnce=null;
-window.advanceSeat=()=>{const item=[...queue][0]; if(!item) throw Error('missing scheduled gesture'); queue.delete(item[0]);item[1].cb();return item[1].ms;};
-Math.random=()=>window.rollOnce!==null?(()=>{const n=window.rollOnce;window.rollOnce=null;return n;})():window.seatClockOn?[0.1,0.12,0.91,0.72,0.4,0.11][randomIndex++%6]:originalRandom();
+// Keep real time for the visual component and Win32. Fast deterministic schedule
+// coverage lives in seat-idle.test.cjs and does not mock the real native clock.
+window.seatTrace=[];
+window.seatRaster={};
+window.seedSeatRandom=()=>{let seed=31337;Math.random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);window.seatTrace=[];window.seatRaster={};};
+const watch=()=>{const el=document.querySelector('.mini-seated-art');
+    if(el?.dataset.ready==='true'){
+        const current={kind:el.dataset.gesture,frame:Number(el.dataset.frame),at:performance.now()};
+        const last=window.seatTrace.at(-1);
+        if(!last||last.kind!==current.kind||last.frame!==current.frame)window.seatTrace.push(current);
+        if([0,1,20,21].includes(current.frame)&&!window.seatRaster[current.frame]){
+            const canvas=el.querySelector('canvas');
+            if(canvas)window.seatRaster[current.frame]=canvas.getContext('2d').getImageData(0,0,144,192).data;
+        }
+    }};
+new MutationObserver(watch).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['data-gesture','data-frame','data-ready']});
+
 `;
 const probe=(pid,drag=0)=>JSON.parse(execFileSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',path.join(__dirname,'win32-taskbar-seat.ps1'),String(pid),String(drag)],{encoding:'utf8',windowsHide:true,timeout:10000}));
 const selector='[role=switch][aria-label="На панели задач"]';
-test('taskbar setting -> physical seat, gestures, click-through and return home', {timeout:110000},()=>renderer(fixture,async(chat,app,widget)=>{
+test('taskbar setting -> physical seat, gestures, click-through and return home', {timeout:170000},()=>renderer(fixture,async(chat,app,widget)=>{
     const c=chat.evaluate,w=widget.evaluate;
     const wait=(what,msg)=>until(()=>w(what),msg);
     const click=sel=>c('document.querySelector('+JSON.stringify(sel)+').click()');
@@ -38,11 +44,13 @@ test('taskbar setting -> physical seat, gestures, click-through and return home'
     await until(()=>c('!!document.querySelector('+JSON.stringify(selector)+')'),'RU toggle');
     assert.equal(await c('document.querySelector('+JSON.stringify(selector)+').getAttribute("aria-checked")'),'false');
     const before=probe(app.child.pid);
-    await w('window.seatClockOn=true');
     await click(selector);
     const im='document.querySelector(".mini-seated-art")';
-    await wait(im+'?.complete && '+im+'?.naturalWidth===144','real seated WebP visible above Windows taskbar');
-    const first=await until(()=>w('window.seatTimes().find(x=>x>=20000)'), 'rest scheduled');
+    await wait(im+'?.dataset.ready==="true"','real seated WebP visible above Windows taskbar');
+    const auto='[role=switch][aria-label="Самостоятельные занятия мини-Веры"]';
+    await click(auto);await wait(im+'?.dataset.ready==="false"','quiet isolated widget');
+    await w('window.seedSeatRandom()');
+    await click(auto);await wait(im+'?.dataset.ready==="true"','deterministic isolated motion');
     const pos=probe(app.child.pid);
     const geom=await w('(()=>{let r='+im+'.getBoundingClientRect();return {width:r.width,top:r.top,scale:devicePixelRatio}})()');
     assert.notEqual(pos.top,null,'actual Shell_TrayWnd intersects the isolated widget');
@@ -58,25 +66,39 @@ test('taskbar setting -> physical seat, gestures, click-through and return home'
     }
     assert.equal(pos.headHit,app.child.pid,'head belongs to the isolated drag handle');
     assert.equal(pos.gripBelowEdge,false,'grip ends above the Windows taskbar');
-    const lids='document.querySelector(".seated-lids")';
-    await wait(lids+'?.complete && '+lids+'?.naturalWidth===48','real approved eye frame loaded');
-    const between=await w('window.advanceBlink()');assert.ok(between>=3000 && between<=7000);
-    await wait(lids+'?.dataset.closed==="true"','eyes close');
+    await wait(im+'?.dataset.blinking==="true"','approved eyes close naturally');
     if(process.env.VERA_SEAT_QA_DIR){
         const shot=await widget.command('Page.captureScreenshot',{format:'png'});
         await fs.writeFile(path.join(process.env.VERA_SEAT_QA_DIR,'widget-blink.png'),Buffer.from(shot.data,'base64'));
     }
-    assert.equal(await w('window.advanceBlink()'),145);
-    await wait(lids+'?.dataset.closed==="false"','eyes reopen');
-    assert.equal(await w('getComputedStyle(document.querySelector(".seated-breath")).animationName'),'vera-seated-breathe');
-    const kinds=[],rests=[];
-    for(let i=0;i<4;i++){
-        rests.push(await w('window.rollOnce='+((i%2)?0.91:0.11)+';window.advanceSeat()'));
-        kinds.push(await until(()=>w('(()=>{const k='+im+'?.dataset.gesture;return k&&k!=="still"&&k})()'),'finite gesture'));
-        assert.equal(await w('window.advanceSeat()'),kinds[i]==='wave'?1750:2750);
-        await wait(im+'?.dataset.gesture==="still"', 'rest resumes');
-    }
-    assert.ok(kinds.includes('legs')&&kinds.includes('wave'));assert.ok(rests.every(x=>x>=20000&&x<=40000));assert.ok(new Set(rests).size>1);assert.equal(rests[0],first);
+    await wait(im+'?.dataset.blinking==="false"','eyes reopen');
+    await wait(im+'?.dataset.breathing==="true"','rest uses a real one-pixel upper-body pose');
+    assert.equal(await w('getComputedStyle(document.querySelector(".seated-tile")).transform'),'none');
+    // Real time: both original gestures, with independent eye closures.
+    const trace=await until(()=>w(`(()=>{
+        const t=window.seatTrace, kinds=t.map(v=>v.kind);
+        return new Set(t.map(v=>v.frame)).size>=6 &&
+            kinds.includes("legs") && kinds.includes("wave") && Array.from({length:17},(_,j)=>j+32).every(f=>t.some(v=>v.frame===f)) && t.filter(v=>v.frame===1||v.frame===21).length>=2 && kinds.at(-1)==="still" ? t : null;
+    })()`),'all original leg/wave frames and independent blinks',90000);
+    console.log("Distinct seated drawings",new Set(trace.map(v=>v.frame)).size);
+    const pixels=await until(()=>w(`(()=>{
+        const frames=window.seatRaster;
+        if(![0,1,20,21].every(f=>frames[f]))return null;
+        return [[0,1,0],[20,21,-1]].map(([a,b,dy])=>{
+            let changed=0,outside=0,alpha=0;
+            for(let y=0;y<192;y++)for(let x=0;x<144;x++){
+                const index=(y*144+x)*4;
+                if(frames[a][index+3]!==frames[b][index+3])alpha++;
+                if([0,1,2,3].some(c=>frames[a][index+c]!==frames[b][index+c])){
+                    changed++;
+                    if(y<73+dy||y>90+dy||!((x>=51&&x<=70)||(x>=74&&x<=95)))outside++;
+                }
+            }
+            return{changed,outside,alpha};
+        });
+    })()`),'both normal and raised local eyelid frames',30000);
+    for(const result of pixels){assert.ok(result.changed>0);assert.equal(result.outside,0);assert.equal(result.alpha,0);}
+    assert.ok(trace.every(v=>['still','legs','wave'].includes(v.kind)&&([0,1,20,21].includes(v.frame)||(v.frame>=32&&v.frame<=48))), 'no unapproved idle gesture or pose');
     await w('window.testPose("searching")');await wait('!'+im+' && document.querySelector(".vera-widget").dataset.pose==="searching"','magnifier takes priority');
     await w('window.testPose("idle")');await wait(im+'?.dataset.gesture==="still"','work returns to seated');
     await w('window.testPose("listening")');await wait('!'+im+' && document.querySelector(".vera-widget").dataset.pose==="listening"','listening takes priority');
@@ -88,14 +110,13 @@ test('taskbar setting -> physical seat, gestures, click-through and return home'
     finally { await c('window.veraDesktop.invoke("toggle-chat-fullscreen")'); }
     await wait(im+'?.dataset.gesture==="still"','returns to the taskbar after fullscreen');
     await widget.command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
-    await wait(im+'?.dataset.gesture==="still" && window.seatTimes().length===0','reduced motion is static');
+    await wait(im+'?.dataset.gesture==="still" && '+im+'?.dataset.ready==="false" && '+im+'?.dataset.breathing==="false"','reduced motion is static');
     await widget.command('Emulation.setEmulatedMedia',{features:[]});
-    await wait('window.seatTimes().length===1','idle gestures resume');
-    await click('[role=switch][aria-label="Самостоятельные занятия мини-Веры"]');await wait('window.seatTimes().length===0 && '+im+'?.dataset.gesture==="still"','autonomy off stays still');
+    await wait(im+'?.dataset.ready==="true"','idle gestures resume');
+    await click('[role=switch][aria-label="Самостоятельные занятия мини-Веры"]');await wait(im+'?.dataset.ready==="false" && '+im+'?.dataset.gesture==="still"','autonomy off stays still');
     await click(selector);
     await wait('document.querySelector(".vera-widget").dataset.perch==="floating" && !'+im,'floating sprite returns');
     const after=probe(app.child.pid);assert.deepEqual([after.x,after.y,after.transparent],[before.x,before.y,before.transparent]);
-    console.log('Gesture schedule:', {rests,kinds});
 }));
 
 test('restart with seated preference on; English controls restore saved floating origin', {timeout:50000},()=>renderer(

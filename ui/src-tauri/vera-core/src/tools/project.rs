@@ -403,6 +403,9 @@ pub(crate) fn intent(text: &str, recent: bool) -> Option<Intent> {
     })
 }
 
+mod receipts;
+pub(crate) use receipts::Writes;
+
 pub(crate) fn path(root: &Path, rel: &str) -> Option<PathBuf> {
     if root.parent().is_none()
         || !root.is_absolute()

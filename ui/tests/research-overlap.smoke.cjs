@@ -81,7 +81,7 @@ for(const scenario of ['good','rate','retry-after','shared','timeout','cancel'])
             const rows=readMessages(data,'schedule-'+job.id),answer=rows.at(-1),file=JSON.parse(answer.metadata_json||'{}').generated_file;
             const row={mode,status:st.last_status,ms:Math.round(performance.now()-start),peak,groupPeak,search:search.length-sr,reads:reads.length-rd,duplicates:reads.slice(rd).filter(n=>n===2).length,llm:calls-oldCalls,answer:answer.content};measure.push(row);t.diagnostic(JSON.stringify(row));
             if(which==='timeout'){assert.equal(st.last_status,'failed');assert.ok(!file);assert.equal(calls,oldCalls);if(!before){assert.ok(row.reads<=2);assert.ok(row.ms<6000);assert.ok(row.peak<=3);}continue;}
-            if(which==='rate'||which==='retry-after'){assert.equal(st.last_status,'failed');assert.ok(!file);assert.equal(calls,oldCalls);if(!before){assert.equal(row.search,1);assert.equal(row.reads,0);assert.match(answer.content,which==='rate'?/429/:/503/);}continue;}
+            if(which==='rate'||which==='retry-after'){assert.equal(st.last_status,'failed');assert.ok(!file);assert.equal(calls,oldCalls);if(!before){assert.equal(row.search,2);assert.equal(row.reads,0);assert.match(answer.content,which==='rate'?/429/:/503/);}continue;}
             {
                 assert.equal(st.last_status,'success',answer.content);assert.equal(calls-oldCalls,1);
                 assert.ok(file?.path&&file.name==='comparison.docx');

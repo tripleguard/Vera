@@ -450,11 +450,20 @@ impl History {
             "SELECT name,extracted_text,CASE WHEN use_vision THEN image END, preview IS NOT NULL,notice
              FROM vera_attachments WHERE id=? AND session_id=?",
             params![id, session_id],
-            |row| Ok(Context { name: row.get(0)?, text: row.get(1)?, image: row.get(2)?,
-                is_image: row.get(3)?, notice: row.get(4)? }),
+            |row| {let name:String=row.get(0)?; Ok(Context { id:id.clone(), ranged:crate::attachments::range_supported(&name), name, text: row.get(1)?, image: row.get(2)?,
+                is_image: row.get(3)?, notice: row.get(4)? })},
         ).optional().map_err(disk_error)
     }
 
+    pub(crate) fn attachment_original(&self,id:&str,session:&str)->Result<Option<Vec<u8>>,String>{
+        self.db.query_row(
+            "SELECT original FROM vera_attachments a WHERE a.id=?1 AND a.session_id=?2
+             AND length(a.original)<=?3 AND EXISTS(SELECT 1 FROM messages m
+             WHERE m.session_id=?2 AND m.id>=coalesce((SELECT since FROM context_epochs WHERE session_id=?2),0)
+             AND CASE WHEN json_valid(m.metadata_json) THEN json_extract(m.metadata_json,'$.attachment_id')=a.id END)",
+            params![id,session,crate::attachments::MAX_UPLOAD as i64], |r| r.get(0)
+        ).optional().map_err(disk_error)
+    }
     pub fn attachment_preview(
         &self,
         id: &str,

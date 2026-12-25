@@ -298,6 +298,11 @@ impl Skill {
     pub(crate) fn permits(&self, tool: &str, args: &serde_json::Value) -> bool {
         self.allowed_tools().any(|allowed| {
             allowed == tool
+                || (tool == "shell" && args["command"].as_str().is_some_and(|c| {
+                    let read = crate::tools::shell::read_only(c) || crate::tools::shell::navigation_command(c);
+                    (allowed == "bash" && read) || (allowed == "powershell" && !read)
+                }))
+                || (allowed == "shell" && matches!(tool, "bash" | "powershell"))
                 || (allowed == "create_document" && tool == "create_text_file")
                 || (allowed == "create_presentation"
                     && tool == "create_document"

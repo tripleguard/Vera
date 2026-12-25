@@ -18,6 +18,36 @@ pub(crate) struct Target {
 
 const UNCLEAR:&str="Уточните имя новой папки и место, например «Создай на рабочем столе папку „Мой сайт“ и сделай в ней сайт».";
 
+/// A user explicitly requests separated web sources, not simply HTML with CSS.
+fn separate_web_sources(text: &str) -> bool {
+    let w = words_outside_quotes(text);
+    let has = |v: &str| w.iter().any(|s| s == v);
+    let web = has("html") || w.iter().any(|s| s.starts_with("сайт") || matches!(s.as_str(),"website"|"site"|"webpage"));
+    let separated = w.iter().any(|s| s.starts_with("отдельн") || s.starts_with("раздельн") || s.starts_with("разнес") || s.starts_with("separat") || s.starts_with("split") || s.starts_with("многофайл") || s == "multifile")
+        || w.windows(2).any(|p| matches!(p[0].as_str(), "multiple" | "multi" | "несколько") && (p[1] == "file" || p[1] == "files" || p[1].starts_with("файл")));
+    web && separated
+}
+
+pub(crate) fn split_web_assets(text: &str) -> Option<Vec<String>> {
+    if !separate_web_sources(text) { return None; }
+    let w = words_outside_quotes(text);
+    let has = |v: &str| w.iter().any(|s| s == v);
+    let mut paths = Vec::new();
+    // Explicit output names are resolved by the normal project plan. If source
+    // names occur elsewhere in prose, do not invent an alternate default name.
+    // No quoted example or existing source grants a new destination.
+    let names_in_prose = text.split_whitespace().any(|token| {
+        let token = token.trim_matches(['.', ',', ';', ':', '!', '?', '"', '\'', '«', '»', '`']);
+        let lower = token.to_lowercase();
+        [".html", ".htm", ".css", ".js"].iter().any(|ext| lower.ends_with(ext))
+    });
+    if names_in_prose { return None; }
+    paths.push("index.html".into());
+    if has("css") {paths.push("style.css".into());}
+    if has("js") || has("javascript") {paths.push("app.js".into());}
+    (paths.len() > 1).then_some(paths)
+}
+
 // Only a standalone creation request may select a default destination.
 // Existing projects, named paths, edits and examples keep their normal routing.
 pub(crate) fn standalone_site(text: &str) -> bool {
@@ -25,6 +55,7 @@ pub(crate) fn standalone_site(text: &str) -> bool {
         Regex::new(r"(?i)^\s*(?:(?:вера|пожалуйста|давай|в текущем проекте)[,\s]+)*(?:создай(?:те)?|сделай(?:те)?|разработай|сверстай|напиши|реализуй|create|build)\s+(?:(?:мне|нам|быстро|пожалуйста|новый|простой|красивый|небольшой|одностраничный|статический|a|new|simple)\s+)*(?:(?:html|веб|web)[ -]?)?(?:сайт|лендинг|страницу|website|site|webpage)\b").unwrap()
     });
     CREATE.is_match(text)
+        && !separate_web_sources(text)
         && !text.contains(['?', '\\', '/'])
         && !text.to_lowercase().contains(".html")
 }
@@ -93,6 +124,7 @@ pub(crate) fn html_artifact(text: &str) -> bool {
                 .any(|p| matches!(p[0].as_str(), "на" | "in") && p[1] == "html");
     explicit_format
         && !standalone_site(text)
+        && !separate_web_sources(text)
         && !w.iter().any(|s| {
             [
                 "проект",
@@ -119,6 +151,16 @@ pub(crate) fn html_artifact(text: &str) -> bool {
                 "библиотек",
                 "подключ",
                 "отдельн",
+                "раздельн",
+                "разнес",
+                "многофайл",
+                "separat",
+                "file",
+                "multifile",
+                "multiple",
+                "multi",
+                "split",
+                "pages",
                 "затем",
                 "потом",
                 "пример",
@@ -364,6 +406,9 @@ mod tests {
             "Создай HTML-игру на основе engine.js",
             "Напиши парсер HTML",
             "Создай сайт про Logitech",
+            "Make an HTML game with CSS and JS in separate files",
+            "Создай HTML-игру с отдельными CSS и JS",
+            "Create a multi-file HTML game",
         ] {
             assert!(!html_artifact(s), "{s}");
         }

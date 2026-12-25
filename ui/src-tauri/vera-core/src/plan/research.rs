@@ -365,7 +365,7 @@ impl Evidence {
     // or history compaction adds counters, step numbers and reminders.
     pub fn observe(&mut self, tool: crate::Tool, result: &ToolResult) {
         use crate::Tool::*;
-        if result.outcome != "ok" || !matches!(tool, BrowserRead | ReadDocument | Bash | Memory) {
+        if result.outcome != "ok" || !matches!(tool, BrowserRead | ReadDocument | Shell | Memory) {
             return;
         }
         for m in NUMBER.find_iter(&result.message).take(256) {

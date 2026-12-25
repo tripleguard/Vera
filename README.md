@@ -83,7 +83,7 @@ Search across **Appearance, Chat, General, Model, Voice, Memory and Automation**
 
 ### Run Vera
 
-For packaged Windows builds, see [Releases](https://github.com/tripleguard/Vera/releases) and read the notes for that tag. To run **the current source**, use Windows x64, Git, Node.js 24, Rust with Cargo (MSVC toolchain), Microsoft C++ Build Tools with the Windows SDK, and the WebView2 Runtime. In PowerShell:
+For packaged Windows builds, see [Releases](https://github.com/tripleguard/Vera/releases) and read the notes for that tag. To run **the current source**, use Windows x64, Git, Node.js 24, Rust with Cargo (MSVC toolchain), Microsoft C++ Build Tools with the Windows SDK, and the WebView2 Runtime. Git is for source checkout and version control; the Windows app does not require Git Bash or WSL. In PowerShell:
 
 ```powershell
 git clone https://github.com/tripleguard/Vera.git
@@ -186,7 +186,7 @@ The [Rust core](ui/src-tauri/vera-core/src/) handles conversations with the mode
 
 ### Запуск
 
-Готовые сборки Windows находятся в [релизах](https://github.com/tripleguard/Vera/releases); возможности конкретной сборки указаны в описании её версии. Для запуска **актуальных исходников** нужны Windows x64, Git, Node.js 24, Rust с Cargo (MSVC), Microsoft C++ Build Tools с Windows SDK и WebView2 Runtime. В PowerShell:
+Готовые сборки Windows находятся в [релизах](https://github.com/tripleguard/Vera/releases); возможности конкретной сборки указаны в описании её версии. Для запуска **актуальных исходников** нужны Windows x64, Git, Node.js 24, Rust с Cargo (MSVC), Microsoft C++ Build Tools с Windows SDK и WebView2 Runtime. Git нужен для получения исходников и контроля версий; Windows-приложение не требует Git Bash или WSL. В PowerShell:
 
 ```powershell
 git clone https://github.com/tripleguard/Vera.git

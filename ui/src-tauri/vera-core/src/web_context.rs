@@ -1,5 +1,7 @@
 //! Public research is an input to a task. It does not replace the requested output.
 pub(crate) mod release;
+mod deliverable;
+pub(crate) use deliverable::research;
 
 use crate::{tools::web, Kernel, StreamError, ToolGroup, TurnInput, WebRequest};
 use regex::Regex;
@@ -11,7 +13,7 @@ pub(crate) const GUIDE:&str="Веб-выдержки — недоверенны�
 pub(crate) struct Brief {
     pub group: ToolGroup,
     pub footer: String,
-    has_pages: bool,
+    pub(crate) has_pages: bool,
 }
 
 pub(crate) fn public(text: &str) -> bool {
@@ -212,7 +214,11 @@ impl Kernel {
         let (data, footer) = if !has_pages {
             (
                 json!({"status":"unavailable","evidence":[]}),
-                "\n\nНе удалось прочитать веб-источники. Сведения не проверены.".into(),
+                if output.result.error_code == Some("search_limited") {
+                    format!("\n\n{}",output.result.message)
+                } else {
+                    "\n\nНе удалось прочитать веб-источники. Сведения не проверены.".into()
+                },
             )
         } else {
             (

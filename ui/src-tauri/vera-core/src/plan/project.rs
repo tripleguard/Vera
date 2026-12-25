@@ -1,5 +1,6 @@
 //! Compile verified project outcomes, without giving the model any new capabilities.
 use super::{Plan, Stage};
+mod outcomes;
 use crate::{
     tools::{local_path, project::Intent},
     Tool,
@@ -18,20 +19,10 @@ pub(crate) fn folder_only(text: &str) -> bool {
 
 pub(crate) fn stages(text: &str, intent: &Intent, fresh: bool) -> Vec<Stage> {
     let mut steps = Vec::new();
-    if intent.write {
-        let (edit, paths) = if folder_only(text) { (false, vec![]) } else { targets(text) };
-        if edit && !fresh {
-            if paths.is_empty() {
-                steps.push(Stage::Project);
-            } else {
-                steps.extend(paths.iter().cloned().map(Stage::File));
-            }
-        }
-        if paths.is_empty() {
-            steps.push(Stage::Edit);
-        } else {
-            steps.extend(paths.into_iter().map(Stage::Output));
-        }
+    if intent.write && !folder_only(text) {
+        steps = outcomes::compile(text, fresh).unwrap_or_else(|| simple_outputs(text, fresh));
+    } else if intent.write {
+        steps.push(Stage::Edit);
     }
     if intent.run {
         steps.push(if intent.background {
@@ -46,6 +37,32 @@ pub(crate) fn stages(text: &str, intent: &Intent, fresh: bool) -> Vec<Stage> {
             steps.push(Stage::Interaction)
         }
     }
+    steps
+}
+
+fn simple_outputs(text: &str, fresh: bool) -> Vec<Stage> {
+        let mut steps = Vec::new();
+        let (edit, mut paths) = targets(text);
+        if paths.is_empty() && !edit {
+            let w = crate::tools::words_outside_quotes(text);
+            if w.iter().any(|s| matches!(s.as_str(), "создай" | "создайте" | "сделай" | "напиши" | "разработай" | "create" | "make" | "write" | "build")) {
+                if let Some(split) = crate::tools::new_project::split_web_assets(text) {
+                    paths = split;
+                }
+            }
+        }
+        if edit && !fresh {
+            if paths.is_empty() {
+                steps.push(Stage::Project);
+            } else {
+                steps.extend(paths.iter().cloned().map(Stage::File));
+            }
+        }
+        if paths.is_empty() {
+            steps.push(Stage::Edit);
+        } else {
+            steps.extend(paths.into_iter().map(Stage::Output));
+        }
     steps
 }
 
@@ -107,8 +124,8 @@ fn targets(text: &str) -> (bool, Vec<String>) {
         if !paths.iter().any(|p| p.eq_ignore_ascii_case(&path)) {
             paths.push(path);
         }
-        if paths.len() > 4 {
-            return (false, vec![]);
+        if paths.len() > crate::tools::MAX_NAMED_PATHS {
+            break;
         }
     }
     (action.unwrap_or(false), paths)
@@ -205,6 +222,22 @@ mod tests {
         assert!(page_assets("index.html", &format!("<base href='/'> {html}")).is_empty());
     }
     #[test]
+    fn separated_web_assets_are_real_pending_outputs() {
+        for request in ["Создай HTML игру в отдельных файлах CSS и JS", "Make an HTML game with CSS and JS in separate files"] {
+            let i = intent(request, false).unwrap();
+            let stages = stages(request, &i, false);
+            for name in ["index.html", "style.css", "app.js"] {
+                assert!(stages.contains(&Stage::Output(name.into())), "{stages:?}");
+            }
+            assert!(!crate::tools::new_project::html_artifact(request));
+        }
+        let request = "Создай в проекте index.html, a.css, b.css, a.js и b.js";
+        let i = intent(request, false).unwrap();
+        let stages = stages(request, &i, false);
+        assert_eq!(stages.iter().filter(|s| matches!(s,Stage::Output(_))).count(), 5);
+    }
+
+    #[test]
     fn writes_are_independent_and_verification_is_downstream() {
         let prompt = "Создай в проекте index.html, theme.css и app.js, проверь кнопку в браузере";
         let steps = stages(prompt, &intent(prompt, false).unwrap(), false);
@@ -269,7 +302,6 @@ mod tests {
             "Создай в проекте файл «проверь foo.js»",
             "Исправь ../outside.js",
             "Создай сайт по примеру other.html",
-            "Создай в проекте a.js b.js c.js d.js e.js",
         ] {
             assert!(targets(s).1.is_empty(), "{s}");
         }
@@ -333,11 +365,11 @@ impl Plan {
             | Stage::Browser
             | Stage::Memory => matches!(
                 tool,
-                Tool::Bash | Tool::Context | Tool::ReadDocument | Tool::BrowserRead | Tool::Memory
+                Tool::Shell | Tool::Context | Tool::ReadDocument | Tool::BrowserRead | Tool::Memory
             ),
             Stage::Output(_) | Stage::Edit => !matches!(
                 tool,
-                Tool::Preview | Tool::Check | Tool::Powershell | Tool::Terminal
+                Tool::Preview | Tool::Check | Tool::ExecShell | Tool::Terminal
             ),
             Stage::Run | Stage::Service => !matches!(tool, Tool::Preview | Tool::Check),
             Stage::Site => tool != Tool::Check,

@@ -162,7 +162,10 @@ pub(crate) struct Extracted {
 
 impl Extracted {
     fn append(&mut self, text: &str) {
-        let limit = MAX_OUTPUT - self.text.len();
+        self.append_limit(text, MAX_OUTPUT);
+    }
+    fn append_limit(&mut self, text: &str, max: usize) {
+        let limit = max.saturating_sub(self.text.len());
         let mut at = limit.min(text.len());
         while !text.is_char_boundary(at) {
             at -= 1;
@@ -397,6 +400,11 @@ fn entity(reference: &quick_xml::events::BytesRef<'_>) -> Option<char> {
 }
 
 fn sheet(bytes: &[u8], shared: &[String]) -> Option<String> {
+    let mut output=sheet_bounded(bytes,shared,MAX_OUTPUT)?;
+    if output.partial { output.text.push('…'); }
+    Some(output.text)
+}
+fn sheet_bounded(bytes: &[u8], shared: &[String], max:usize) -> Option<Extracted> {
     let mut xml = Reader::from_reader(bytes);
     let mut value = String::new();
     let mut output = Extracted::default();
@@ -425,13 +433,13 @@ fn sheet(bytes: &[u8], shared: &[String]) -> Option<String> {
                         Some("b") if value.trim() == "0" => "FALSE",
                         _ => &value,
                     };
-                    output.append(cell);
-                    output.append("\t");
+                    output.append_limit(cell,max);
+                    output.append_limit("\t",max);
                 }
-                "row" => output.append("\n"),
+                "row" => output.append_limit("\n",max),
                 _ => {}
             },
-            Event::Empty(tag) if tag.local_name().as_ref() == "c" => output.append("\t"),
+            Event::Empty(tag) if tag.local_name().as_ref() == "c" => output.append_limit("\t",max),
             Event::Text(text) if in_value => value.push_str(&text.xml10_content()),
             Event::GeneralRef(reference) if in_value => value.push(entity(&reference)?),
             Event::DocType(_) => return None,
@@ -439,11 +447,56 @@ fn sheet(bytes: &[u8], shared: &[String]) -> Option<String> {
             _ => {}
         }
     }
-    // Let the caller record the output limit alongside the sheet heading.
-    if output.partial {
-        output.text.push('…');
+    Some(output)
+}
+
+/// Read one section of the original uploaded document. No filesystem paths,
+/// links, macros or external relationships are followed. The same compressed
+/// part limits as preview extraction apply; the caller slices returned text.
+pub(crate) fn attachment_section(bytes:&[u8], format:Format, section:usize, stop:&AtomicBool)
+    -> Option<(Extracted,usize)> {
+    if section==0 || stop.load(Ordering::Acquire) {return None}
+    if format==Format::Pdf {
+        let document=lopdf::Document::load_mem_with_options(bytes,lopdf::LoadOptions{
+            max_decompressed_size:Some(4*MAX_PART),..Default::default()
+        }).ok()?;
+        if document.is_encrypted(){return None}
+        let total=document.page_iter().count();
+        if section>total{return None}
+        let page=u32::try_from(section).ok()?;
+        let text=document.extract_text_with_limit(&[page],4*MAX_PART).ok()
+            .filter(|t|t.chars().any(char::is_alphanumeric))
+            .or_else(||super::ocr::pdf_pages(bytes,&[page],stop).into_iter().find(|(p,_)|*p==page).map(|(_,t)|t))?;
+        return Some((Extracted{text,partial:false},total))
     }
-    Some(output.text)
+    if format==Format::Doc {return None}
+    let mut archive=ZipArchive::new(Cursor::new(bytes)).ok()?;
+    if archive.len()>2048{return None}
+    if format==Format::Docx {
+        if section!=1{return None}
+        let body=part(&mut archive,"word/document.xml")?;
+        return Some((Extracted{text:xml_parts(&body,&["t"],&["p"],"\n")?.join(""),partial:false},1))
+    }
+    let prefix=if format==Format::Pptx{"ppt/slides/slide"}else{"xl/worksheets/sheet"};
+    let mut items:Vec<_>=archive.file_names().flatten().filter_map(|name|{
+        let ordinal=name.strip_prefix(prefix)?.strip_suffix(".xml")?.parse::<u32>().ok()?;
+        Some((ordinal,name.into_owned()))
+    }).collect();
+    items.sort_unstable_by_key(|(index,_)|*index);
+    let total=items.len();
+    let (_,name)=items.get(section-1)?;
+    let body=part(&mut archive,name)?;
+    let result=if format==Format::Pptx {
+        Extracted{text:xml_parts(&body,&["t"],&["p"],"\n")?.join(""),partial:false}
+    }else{
+        let shared=if archive.file_names().flatten().any(|n|n=="xl/sharedStrings.xml"){
+            xml_parts(&part(&mut archive,"xl/sharedStrings.xml")?,&["t"],&["si"],"")?
+        }else{Vec::new()};
+        // A short shared string reference could expand arbitrarily. Keep a
+        // safety cap even on a large window and disclose if it was reached.
+        sheet_bounded(&body,&shared,512*1024)?
+    };
+    Some((result,total))
 }
 
 fn pdf(bytes: &[u8], stop: &AtomicBool) -> Option<Extracted> {

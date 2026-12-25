@@ -103,6 +103,7 @@ impl ModelSettings {
             serde_json::from_value(config.get("model").cloned().unwrap_or_else(|| json!({})))
                 .map_err(|error| format!("Некорректные настройки модели: {error}"))?;
         if !(1024..=262_144).contains(&model.ctx_size)
+            || model.max_tokens > crate::context::MAX_REPLY_TOKENS
             || model.device.len() > 128
             || model.device.chars().any(char::is_control)
             || !matches!(model.kv_cache.as_str(), "f16" | "q8_0")
@@ -113,7 +114,7 @@ impl ModelSettings {
             || !matches!(model.vision_projector_offload.as_str(), "cpu" | "gpu")
         {
             return Err(
-                "Проверьте размер контекста, устройство и тип KV-кэша в настройках модели".into(),
+                "Проверьте размер контекста, лимит ответа (0–16384), устройство и тип KV-кэша в настройках модели".into(),
             );
         }
         Ok(model)

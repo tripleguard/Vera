@@ -11,7 +11,7 @@ export const english: Readonly<Record<string, string>> = {
   "0 — по профилю ресурсов. Изменения проектора и потоков применяются после перезапуска. Выбор «Текстовая модель» исключает загрузку проектора.": "0 uses the resource profile. Projector and thread changes take effect after restart. Choosing Text-only model prevents projector loading.",
   "@ — навыки": "@ for skills",
   "AMD, Intel и NVIDIA": "AMD, Intel and NVIDIA",
-  "Bash · шаг {0}": "Bash · step {0}",
+  "Оболочка · шаг {0}": "Shell · step {0}",
   "CUDA установлена. Для применения сохраните выбор и перезапустите Веру.": "CUDA installed. Save your selection and restart Vera to apply it.",
   "Ctrl + V — вставить": "Ctrl + V to paste",
   "Enter — отправить": "Enter to send",

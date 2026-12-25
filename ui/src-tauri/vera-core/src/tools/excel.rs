@@ -18,6 +18,8 @@ const IO:&str="io";
 const ARG:&str="args";
 const SHEET:&str="http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 pub(crate) const NAME:&str="excel_workbook";
+mod target;
+pub(crate) use target::CellTarget;
 pub(crate) fn definition()->Value {
     let val=json!({"anyOf":[{"type":"number"},{"type":"string"},{"type":"boolean"},{"type":"null"},{"type":"object","properties":{"formula":{"type":"string"}},"required":["formula"],"additionalProperties":false}]});
     json!({"type":"function","function":{"name":NAME,"description":"Create or edit a local XLSX in one transaction. Each change writes a rectangular grid from an A1 address. All sheet names in create become new sheets; in edit add_sheet:true explicitly creates a sheet. start:append adds below the last row. Use JSON numbers for quantities; quoted numbers are TEXT. Use {formula:\"SUM(B2:B4)\"} for formulas, not for requested literal text.","parameters":{"type":"object","properties":{"mode":{"type":"string","enum":["create","edit","inspect"]},"path":{"type":"string","description":"Workbook filename in current workspace, including .xlsx"},"changes":{"type":"array","items":{"type":"object","properties":{"sheet":{"type":"string"},"start":{"type":"string","description":"A1 address or append"},"values":{"type":"array","description":"Rows of typed cells. Example: [[3, \"West\", \"007\", true, null]]. The first cell is numeric; the third is an identifier kept as text. Never quote a numeric value unless the user wants text.","items":{"type":"array","items":val}},"add_sheet":{"type":"boolean"}},"required":["sheet","start","values"],"additionalProperties":false}}},"required":["mode","path"],"additionalProperties":false}}})
@@ -37,16 +39,19 @@ pub(crate) fn intent(text:&str)->Option<Intent>{
         let before=i.checked_sub(1).and_then(|j|words.get(j)).map(String::as_str);
         let after=words.get(i+1).map(String::as_str);
         !(matches!(before,Some("текстовый"|"товарный"|"почтовый"|"product"|"text"|"postal"|"item"|"customer"|"sku"))
+          || (words[..i].iter().any(|s|matches!(s.as_str(),"найди"|"узнай"|"поищи"|"find"|"lookup"))
+              && !words.iter().any(|s|matches!(s.as_str(),"напиши"|"сгенерируй"|"реализуй"|"write"|"generate"|"implement"|"programming"|"программный")))
           || matches!(after,Some("товара"|"клиента"|"продукта")))
     });
     if programming_code || (named.is_none()&&!has(&["xlsx","excel","эксель","spreadsheet","workbook","таблицу","таблицы","таблице","электронную"]))||
       has(&["script","macro","python","скрипт","макрос","пример","example","function","функцию","don't","not","не","never","расскажи","explain","объясни","можно"]) {return None}
     if words.iter().take(3).any(|s|matches!(s.as_str(),"как"|"how"))||has(&["markdown","html","sql","csv","postgres","бд","чате","чат","chat","программа","программу"]) {return None}
-    let edit=has(&["измени","изменить","исправь","отредактируй","обнови","поменяй","замени","добавь","дополни","вставь","заполни","установи","edit","update","set","append","change","replace","fill","add","insert","modify","put","измени́","запиши"]);
-    let create=has(&["создай","создать","создайте","сделай","составь","подготовь","сформируй","сгенерируй","create","make","generate","build","prepare"]);
+    let first=|list:&[&str]| words.iter().position(|s|list.contains(&s.as_str()));
+    let edit=first(&["измени","изменить","исправь","отредактируй","обнови","поменяй","замени","добавь","дополни","вставь","заполни","установи","edit","update","set","append","change","replace","fill","add","insert","modify","put","измени́","запиши"]);
+    let create=first(&["создай","создать","создайте","сделай","составь","подготовь","сформируй","сгенерируй","create","make","generate","build","prepare"]);
     let read=has(&["show","list","inspect","покажи","перечисли","проверь"]);
     let new_tab=words.windows(2).any(|w|matches!(w[0].as_str(),"создай"|"create"|"сделай"|"make") && matches!(w[1].as_str(),"лист"|"sheet"|"worksheet"|"tab"));
-    let mode=if create && !new_tab && (!edit || words.iter().position(|w|matches!(w.as_str(),"создай"|"create"|"сделай"|"make")).is_some_and(|p|p<4)){"create"}else if edit||new_tab{"edit"}else if read&&has(&["листы","листов","sheets","worksheets"]){"inspect"}else{return None};
+    let mode=if !new_tab && create.is_some_and(|c|edit.is_none_or(|e|c<e)){"create"}else if edit.is_some()||new_tab{"edit"}else if read&&has(&["листы","листов","sheets","worksheets"]){"inspect"}else{return None};
     if text.contains(".xlsm")||text.contains(".xls ")||text.ends_with(".xls"){return None}
     Some(Intent{mode,named})
 }
@@ -79,6 +84,30 @@ fn open(root:&Path,n:&str)->Res<ZipArchive<File>>{
  let file=local_path::open_local(&raw,true).map_err(|e|if e.kind()==std::io::ErrorKind::NotFound{"missing"}else{IO})?;
  book::open(file)
 }
+// Retry only validation failures that provably preceded persistence, and only
+// for the explicitly named workbook/mode. Never retry IO, conflicts, cancellation,
+// forbidden paths/formulas, an existing-sheet creation, or any successful write.
+pub(crate) fn retryable(req: &Intent, args: &Value, text: &str, result: &ToolResult) -> bool {
+    if result.outcome != "error"
+        || !matches!(req.mode, "create" | "edit")
+        || args["mode"].as_str() != Some(req.mode)
+        || !req.named.as_ref().is_some_and(|p| args["path"].as_str().and_then(|n| name(n).ok()).is_some_and(|n| local_path::same_path(p, n)))
+    {
+        return false;
+    }
+    match result.error_code {
+        Some("args" | "shape" | "overlap") => true,
+        Some("missing_sheet") => {
+            // Do not turn an unknown sheet name into permission to create it.
+            // A correction may add it only when the user explicitly asked for new sheets.
+            let w = super::words_outside_quotes(text);
+            w.windows(2).any(|p| matches!(p[0].as_str(), "создай" | "добавь" | "новый" | "новую" | "create" | "add" | "new")
+                && matches!(p[1].as_str(), "лист" | "листы" | "листа" | "sheet" | "sheets" | "worksheet" | "worksheets"))
+        }
+        _ => false,
+    }
+}
+
 pub(crate) fn snapshot(root:&Path,intent:&Intent,lang:Language)->Result<Snapshot,ToolResult>{
  (||{if intent.mode=="create"{if let Some(n)=&intent.named{name(n)?;}return Ok(Snapshot{hint:String::new(),version:None})}
  let n=intent.named.as_deref().ok_or("name")?;let mut zip=open(root,n)?;let b=book::Book::load(&mut zip)?;

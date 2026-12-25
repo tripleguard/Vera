@@ -37,7 +37,7 @@ impl Manager {
 #[cfg(windows)]
 mod win {
     use super::*;
-    use crate::tools::{bash, code::platform::Job, local_path};
+    use crate::tools::{shell, code::platform::Job, local_path};
     use base64::Engine;
     use std::{
         io::{Read, Write},
@@ -312,7 +312,7 @@ while ($null -ne ($veraLine=[Console]::ReadLine())) {
                     |_, description| description.lines().last() == Some(FIXED),
                 );
             }
-            self.run(id, root, args, stop, background, inbox, bash::approve)
+            self.run(id, root, args, stop, background, inbox, shell::approve)
         }
         fn run(
             self: &Arc<Self>,

@@ -114,6 +114,9 @@ impl Report {
 
     /// A search clause and a document clause form one job. Send only the public subject to search.
     pub(crate) fn research_delivery(raw: &str) -> Option<Self> {
+        // A destination such as Report.xlsx is a workbook, not a Word report.
+        static WORKBOOK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:xlsx|excel|эксель|workbook|spreadsheet)\b").unwrap());
+        if WORKBOOK.is_match(raw) && crate::tools::excel::intent(raw).is_some() { return None; }
         static FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:документ\w*|доклад\w*|отч[её]т\w*|document|report|brief|docx)\b").unwrap());
         static WEB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:интернет\w*|онлайн|веб|web|online|internet|research|источник\w*|sources?)\b").unwrap());
         static SEARCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?ix)^(?:(?:пожалуйста|please)[,\s]+)?(?:найди|поищи|изучи|собери|исследуй|сравни|сопоставь|compare|contrast|research|look\s+up|search(?:\s+for)?|find|investigate)\s+(?:(?:в\s+(?:интернете|сети)|информацию|сведения|материалы|данные|про|об?|по\s+теме|the\s+web\s+for|information\s+(?:on|about)|information|about|on|the)\s+)*").unwrap());

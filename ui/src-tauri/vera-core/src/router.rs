@@ -43,7 +43,7 @@ pub(crate) fn goal(text: &str, recent_project: bool, recent_tab: bool) -> Goal {
     }) {
         return General;
     }
-    let shell = exact(&["bash", "shell", "баш", "баше", "терминале", "терминал"]);
+    let shell = exact(&["bash", "shell", "powershell", "pwsh", "баш", "баше", "терминале", "терминал"]);
     let inspect = has(&[
         "прочт",
         "прочита",

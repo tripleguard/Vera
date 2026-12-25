@@ -1,10 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import './SeatedMini.css';
-import lids from '../assets/vera-mini-seated-blink.webp';
-import still from '../assets/vera-mini-seated-still.webp';
-import legs from '../assets/vera-mini-seated-legs.webp';
-import wave from '../assets/vera-mini-seated-wave.webp';
-type Frame = 'still' | 'legs' | 'wave';
+import still from '../assets/vera-mini-seated-neutral.webp';
+import atlas from '../assets/vera-mini-seated-poses.webp';
+import { beginSeatIdle, seatStill } from './seatIdle';
 type Perch = { mode: 'floating' | 'hidden' } | { mode: 'seated'; width: number };
 
 export function usePerch(visible: boolean) {
@@ -32,52 +30,59 @@ export function usePerch(visible: boolean) {
     return enabled && visible ? perch : {mode:'floating' as const};
 }
 
-// The face tile is a crop of the approved closed-eye wave, not a rescaled face.
-// Only two idle wakeups: occasional blink and gesture. Breathing is composited
-// locally on the upper body, leaving the seat, skirt and feet anchored.
+// Copy each approved cell into the same 144x192 raster surface. At fractional
+// DPI, CSS background-position can sample the full atlas slightly differently
+// for different cells; the single canvas avoids that source of shimmer.
 export default function SeatedMini({width, animate}:{width:number; animate:boolean}) {
-    const [frame,setFrame] = useState<{kind:Frame; index:number}>({kind:'still',index:0});
-    const [closed,setClosed] = useState(false);
-    useEffect(() => {
-        setFrame({kind:'still', index:0});
-        if (!animate) return;
-        let timer: number, lastWave = false, number = 0;
-        function rest() {
-            setFrame({kind:'still',index:number});
-            timer = window.setTimeout(() => {
-                const kind = !lastWave && Math.random() < .28 ? 'wave' : 'legs';
-                lastWave = kind === 'wave';
-                setFrame({kind,index:++number});
-                timer = window.setTimeout(rest, kind === 'wave' ? 1750 : 2750);
-            }, 20000 + Math.floor(Math.random()*20001));
-        }
-        rest();
-        return () => window.clearTimeout(timer);
-    }, [animate]);
-    const kind = animate ? frame.kind : 'still';
-    useEffect(() => {
-        setClosed(false);
-        if (!animate || kind !== 'still') return;
-        let timer: number;
-        function schedule() {
-            timer = window.setTimeout(() => {
-                setClosed(true);
-                timer = window.setTimeout(() => { setClosed(false); schedule(); }, 145);
-            }, 3000 + Math.floor(Math.random()*4001));
-        }
-        schedule();
-        return () => clearTimeout(timer);
-    }, [animate,kind]);
-    if (kind !== 'still' || !animate) {
-        const src = kind === 'still' ? still : (kind === 'legs' ? legs : wave) + '?play=' + (frame.index % 2);
-        return <img className="mini-seated-art" aria-hidden="true" alt="" draggable={false}
-            data-gesture={kind} src={src} style={{width}}/>;
-    }
-    return <span aria-hidden="true" className="seated-idle" style={{width}}>
-        <img className="mini-seated-art seated-base" alt="" draggable={false} data-gesture="still" src={still}/>
-        <span className="seated-breath">
-            <img className="seated-upper" alt="" draggable={false} src={still}/>
-            <img className="seated-lids" data-closed={closed} alt="" draggable={false} src={lids}/>
-        </span>
+    const [ready,setReady]=useState(false);
+    const [neutralReady,setNeutralReady]=useState(false);
+    const [visual,setVisual]=useState(seatStill);
+    const surface=useRef<HTMLCanvasElement>(null);
+    const neutralImage=useRef<HTMLImageElement|null>(null);
+    const posesImage=useRef<HTMLImageElement|null>(null);
+    useEffect(()=>{
+        let alive=true;
+        const image=new Image();
+        image.src=still;
+        void image.decode().then(()=>{if(alive){neutralImage.current=image;setNeutralReady(true);}},()=>{});
+        return ()=>{alive=false};
+    },[]);
+    useEffect(()=>{
+        if (!animate || ready) return;
+        let alive=true;
+        const image=new Image();
+        image.src=atlas;
+        void image.decode().then(()=>{
+            if(alive){posesImage.current=image;setReady(true);}
+        },()=>{});
+        return ()=>{alive=false};
+    },[animate,ready]);
+    useEffect(()=>{
+        setVisual(seatStill);
+        if (!animate || !ready) return;
+        return beginSeatIdle(setVisual);
+    },[animate,ready]);
+    const moving=animate && ready;
+    const frame=moving ? visual.frame : 0;
+    const kind=moving ? visual.gesture : 'still';
+    useLayoutEffect(()=>{
+        const context=surface.current?.getContext('2d');
+        const image=posesImage.current??neutralImage.current;
+        if(!context||!image)return;
+        // Exact integer crop only when the pose changes, no frame loop or filters.
+        context.imageSmoothingEnabled=false;
+        context.clearRect(0,0,144,192);
+        // Original neutral/eye/breath cells 0..3, original legs cells
+        // 4..12, original wave 13..20. Logical frame IDs preserve their
+        // individual source timing and allow raster verification.
+        const cell=frame===20?2:frame===21?3:frame>=32?frame-28:frame;
+        const x=posesImage.current?(cell%5)*144:0;
+        const y=posesImage.current?Math.floor(cell/5)*192:0;
+        context.drawImage(image,x,y,144,192,0,0,144,192);
+    },[moving,frame,neutralReady,ready]);
+    return <span aria-hidden="true" className="mini-seated-art seated-idle" style={{width}}
+        data-gesture={kind} data-frame={frame} data-ready={moving} data-blinking={frame===1||frame===21}
+        data-breathing={frame===20||frame===21}>
+        <canvas aria-hidden="true" className="seated-tile" width={144} height={192} ref={surface}/>
     </span>;
 }

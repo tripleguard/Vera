@@ -105,7 +105,7 @@ impl AutoSite {
             || !groups.last().is_some_and(|g| {
                 g.calls
                     .iter()
-                    .any(|c| matches!(c.function.name.as_str(), "preview_site" | "bash"))
+                    .any(|c| matches!(c.function.name.as_str(), "preview_site" | "shell" | "bash"))
             })
         {
             return false;
@@ -127,7 +127,7 @@ impl AutoSite {
                 };
                 let path = match call.function.name.as_str() {
                     "project_write" => args["path"].as_str(),
-                    "bash" => args["command"].as_str().and_then(super::bash::file_read),
+                    "shell" | "bash" => args["command"].as_str().and_then(super::shell::file_read),
                     _ => None,
                 };
                 path.and_then(|p| Path::new(p).file_name()?.to_str())

@@ -4,6 +4,8 @@
 
 В чате Веры **Контекст** показывает единую заполненность окна текущей сессии и рабочей области. Вера вычисляет её из сохранённой SQLite-истории: учитывает инструкции, актуальную сводку, завершённые реплики пользователя и ответы ассистента, включая локальные задачи без модели. Уже сохранённый ответ считается один раз как часть истории, а не как отдельный «выходной контекст». Значение восстанавливается после перезапуска, в том числе в старых сессиях без записанного `usage`. Для этого не требуется генерация или новый запрос.
 
+Размер сообщения ограничен 256 КиБ и оценкой фактического окна, с учётом обязательных инструкций и резерва ответа. Если запрос не помещается, Вера возвращает понятную ошибку, не обрезает сообщение и оставляет черновик. Автобюджет короткого ответа до 1024 токенов сохраняется, у сложной задачи — до 8192 по свободному контексту. Явный лимит ответа (до 16384) и отдельный бюджет мышления учитываются совместно; окно модели автоматически не увеличивается.
+
 Значок **≈** означает оценку текущего контекста. Будущие инструменты, вложения и специальные инструкции следующей задачи здесь не предсказываются. Процент доступен только при известном окне модели. Например, 5900 из 8192 токенов — 72% окна; при резерве генерации 1024 и запасе 256 остаётся ещё 1012 токенов. Неизвестный размер окна внешнего сервера отмечен прямо, а настройка Веры показана отдельно.
 
 - **`/сжать`** и **`/compact`** создают контрольную точку в текущей сессии (`/сжать-контекст` сохранена как совместимый алиас). На коротком диалоге модель не вызывается. Во время текущей задачи запрос ставится в очередь; повторное нажатие не порождает вторую сводку.
@@ -14,6 +16,8 @@
 ## English
 
 Open **Context** in chat to see one estimate of the active session and workspace's context occupancy. Vera reconstructs it from durable SQLite history: instructions, the current checkpoint, completed user messages and assistant answers, including local tool-only turns. Saved answers are counted once as conversation history. The meter works after restart, even for an older session with no recorded provider usage, without submitting a prompt or invoking the local model.
+
+Messages have a 256 KiB byte cap and must fit the estimated available window with instructions and generation reserve. Vera rejects oversized prompts without truncating or discarding the draft. A routine reply retains the automatic budget of up to 1024 tokens; complex requests can reserve up to 8192 when the window allows it. An explicit reply budget (up to 16384) and the reasoning budget are both reserved; the configured model window never grows automatically.
 
 **≈** indicates an estimate, not exact tokenizer or GPU usage. Future tool definitions, attachments and turn-specific instructions are not predicted. The meter shows a percentage only when the model's real window is known. Available space accounts for the generation reserve and estimation margin.
 

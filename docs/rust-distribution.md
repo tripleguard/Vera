@@ -5,7 +5,7 @@
 
 ## Подготовка и сборка
 
-Нужны Node.js 24, Rust с Cargo (MSVC), Microsoft C++ Build Tools с Windows SDK и Inno Setup 6.
+Нужны Node.js 24, Rust с Cargo (MSVC), Microsoft C++ Build Tools с Windows SDK и Inno Setup 6. Git применяется для работы с репозиторием; ни сборщику, ни установленной Vera не нужны Git Bash или WSL.
 Текстовый режим использует системный WebView2; установщик предложит его установить, если он отсутствует.
 
 Подготовьте файлы голосового пакета для сборки установщика:

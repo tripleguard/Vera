@@ -29,19 +29,19 @@ function tool(response, args, index) {
 }
 async function provider() {
     const calls=[];
-    let next;
+    let next=[];
     const server=http.createServer(async(req,res)=>{
         if(req.method==='GET' && req.url==='/v1/models') return res.end(JSON.stringify({data:[{id:'fixture'}]}));
         if(req.method!=='POST' || req.url!=='/v1/chat/completions')return res.writeHead(404).end();
         const chunks=[];for await(const chunk of req)chunks.push(chunk);
         const payload=JSON.parse(Buffer.concat(chunks).toString('utf8'));
         calls.push(payload);
-        if(next){const args=next;next=null;return tool(res,args,calls.length);}
+        if(next.length){const item=next.shift();item.check?.(payload);return tool(res,item.args,calls.length);}
         res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8'});
         res.end('data: {"choices":[{"delta":{"content":"The requested tool call was rejected."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
     });
     server.listen(0,'127.0.0.1');await once(server,'listening');
-    return {calls,endpoint:'http://127.0.0.1:'+server.address().port+'/v1',prepare(args){next=args},async close(){server.closeAllConnections();await new Promise(r=>server.close(r));}};
+    return {calls,endpoint:'http://127.0.0.1:'+server.address().port+'/v1',prepare(args){next=[{args}]},prepareSequence(items){next=items.slice()},async close(){server.closeAllConnections();await new Promise(r=>server.close(r));}};
 }
 async function start(directory,root,model,fileEndpoint) {
     await fs.mkdir(root,{recursive:true});
@@ -154,6 +154,46 @@ test('Excel create, edit, inspect, scoped atomic writes and actual preview throu
       const count=endpoint.calls.length;await chat.command('Page.reload',{ignoreCache:true});await pause(1000);
       assert.equal(endpoint.calls.length,count);assert.deepEqual(await fs.readFile(b),stable);
       if(process.env.VERA_EXCEL_QA_OUTPUT){await fs.mkdir(process.env.VERA_EXCEL_QA_OUTPUT,{recursive:true});await fs.copyFile(b,path.join(process.env.VERA_EXCEL_QA_OUTPUT,file));}
+    } finally {await app?.stop();await endpoint.close();}
+});
+test('Excel retries one atomic validation failure without changing the workbook before repair',{timeout:100000},async t=>{
+    const dir=await createSmokeDirectory('excel-retry-'),root=path.join(dir,'project'), b=path.join(root,'Retry.xlsx');
+    const endpoint=await provider();let app,chat;
+    try {
+      ({app,chat}=await start(dir,root,undefined,endpoint.endpoint));
+      const original=editFixture();await fs.writeFile(b,original);
+      // Same transaction, including append. The failed first attempt must
+      // commit nothing and the corrected attempt must append exactly once.
+      const bad={mode:'edit',path:'Retry.xlsx',changes:[
+        {sheet:'Weather',start:'append',values:[[88,'Retry sentinel']]},
+        {sheet:'NewData',start:'A1',values:[[71]]}
+      ]};
+      const good=structuredClone(bad);good.changes[1].add_sheet=true;
+      let retryObservation;
+      endpoint.prepareSequence([{args:bad},{args:good,check(payload){
+        retryObservation={before:require('node:fs').readFileSync(b),payload};
+      }}]);
+      const initial=endpoint.calls.length;
+      const result=await ask(chat,dir,'В Retry.xlsx добавь строку 88, Retry sentinel на лист Weather и создай лист NewData со значением 71 в A1.');
+      assert.ok(ok(result),result.answer);
+      assert.equal(endpoint.calls.length-initial,2);
+      assert.deepEqual(retryObservation.before,original);
+      assert.equal(retryObservation.payload.tool_choice,'required');
+      assert.match(JSON.stringify(retryObservation.payload.messages.filter(m=>m.role==='tool')),/missing_sheet/);
+      assert.deepEqual(retryObservation.payload.tools[0].function.parameters.properties.path.enum,['Retry.xlsx']);
+      assert.deepEqual(result.meta.tool_receipts.map(x=>[x.outcome,x.error_code??null]),[['error','missing_sheet'],['ok',null]]);
+      attachment(result,b);
+      const cells=await sheets(chat,b);assert.equal(cells.NewData.A1,71);
+      assert.equal(Object.values(cells.Weather).filter(v=>v==='Retry sentinel').length,1);
+      const saved=await fs.readFile(b);
+      // Correctable invalid shape twice is terminal: no third attempt or commit.
+      const badShape={mode:'edit',path:'Retry.xlsx',changes:[{sheet:'Weather',start:'A1:A3',values:[[1,2]]}]};
+      const badAgain={mode:'edit',path:'Retry.xlsx',changes:[{sheet:'Weather',start:'A1:A3',values:[[1,2,3]]}]};
+      endpoint.prepareSequence([{args:badShape},{args:badAgain},{args:good}]);
+      const calls=endpoint.calls.length;
+      const fail=await ask(chat,dir,'В Retry.xlsx исправь диапазон A1:A3 листа Weather.');
+      assert.ok(!ok(fail));assert.equal(endpoint.calls.length-calls,2);assert.deepEqual(await fs.readFile(b),saved);
+      t.diagnostic('Validation repair: 2 calls, 1 commit, exact single append; repeat failure: 2 calls, unchanged workbook.');
     } finally {await app?.stop();await endpoint.close();}
 });
 test('Real Qwen3.5 9B creates and edits Excel workbook',{timeout:600000,skip:!process.env.VERA_EXCEL_QA_GGUF},async t=>{

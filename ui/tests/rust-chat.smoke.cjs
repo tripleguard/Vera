@@ -84,7 +84,8 @@ async function webFixture(beforeReply) {
         const call = { path: url.pathname, query: Object.fromEntries(url.searchParams), closed: false };
         calls.push(call);
         response.on('close', () => { call.closed = true; });
-        if (beforeReply) await beforeReply(call);
+        if (beforeReply) await beforeReply(call, response);
+        if (response.writableEnded) return;
         const json = body => response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
         const html = body => response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(body);
         switch (url.pathname) {
@@ -1912,7 +1913,7 @@ test('Harness reads edit targets first and rejects unverified completion', {time
         await chat.evaluate(`localStorage.setItem('vera_workspace_directory',${JSON.stringify(root)})`);
         const result=await nextAnswer(app,chat,'Исправь в проекте other.js и main.js без запуска.',0,16000);
         const tools=JSON.parse(result.metadata_json||'{}').tool_receipts||[];
-        assert.deepEqual(tools.map(r=>r.error_code || r.name),['bash','bash','project_write']);
+        assert.deepEqual(tools.map(r=>r.error_code || r.name),['shell','shell','project_write']);
         assert.equal(await fs.readFile(path.join(root,'main.js'),'utf8'),'// UPDATED');
         assert.equal(await fs.readFile(path.join(root,'other.js'),'utf8'),'// SECOND');
         assert.doesNotMatch(result.content,/Все файлы обновлены/);
@@ -2250,8 +2251,8 @@ test('Harness lets the model discover commands and search facts without granting
 
 test('Harness selects one opt-in skill and never runs a code example', {timeout: 75000}, async t => {
     const fixture = await mockProvider(({payload,response}) => {
-        if (payload.tools?.some(tool => tool.function.name === 'bash')) {
-            toolStream(response, 'write', 'bash', {command:'echo hello > marker.txt'});
+        if (payload.tools?.some(tool => tool.function.name === 'shell')) {
+            toolStream(response, 'write', 'shell', {command:'Set-Content marker.txt hello',mode:'run'});
         } else {
             response.writeHead(200, {'Content-Type':'text/event-stream'});
             response.end(Buffer.concat([frame('Готово'),Buffer.from('data: [DONE]\n\n')]));
@@ -2285,8 +2286,8 @@ test('Harness selects one opt-in skill and never runs a code example', {timeout:
         assert.doesNotMatch(prompts.join(' '),/RULE-private|RULE-style/);
         assert.doesNotMatch(prompts[0],/RULE-/);
         assert.ok(prompts[0].length<prompts[3].length);
-        assert.ok(!payloads[2].tools?.length);
-        assert.deepEqual(payloads[4].tools.map(t=>t.function.name),['bash']);
+        assert.ok(!payloads[2].tools?.length,JSON.stringify(payloads[2].tools?.map(t=>t.function.name)));
+        assert.deepEqual(payloads[4].tools.map(t=>t.function.name),['shell']);
         await assert.rejects(fs.access(path.join(workspace,'marker.txt')),{code:'ENOENT'});
     } finally { await app?.stop(); await fixture.close(); }
 });
@@ -2458,7 +2459,7 @@ test('Harness verifies a rendered script, repairs the page and respects shell co
         ['project_write',{path:'site/index.html',old:'WAIT',content:'READY'}],
         ['preview_site',{path:'site/index.html'}],
         null,
-        ['powershell',{command:'Set-Content refused.txt test'}],
+        ['shell',{command:'Set-Content refused.txt test',mode:'run'}],
     ];
     let n=0,app,workspace;
     const fixture=await mockProvider(({response})=>{
@@ -2481,7 +2482,7 @@ test('Harness verifies a rendered script, repairs the page and respects shell co
         const result=await nextAnswer(app,chat,'Создай сайт в проекте, запусти и проверь в браузере. Исправь текст после проверки.',0,35000);
         const requests=fixture.calls.map(x=>x.payload);
         assert.equal(n,5);
-        assert.ok(!requests[0].tools.some(x=>x.function.name==='powershell'));
+        assert.ok(!requests[0].tools.some(x=>x.function.name==='powershell'||x.function.parameters?.properties?.mode?.enum?.includes('run')));
         for (const [i,label] of [[2,'WAIT'],[4,'READY']]) {
             const last=requests[i].messages.at(-1);
             assert.equal(last.role,'tool');
@@ -2555,16 +2556,16 @@ const snakeWithBrokenKey=`<!doctype html><canvas width="240" height="180"></canv
 test('Harness navigates nested project folders and scopes reads writes and recovery', {timeout:85000},async t=>{
     let app,root,n=0;
     const steps=[
-        ['bash',{command:'cd src && ls -la'}],
+        ['shell',{command:'Set-Location src; Get-ChildItem'}],
         ['project_mkdir',{path:'generated'}],
-        ['bash',{command:'cd generated'}],
+        ['shell',{command:'Set-Location generated'}],
         ['project_write',{path:'module.js',content:'export const answer = 42;\n'}],
-        ['bash',{command:'cd .. && ls'}],
-        ['bash',{command:'cat existing.js'}],
+        ['shell',{command:'Set-Location ..; Get-ChildItem'}],
+        ['shell',{command:'Get-Content -LiteralPath existing.js'}],
         ['project_write',{path:'existing.js',old:'const answer = 0;',content:'const answer = 42;'}],
         ['bash',{command:'cd ..'}],
-        ['bash',{command:'cd ..'}],
-        ['bash',{command:'pwd'}],
+        ['shell',{command:'Set-Location ..'}],
+        ['shell',{command:'Get-Location'}],
     ];
     const provider=await mockProvider(({response,payload})=>{
         const step=steps[n++];
@@ -2590,6 +2591,14 @@ test('Harness navigates nested project folders and scopes reads writes and recov
         const receipts=JSON.parse(answer.metadata_json).tool_receipts;
         t.diagnostic(JSON.stringify({reply:answer.content,receipts}));
         assert.equal(receipts.length,steps.length);
+        for(const {payload} of provider.calls){
+            const offered=payload.tools||[];
+            assert.ok(!offered.some(t=>['bash','powershell'].includes(t.function.name)));
+            assert.ok(offered.filter(t=>t.function.name==='shell').length<=1);
+            const native=offered.find(t=>t.function.name==='shell');
+            if(native){assert.match(native.function.description,/Get-ChildItem/);assert.doesNotMatch(native.function.description,/Bash/);}
+        }
+        assert.ok(receipts.some(r=>r.name==='bash'&&r.outcome==='ok'),'legacy reads remain supported');
         assert.equal(provider.calls[2].payload.tool_choice,'required','mkdir is preparation, not finished coding');
         assert.match(provider.calls[3].payload.messages[0].content,/src\/generated/);
         assert.match(provider.calls[6].payload.messages.at(-1).content,/const answer = 0/);
@@ -2647,16 +2656,16 @@ test('Harness creates a standalone HTML game without shell discovery', {timeout:
     document.addEventListener('keydown',e=>{const d=({ArrowUp:[0,-1],ArrowRight:[1,0],ArrowDown:[0,1],ArrowLeft:[-1,0]})[e.key];if(d&&(d[0]!==-dir[0]||d[1]!==-dir[1])){e.preventDefault();dir=d;step()}});draw();setInterval(step,210)</script>`;
     let app,root;
     const provider=model?null:await mockProvider(({response,payload})=>{
-        if(payload.tools?.some(t=>t.function.name==='bash'))toolStream(response,'wrong-dir','bash',{command:'cd Victoria537 && ls -la'});
+        if(payload.tools?.some(t=>t.function.name==='shell'))toolStream(response,'wrong-dir','shell',{command:'Set-Location UnrelatedProject; Get-ChildItem'});
         else toolStream(response,'new-page','project_write',{path:'index-2.html',content:html});
         return true;
     });
     try {
         app=await appFor(provider?.endpoint,model?undefined:'fixture',undefined,async d=>{
             root=path.join(d,'selected');
-            await fs.mkdir(path.join(root,'Victoria537'),{recursive:true});
+            await fs.mkdir(path.join(root,'UnrelatedProject'),{recursive:true});
             await fs.writeFile(path.join(root,'index.html'),'existing page');
-            await fs.writeFile(path.join(root,'Victoria537','keep.txt'),'unrelated');
+            await fs.writeFile(path.join(root,'UnrelatedProject','keep.txt'),'unrelated');
             if(model){
                 await fs.mkdir(dataPath(d),{recursive:true});
                 await fs.writeFile(path.join(dataPath(d),'config.json'),JSON.stringify({
@@ -2675,8 +2684,8 @@ test('Harness creates a standalone HTML game without shell discovery', {timeout:
         assert.ok(receipts.every(r=>['project_write','preview_site'].includes(r.name)));
         assert.match(answer.content,/index-2\.html/);
         assert.equal(await fs.readFile(path.join(root,'index.html'),'utf8'),'existing page');
-        assert.deepEqual(await fs.readdir(path.join(root,'Victoria537')),['keep.txt']);
-        assert.deepEqual((await fs.readdir(root)).sort(),['Victoria537','index-2.html','index.html']);
+        assert.deepEqual(await fs.readdir(path.join(root,'UnrelatedProject')),['keep.txt']);
+        assert.deepEqual((await fs.readdir(root)).sort(),['UnrelatedProject','index-2.html','index.html']);
         const source=await fs.readFile(path.join(root,'index-2.html'),'utf8');
         assert.match(source,/<script[\s>]/i);assert.match(source,/keydown|keyup|onkey/i);
         assert.match(source,/setInterval|setTimeout|requestAnimationFrame/);
@@ -2685,7 +2694,7 @@ test('Harness creates a standalone HTML game without shell discovery', {timeout:
             const first=provider.calls[0].payload;
             assert.deepEqual(first.tools.map(t=>t.function.name),['project_write']);
             assert.deepEqual(first.tools[0].function.parameters.properties.path.enum,['index-2.html']);
-            assert.doesNotMatch(JSON.stringify(first.messages),/Victoria537/);
+            assert.doesNotMatch(JSON.stringify(first.messages),/UnrelatedProject/);
         }
         await chat.evaluate("document.querySelector('.vera-workspace-log-toggle').click()");
         const logs=await chat.evaluate("[...document.querySelectorAll('.vera-workspace-log-entry')].map(e=>e.textContent).join(' ')");
@@ -3158,7 +3167,7 @@ test('Real durable plan resumes a stopped read and combines four sources', {
         const result=await nextAnswer(app,chat,`Собери четыре кода. Прочитай value.txt в рабочей папке проекта, документ «${doc}», текущую вкладку и найди в памяти код станции Маяк. Назови все четыре кода.`,opened.id,290000);
         const receipts=JSON.parse(result.metadata_json||'{}').tool_receipts||[];
         t.diagnostic(JSON.stringify({answer:result.content.slice(0,350),calls:receipts.map(r=>r.error_code||r.name),expected:[file,tab,memory,'681']}));
-        for(const name of ['bash','browser_read','read_document','memory_search'])assert.ok(receipts.some(r=>r.name===name&&r.outcome==='ok'),name);
+        for(const name of ['shell','browser_read','read_document','memory_search'])assert.ok(receipts.some(r=>r.name===name&&r.outcome==='ok'),name);
         for(const code of [file,tab,memory,'681'])assert.ok(result.content.includes(code),code);
         assert.equal(plan(result.session_id).completed,1);
         const summary=await nextAnswer(app,chat,'/план',result.id);
@@ -3199,12 +3208,12 @@ test('Long workspace investigation follows six independent file references', { t
             t.diagnostic(await until(()=>chat.evaluate("document.querySelector('.vera-workspace-log-list')?.textContent.slice(-1300)"),'tool diagnostics'));
         }
         assert.ok(result.content.includes(marker));
-        assert.ok(calls.filter(c=>c.name==='bash' && c.outcome==='ok').length>=6);
+        assert.ok(calls.filter(c=>['shell','bash'].includes(c.name) && c.outcome==='ok').length>=6);
         assert.doesNotMatch(result.content,/tool_call/);
     } finally {await app.stop();}
 });
 
-test('Workspace agent discovers an unknown file using Bash', { timeout: 290000, skip: !process.env.VERA_HARNESS_GGUF }, async t => {
+test('Workspace agent discovers an unknown file using native shell', { timeout: 290000, skip: !process.env.VERA_HARNESS_GGUF }, async t => {
     const marker = 'VERA-' + require('node:crypto').randomBytes(4).toString('hex');
     let workspace;
     const app = await appFor(undefined, undefined, undefined, async dir => {
@@ -3228,7 +3237,7 @@ test('Workspace agent discovers an unknown file using Bash', { timeout: 290000, 
         t.diagnostic(await until(()=>chat.evaluate("document.querySelector('.vera-workspace-log-list')?.textContent.slice(-900)"),'tool diagnostics'));
         t.diagnostic(JSON.stringify({ms:Date.now()-start,answer:result.content.slice(0,200),calls}));
         assert.ok(result.content.includes(marker));
-        assert.ok(calls.length >= 2 && calls.every(c => c.name === 'bash'));
+        assert.ok(calls.length >= 2 && calls.every(c => ['shell','bash'].includes(c.name)));
     } finally { await app.stop(); }
 });
 
@@ -5611,4 +5620,206 @@ test('Local clock and release search in chat', {timeout: 420000}, async t => {
             assert.ok(system.includes(before.toLocaleDateString('sv-SE')),system.slice(-600));
         }
     } finally {if(app)await app.stop();await fixture?.close();await model?.close();}
+});
+
+test('Search falls back and respects independent engine cooldowns', {timeout:60000}, async ()=>{
+    const engines=[];
+    let mode='timeout';
+    const fixture=await webFixture(async ({path},res)=>{
+        if(path==='/search.brave.com/search'){
+            engines.push('brave');
+            if(mode==='timeout') await new Promise(resolve=>setTimeout(resolve,5300));
+            else if(mode==='limited') res.writeHead(429).end();
+        }
+        if(path==='/lite.duckduckgo.com/lite/'){
+            engines.push('ddg');
+            if(mode==='both') res.writeHead(429,{'Retry-After':'420'}).end();
+        }
+    });
+    const provider=await mockProvider(({response})=>{
+        response.writeHead(200,{'Content-Type':'text/event-stream'});
+        response.end(Buffer.concat([frame('Код наблюдения СЕВЕР-482.'),Buffer.from('data: [DONE]\n\n')]));
+        return true;
+    });
+    let app;
+    try{
+        app=await appFor(provider.endpoint,'fixture',undefined,undefined,fixture.origin);
+        const chat=await app.view('chat');
+        let id=0;
+        for(mode of ['timeout','unavailable','limited','skip','both','again']){
+            engines.length=0;
+            const row=await nextAnswer(app,chat,'Найди в интернете Северный маяк',id,20000);
+            id=row.id;
+            assert.deepEqual(engines,mode==='again'?[]:['skip','both'].includes(mode)?['ddg']:['brave','ddg'],mode);
+            if(mode==='both'||mode==='again'){
+                assert.match(row.content,/Слишком много запросов.+5 мин/);
+                assert.equal(JSON.parse(row.metadata_json).tool_receipts[0].error_code,'search_limited');
+            }else assert.match(row.content,/docs\.example\.test\/report/);
+        }
+    }finally{await app?.stop();await provider.close();await fixture.close()}
+});
+
+test('Harness gathers six explicit paths in bounded groups before one synthesis',{timeout:70000},async()=>{
+    let app,files=[];
+    const codes=Array.from({length:6},(_,i)=>'MULTI-READ-'+i+'-X');
+    const provider=await mockProvider(({response,payload,text})=>{
+        if(!text.startsWith('Прочитай шесть'))return false;
+        const reads=payload.messages.filter(m=>m.role==='tool');
+        assert.equal(reads.length,6);
+        assert.ok(!payload.tools?.length,'No extra tool access after the explicit queue');
+        assert.ok(codes.every(code=>reads.some(m=>m.content.includes(code))));
+        const calls=payload.messages.filter(m=>m.tool_calls).map(m=>m.tool_calls.length);
+        assert.deepEqual(calls,[4,2]);
+        response.writeHead(200,{'Content-Type':'text/event-stream'});
+        response.end(Buffer.concat([frame(codes.join('|')),Buffer.from('data: [DONE]\n\n')]));
+        return true;
+    });
+    try {
+      app=await appFor(provider.endpoint,'fixture',undefined,async d=>{
+        await seedExternal(d,provider.endpoint,'fixture');
+        files=await Promise.all(codes.map(async (code,i)=>{
+            const file=path.join(d,'read-'+i+'.txt');await fs.writeFile(file,code);return file;
+        }));
+        await fs.writeFile(path.join(d,'unrequested.txt'),'NOT-REQUESTED');
+      });
+      const chat=await app.view('chat');
+      const answer=await nextAnswer(app,chat,'Прочитай шесть файлов '+files.map(p=>'«'+p+'»').join(' и ')+'. Перечисли коды.',0,35000);
+      assert.equal(answer.content,codes.join('|'));
+      assert.equal(provider.calls.filter(c=>c.text.startsWith('Прочитай шесть')).length,1);
+      const receipts=JSON.parse(answer.metadata_json).tool_receipts;assert.equal(receipts.length,6);
+      assert.ok(receipts.every(r=>r.name==='read_text_file'&&r.outcome==='ok'));
+      assert.ok(!JSON.stringify(provider.calls.map(c=>c.payload)).includes('NOT-REQUESTED'));
+    }finally {await app?.stop();await provider.close();}
+});
+
+
+test('Adaptive input preserves complete RU EN turns and rejected native draft; long attachment stays scoped',{timeout:100000},async()=>{
+    let app,shortPath,longPath;
+    const provider=await mockProvider(({response,payload,text})=>{
+        const reply=x=>{response.writeHead(200,{'Content-Type':'text/event-stream'});response.end(Buffer.concat([frame(x),Buffer.from('data: [DONE]\n\n')]));return true};
+        if(text.includes('read-range-fixture')){
+            const result=payload.messages.findLast(m=>m.role==='tool');
+            if(result){assert.match(result.content,/TAIL-VERA-ATTACH/);return reply('Read TAIL-VERA-ATTACH');}
+            assert.ok(payload.tools?.some(t=>t.function.name==='read_attachment'));
+            assert.doesNotMatch(text,/TAIL-VERA-ATTACH/);
+            toolStream(response,'read-range-1','read_attachment',{section:1,offset:70000});return true;
+        }
+        if(text.includes('short-attachment-fixture')){
+            assert.match(text,/SHORT-VERA-ATTACH/);assert.equal(payload.tools?.length??0,0);return reply('Short attachment checked');
+        }
+        return reply('Native budget checked');
+    });
+    try {
+        app=await appFor(provider.endpoint,'fixture',undefined,async d=>{
+            await seedExternal(d,provider.endpoint,'fixture');
+            const confPath=path.join(dataPath(d),'config.json');
+            const conf=JSON.parse(await fs.readFile(confPath,'utf8'));
+            conf.model.ctx_size=32768;conf.model.max_tokens=0;
+            await fs.writeFile(confPath,JSON.stringify(conf));
+            shortPath=path.join(d,'short-fixture.txt');longPath=path.join(d,'long-fixture.txt');
+            await fs.writeFile(shortPath,'SHORT-VERA-ATTACH');
+            await fs.writeFile(longPath,'a'.repeat(70000)+'TAIL-VERA-ATTACH');
+        });
+        const chat=await app.view('chat');
+        let id=0;
+        for(const prompt of [
+            'Explain the synthetic labels. HEAD-EN '+('fixture text ').repeat(400)+' MID-EN '+('fixture text ').repeat(400)+' END-EN',
+            'Объясни синтетические метки. НАЧАЛО '+('пример данных ').repeat(300)+' СЕРЕДИНА '+('пример данных ').repeat(300)+' КОНЕЦ'
+        ]){
+            const answer=await nextAnswer(app,chat,prompt,id,25000);id=answer.id;
+            const last=provider.calls.at(-1).payload;
+            assert.ok(last.messages.some(m=>m.role==='user'&&m.content===prompt),'No truncation at the IPC/provider boundary');
+            assert.equal(last.max_tokens,8192);
+        }
+        const before=provider.calls.length;
+        const draft='я'.repeat(50000);
+        await send(chat,draft);
+        await until(()=>shown(chat,'не помещается в доступное окно контекста'),'Native oversized admission error',15000);
+        assert.equal(await chat.evaluate('document.querySelector('+JSON.stringify(composer)+').value'),draft);
+        assert.equal(provider.calls.length,before,'Admission rejection did not dispatch');
+        await attachFile(chat,shortPath,'text/plain');
+        const short=await nextAnswer(app,chat,'short-attachment-fixture',id,20000);id=short.id;
+        assert.equal(short.content,'Short attachment checked');
+        assert.equal(provider.calls.length,before+1);
+        await attachFile(chat,longPath,'text/plain');
+        const long=await nextAnswer(app,chat,'read-range-fixture',id,25000);
+        assert.equal(long.content,'Read TAIL-VERA-ATTACH');
+        assert.equal(provider.calls.length,before+3);
+        assert.equal(JSON.parse(long.metadata_json).tool_receipts.filter(r=>r.name==='read_attachment'&&r.outcome==='ok').length,1);
+    }finally{await app?.stop();await provider.close()}
+});
+test('Harness creates explicit split HTML CSS JS rather than a single HTML artifact',{timeout:70000},async()=>{
+    const contents={
+        'index.html':'<!doctype html><link rel="stylesheet" href="style.css"><main>Split fixture</main><script src="app.js"></script>',
+        'style.css':'main{color:green}',
+        'app.js':'document.querySelector("main").textContent="Split active"'
+    };
+    let app,root,writes=0;
+    const provider=await mockProvider(({response,payload})=>{
+        const write=payload.tools?.find(t=>t.function.name==='project_write');
+        if(write&&writes<3){
+            const name=Object.keys(contents)[writes++];
+            const allowed=write.function.parameters.properties.path.enum;
+            if(allowed)assert.ok(allowed.includes(name));
+            toolStream(response,'split-'+writes,'project_write',{path:name,content:contents[name]});return true;
+        }
+        response.writeHead(200,{'Content-Type':'text/event-stream'});
+        response.end(Buffer.concat([frame('Три файла готовы.'),Buffer.from('data: [DONE]\n\n')]));return true;
+    });
+    try{
+        app=await appFor(provider.endpoint,'fixture',undefined,async d=>{root=path.join(d,'project');await fs.mkdir(root)});
+        const chat=await app.view('chat');
+        await chat.evaluate('localStorage.setItem("vera_workspace_directory",'+JSON.stringify(root)+');window.dispatchEvent(new Event("vera-workspace-directory-changed"));true');
+        const answer=await nextAnswer(app,chat,'Создай HTML-игру с CSS и JS в отдельных файлах',0,45000);
+        const receipts=JSON.parse(answer.metadata_json||'{}').tool_receipts||[];
+        assert.equal(receipts.filter(r=>r.name==='project_write'&&r.outcome==='ok').length,3);
+        for(const [name,text] of Object.entries(contents))assert.equal(await fs.readFile(path.join(root,name),'utf8'),text);
+    }finally{await app?.stop();await provider.close()}
+});
+
+test('Public research feeds a verified workbook', {timeout:420000}, async t=>{
+    const weights=process.env.VERA_WORKSPACE_GGUF;
+    let unavailable=false, fabricated=false;
+    const fixture=await webFixture((call,res)=>{
+        if(unavailable && call.query.q) res.writeHead(503).end();
+    });
+    const provider=weights?undefined:await mockProvider(({response})=>{
+        toolStream(response,'book','excel_workbook',{mode:'create',path:fabricated?'Wrong.xlsx':'Report.xlsx',
+            changes:[{sheet:'Data',start:'A1',values:[[fabricated?'СЕВЕР-999':'СЕВЕР-482']]}]});
+        return true;
+    });
+    let app,root;
+    try {
+        app=await appFor(provider?.endpoint,weights?undefined:'fixture',undefined,async dir=>{
+            root=path.join(dir,'work');
+            await fs.mkdir(root);
+            await fs.mkdir(dataPath(dir),{recursive:true});
+            const cfg={web_search:{max_sources:1},audio:{voice_enabled:false},tts:{speak_responses:'off'}};
+            if(weights)cfg.model={path:path.resolve(weights),ctx_size:8192,server_port:0,vision_support:'disabled',threads:6,threads_batch:6,max_tokens:0};
+            await fs.writeFile(path.join(dataPath(dir),'config.json'),JSON.stringify(cfg));
+        },fixture.origin);
+        const chat=await app.view('chat');
+        await until(()=>chat.evaluate(`!!document.querySelector('${micOn}:enabled')`),'ready',150000);
+        await chat.evaluate(`localStorage.setItem('vera_workspace_directory',${JSON.stringify(root)})`);
+        const row=await nextAnswer(app,chat,'Найди в интернете код наблюдения Северный маяк и создай таблицу Excel Report.xlsx. Запиши найденный код в ячейку A1 листа Data.',0,weights?240000:15000);
+        const receipts=JSON.parse(row.metadata_json).tool_receipts;
+        t.diagnostic(JSON.stringify({answer:row.content,receipts}));
+        if(provider) assert.ok(provider.calls[0]?.payload.messages.some(m=>m.role==='tool'&&m.content.includes('СЕВЕР-482')), JSON.stringify(fixture.calls));
+        assert.deepEqual(receipts.map(r=>[r.name,r.outcome]),[['web_search','ok'],['excel_workbook','ok']]);
+        assert.match(row.content,/docs\.example\.test\/report/);
+        assert.ok(fixture.calls.filter(c=>c.query.q).every(c=>c.query.q==='код наблюдения Северный маяк'));
+        const xml=packageXml(path.join(root,'Report.xlsx'),'xl/worksheets/sheet1.xml');
+        assert.match(xml,/<c [^>]*r="A1"[^>]*>(?:(?!<\/c>)[\s\S])*СЕВЕР-482/);
+        if(!weights){
+            fabricated=true;
+            const wrong=await nextAnswer(app,chat,'Найди в сети обозначение маяка и создай таблицу Wrong.xlsx',row.id,15000);
+            assert.match(wrong.content,/Не удалось подтвердить/);
+            assert.equal(JSON.parse(wrong.metadata_json).tool_receipts.at(-1).error_code,'unverified_data');
+            unavailable=true;
+            const failed=await nextAnswer(app,chat,'Найди в интернете список озёр и создай таблицу Lakes.xlsx',wrong.id,15000);
+            assert.match(failed.content,/не изменены/);
+            assert.equal(provider.calls.length,2);
+            assert.deepEqual(await fs.readdir(root),['Report.xlsx']);
+        }
+    }finally{await app?.stop();await provider?.close();await fixture.close()}
 });
