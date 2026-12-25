@@ -5,7 +5,7 @@ use super::{
 };
 use crate::tools::ToolResult;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{time::Duration, collections::HashMap, sync::{Arc,Mutex}};
 use url::Url;
 
 const BRAVE: &str = "https://search.brave.com/search";
@@ -21,10 +21,12 @@ pub(super) struct Settings {
     page_bytes: usize,
     report_bytes: usize,
     page_text: usize,
+    focus: Option<String>,
     total_text: usize,
     page_time: Duration,
     report: bool,
     deep: bool,
+    report_pages: Mutex<HashMap<Url, Arc<tokio::sync::OnceCell<Result<Page, Error>>>>>,
 }
 
 impl Settings {
@@ -36,7 +38,9 @@ impl Settings {
         Self {
             domains: Domains::from_config(config),
             report: false,
+            focus: None,
             deep: false,
+            report_pages: Mutex::new(HashMap::new()),
             max_sources,
             candidates: max_sources * number("oversample_links_factor", 2).clamp(1, 2),
             page_bytes: number("max_bytes_per_page", 70_000).clamp(4096, 96 * 1024),
@@ -55,6 +59,14 @@ impl Settings {
         }
     }
 
+    pub(super) fn for_query(mut self, query: &str) -> Self {
+        if query.starts_with("дата выхода ") || query.ends_with(" release date") {
+            self.page_bytes = self.report_bytes.min(192 * 1024);
+            self.focus = Some(format!("{query} release released launch launched дата вышла начало продаж"));
+        }
+        self
+    }
+
     pub(super) fn for_report(mut self, deep: bool) -> Self {
         self.report = true;
         self.deep = deep && self.max_sources > 1 && self.candidates > self.max_sources;
@@ -65,10 +77,34 @@ impl Settings {
     }
 
     async fn page(&self, http: &Http, url: Url, limit: usize) -> Result<Page, Error> {
-        let response = http
-            .get(url, Some(&self.domains), self.page_bytes, self.page_time)
-            .await?;
-        html::extract_mode(response, limit, self.report)
+        let fetch = || async {
+            let response = http.get(url.clone(), Some(&self.domains), self.page_bytes, self.page_time).await?;
+            if let Some(focus) = &self.focus {
+                // Rank locally before applying the ordinary chat budget. Dates often live in infoboxes.
+                let mut page = html::extract_mode(response, 32 * 1024, true)?;
+                if page.text.len() > limit {
+                    page.text = Passages::new(&page.text, limit).select(focus);
+                    page.clipped = true;
+                }
+                Ok(page)
+            } else {
+                html::extract_mode(response, limit, self.report)
+            }
+        };
+        if !self.report { return fetch().await; }
+        // This cache lasts only for one report settings snapshot. Sharing the
+        // in-flight result avoids duplicate requests across independent topics.
+        let mut key = url.clone();
+        key.set_fragment(None);
+        let cell = {
+            let mut cache = self.report_pages.lock().unwrap();
+            if cache.len()>=32 && !cache.contains_key(&key) { None }
+            else { Some(cache.entry(key).or_default().clone()) }
+        };
+        match cell {
+            Some(cell) => cell.get_or_init(fetch).await.clone(),
+            None => Err(Error::Timeout),
+        }
     }
 }
 
@@ -333,11 +369,21 @@ impl<'a> Passages<'a> {
         }
     }
     pub(crate) fn select(&self, query: &str) -> String {
-        let Self {
-            pieces,
-            docs,
-            limit,
-        } = self;
+        self.select_at(query,self.limit)
+    }
+
+    pub(crate) fn select_budget(&self,page:&'a str,limit:usize,query:&str) -> String {
+        if page.len()<=limit {return page.to_owned();}
+        // Segment width is part of ranking, so only reuse when the original
+        // and new indexes would be identical. Tiny budgets retain old behavior.
+        if !self.docs.is_empty() && 900.min(self.limit.saturating_sub(2))==900.min(limit.saturating_sub(2)) {
+            return self.select_at(query,limit);
+        }
+        Self::new(page,limit).select(query)
+    }
+
+    fn select_at(&self,query:&str,limit:usize) -> String {
+        let Self {pieces,docs,..}=self;
         if docs.is_empty() {
             return pieces.first().copied().unwrap_or_default().into();
         }
@@ -345,7 +391,7 @@ impl<'a> Passages<'a> {
         let scores = crate::memory::score_docs(docs, &terms);
         let mut ranked: Vec<_> = (0..pieces.len()).collect();
         ranked.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
-        let mut left = *limit;
+        let mut left = limit;
         let mut keep = vec![];
         for i in ranked {
             let cost = pieces[i].len() + 2;
@@ -384,6 +430,16 @@ mod tests {
                 .for_report(true)
                 .deep
         );
+    }
+    #[test]
+    fn reusing_index_preserves_ranking_for_different_budgets() {
+        let text="Primary instrument: sensitive detector. Calibration year: 2006. Диаметр зеркала: 2 метра. ".repeat(100);
+        for wide in [90,901,902,1700,20000] {
+            let idx=Passages::new(&text,wide);
+            for limit in [1,90,600,901,902,1700,5000,20000] {
+                assert_eq!(idx.select_budget(&text,limit,"detector зеркало"),Passages::new(&text,limit).select("detector зеркало"));
+            }
+        }
     }
     #[test]
     fn report_diversifies_before_truncating() {
@@ -435,6 +491,7 @@ async fn find(http: &Http, settings: &Settings, query: &str) -> Result<Vec<Hit>,
             Ok(response) => response,
             Err(error) => {
                 last_error = error;
+                if http.research_paused() { return Err(error); }
                 continue;
             }
         };

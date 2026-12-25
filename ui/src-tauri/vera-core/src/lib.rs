@@ -19,6 +19,7 @@ pub use language::Language;
 pub use native_text::{GGUF_INVALID_PATH, GGUF_NOT_FOUND};
 mod profile;
 mod provider;
+pub mod perf;
 mod profile_import;
 mod router;
 mod skills;
@@ -27,6 +28,7 @@ mod windows_name;
 pub use windows_name::valid_file_name;
 pub use tools::preview::allowed as preview_allowed;
 pub use tools::terminal::server_port;
+mod local_time;
 mod web_context;
 mod work;
 
@@ -293,16 +295,24 @@ pub enum Event {
     },
 }
 
-fn widget_search_tool(name: &str) -> bool {
-    matches!(name, "web_search" | "extract_web_page")
+fn widget_search_pose(name: &str) -> Option<&'static str> {
+    match name {
+        "web_search" | "extract_web_page" => Some("searching"),
+        "search_local_files" => Some("searchingFiles"),
+        _ => None,
+    }
 }
+
+// A warm file lookup can finish before the desktop event receiver renders one frame.
+// Report a visual-only remainder; nothing in tool execution waits for animation.
+const MINI_FILE_SEARCH_MIN: Duration = Duration::from_millis(900);
 
 impl Event {
     /// Only changes to a visible mini state warrant a native widget notification.
     pub fn updates_widget(&self) -> bool {
         match self {
             Self::AgentStatus { .. } | Self::TaskStatus { .. } | Self::ReminderDue { .. } => true,
-            Self::ToolCall { name, .. } | Self::ToolResult { name, .. } => widget_search_tool(name),
+            Self::ToolCall { name, .. } | Self::ToolResult { name, .. } => widget_search_pose(name).is_some(),
             _ => false,
         }
     }
@@ -365,7 +375,8 @@ struct Active {
     tools: Vec<ToolReceipt>,
     tool_failed: bool,
     plan_ready: bool,
-    searching_web: bool,
+    search_pose: Option<&'static str>,
+    file_search_started: Option<Instant>,
 }
 
 impl Request {
@@ -418,6 +429,7 @@ struct Inner {
     queue: VecDeque<Request>,
     waiting: VecDeque<background::Pending>,
     active: Option<Active>,
+    recent_file_search: Option<Instant>,
     projector: Option<(bool, Option<String>)>,
 }
 
@@ -567,6 +579,7 @@ impl Kernel {
                 queue: VecDeque::new(),
                 waiting: VecDeque::new(),
                 active: None,
+                recent_file_search: None,
                 projector: managed.then_some((false, None)),
             }),
         }))
@@ -771,15 +784,15 @@ impl Kernel {
 
     // A limited snapshot for the mini, available before the chat window opens.
     pub fn widget_state(&self) -> Value {
-        let (pose, mic_active, ready) = {
+        let (pose, mic_active, ready, file_tail) = {
             let inner = self.inner.lock().unwrap();
             let pose = if matches!(inner.voice.speech, SpeechPhase::Playing) {
                 "speaking"
-            } else if inner.active.as_ref().is_some_and(|task| task.searching_web && task.cancel.is_some()) {
+            } else if let Some(search_pose) = inner.active.as_ref().filter(|task| task.cancel.is_some()).and_then(|task| task.search_pose) {
                 if inner.voice.phase == Some(VoicePhase::Listening) && inner.voice.error.is_none() {
                     "listening"
                 } else {
-                    "searching"
+                    search_pose
                 }
             } else if inner.active.is_some()
                 || !inner.queue.is_empty()
@@ -797,10 +810,15 @@ impl Kernel {
                 pose,
                 inner.voice.components().2,
                 matches!(inner.ready, Readiness::Ready),
+                if pose == "idle" { inner.recent_file_search.and_then(|start|
+                    MINI_FILE_SEARCH_MIN.checked_sub(start.elapsed())).map(|t| t.as_millis() as u64)
+                } else { None },
             )
         };
-        serde_json::json!({"pose": pose, "deadline": self.reminders.next_timer(),
-            "micActive": mic_active, "ready": ready})
+        let mut state = serde_json::json!({"pose": pose, "deadline": self.reminders.next_timer(),
+            "micActive": mic_active, "ready": ready});
+        if let Some(ms) = file_tail.filter(|ms| *ms > 0) { state["fileSearchTailMs"] = ms.into(); }
+        state
     }
 
     pub fn idle_for_maintenance(&self) -> bool {
@@ -841,7 +859,10 @@ impl Kernel {
     }
 
     pub fn session(&self, action: SessionAction) -> Result<Value, String> {
+        let rewind = matches!(&action, SessionAction::RewindState{..}|SessionAction::RewindStart{..}|SessionAction::RewindCancel{..}|SessionAction::RewindPreview{..}|SessionAction::RewindApply{..});
+        let mut trace=perf::LockTrace::new(rewind,"rewind_mutex_wait_us","rewind_mutex_hold_us");
         let mut inner = self.inner.lock().unwrap();
+        trace.acquired();
         match &action {
           SessionAction::RewindStart{session_id,workspace,..}|SessionAction::RewindCancel{session_id,workspace,..}|SessionAction::RewindState{session_id,workspace}=>{
             let folder=workspace.as_deref().and_then(tools::project_memory::scope);
@@ -892,12 +913,22 @@ impl Kernel {
             return Ok(serde_json::json!({"epoch":"","occupancy":occupancy,"report":null,"checkpoint":null}))
           }
           SessionAction::ContextState{session_id,workspace}=>{
-            let scope=inner.history.enter(session_id,workspace.as_deref())?;
+            // The context meter is an observation while queued/running work owns
+            // this session's pinned scope. In particular a scheduled delivery has
+            // a new private output folder, not the workspace shown in the UI.
+            let pinned=inner.active.as_ref().is_some_and(|a|&a.request.session_id==session_id)
+                || inner.queue.iter().any(|r|&r.session_id==session_id)
+                || inner.waiting.iter().any(|r|&r.request.session_id==session_id);
+            let scope=if pinned {
+                inner.history.scope_now(session_id)?.ok_or("Missing active context")?
+            } else {
+                inner.history.enter(session_id,workspace.as_deref())?
+            };
             let report=inner.reports.get(session_id).filter(|r|r["epoch"]==scope.epoch && r["model_name"]==self.provider.model() && r["configured_window"]==inner.settings.ctx_size);
             let (limit,source)=self.provider.window(self.launch_settings.ctx_size);
             let active_task=inner.active.as_ref().filter(|a|&a.request.session_id==session_id).map(|a|a.request.task_id.as_str());
-            let occupancy=context::session_occupancy(&inner.history,session_id,&scope,&inner.system,&inner.settings,limit,source,self.provider.model(),active_task)?;
-            return Ok(serde_json::json!({"epoch":scope.epoch,"occupancy":occupancy,"report":report,"checkpoint":inner.history.checkpoint_for(session_id,&scope)?}))
+            let (occupancy,checkpoint)=context::session_occupancy(&inner.history,session_id,&scope,&inner.system,&inner.settings,limit,source,self.provider.model(),active_task)?;
+            return Ok(serde_json::json!({"epoch":scope.epoch,"occupancy":occupancy,"report":report,"checkpoint":checkpoint}))
           }
           SessionAction::ContextPreview{session_id,epoch,text}=>{
             if text.len()>MAX_INPUT_BYTES{return Err("Draft is too long".into())}
@@ -915,7 +946,7 @@ impl Kernel {
             // must not turn its successful result into an apparent failure.
             if let Ok(Some(scope))=inner.history.scope_now(session_id){
                 let (limit,source)=self.provider.window(self.launch_settings.ctx_size);
-                if let Ok(occupancy)=context::session_occupancy(&inner.history,session_id,&scope,&inner.system,&inner.settings,limit,source,self.provider.model(),None){
+                if let Ok((occupancy,_))=context::session_occupancy(&inner.history,session_id,&scope,&inner.system,&inner.settings,limit,source,self.provider.model(),None){
                     v["occupancy"]=serde_json::to_value(occupancy).unwrap_or_default();
                 }
             }
@@ -1059,6 +1090,7 @@ impl Kernel {
         }
         inner.request_epochs.insert(request.task_id.clone(),scope.epoch.clone());
         if compact && inner.active.is_some(){self.emit(Event::ContextNotice{session_id:request.session_id.clone(),task_id:request.task_id.clone(),epoch:scope.epoch,status:"queued",message:inner.language.pick("Сожму после текущего ответа.","Compaction will run after the current turn.").into(),checkpoint:None});}
+        inner.recent_file_search = None;
         self.emit(request.event(TaskState::Queued, None));
         inner.queue.push_back(request);
         self.background.wake.notify_one();
@@ -1075,6 +1107,7 @@ impl Kernel {
 
     fn update_voice_status(&self, phase: VoicePhase, error: Option<String>, background: bool) {
         let mut inner = self.inner.lock().unwrap();
+        if phase == VoicePhase::Listening { inner.recent_file_search = None; }
         inner.voice.phase = Some(phase);
         inner.voice.error = error;
         inner.voice.background = background;
@@ -1083,6 +1116,7 @@ impl Kernel {
 
     pub fn set_speech_status(&self, phase: SpeechPhase) {
         let mut inner = self.inner.lock().unwrap();
+        if matches!(phase, SpeechPhase::Synthesizing | SpeechPhase::Playing) { inner.recent_file_search = None; }
         if matches!(phase, SpeechPhase::Idle | SpeechPhase::Error(_)) {
             self.background.wake.notify_one();
         }
@@ -1127,7 +1161,9 @@ impl Kernel {
     }
 
     pub fn cancel_session_turn(&self, session_id: &str) -> bool {
+        let mut trace=perf::LockTrace::new(true,"stop_mutex_wait_us","stop_mutex_hold_us");
         let mut inner = self.inner.lock().unwrap();
+        trace.acquired();
         let task = inner
             .active
             .iter()
@@ -1139,7 +1175,9 @@ impl Kernel {
     }
 
     pub fn cancel(&self, task_id: &str) {
+        let mut trace=perf::LockTrace::new(true,"stop_mutex_wait_us","stop_mutex_hold_us");
         let mut inner = self.inner.lock().unwrap();
+        trace.acquired();
         if !self.cancel_locked(&mut inner, task_id) {
             self.emit(Event::CancelRejected {
                 task_id: task_id.into(),
@@ -1336,7 +1374,8 @@ impl Kernel {
                 tools: Vec::new(),
                 tool_failed: false,
                 plan_ready: false,
-                searching_web: false,
+                search_pose: None,
+                file_search_started: None,
             });
             return Some(Turn {
                 input: TurnInput {
@@ -1409,6 +1448,7 @@ impl Kernel {
         let mut inner = self.inner.lock().unwrap();
         let active = inner.active.take().expect("model was running a turn");
         let Active {
+            file_search_started,
             continuing,
             pending,
             request,
@@ -1512,6 +1552,9 @@ impl Kernel {
         } else {
             None
         };
+        inner.recent_file_search = if cancel.is_some() && inner.queue.is_empty() {
+            file_search_started
+        } else { None };
         self.emit(event);
         if let Some(kind) = reaction {
             self.emit(Event::WidgetReaction { task_id: request.task_id.clone(), kind });
@@ -1551,7 +1594,8 @@ impl Kernel {
         {
             return Err(StreamError::SkillToolDenied);
         }
-        active.searching_web = widget_search_tool(name);
+        active.search_pose = widget_search_pose(name);
+        active.file_search_started = (name == "search_local_files").then(Instant::now);
         self.emit(Event::ToolCall {
             name: name.into(),
             args: if matches!(name,"project_write"|"excel_workbook") {
@@ -1574,7 +1618,7 @@ impl Kernel {
             .as_mut()
             .filter(|active| active.cancel.is_some())
             .ok_or(StreamError::Cancelled)?;
-        active.searching_web = false;
+        active.search_pose = None;
         let failed = result.outcome == "error";
         if matches!(
             call.function.name.as_str(),
@@ -1700,6 +1744,22 @@ impl Kernel {
     }
     async fn complete_turn(&self, input: &mut TurnInput) -> Result<(), StreamError> {
         if input.compact {return self.compact_session(input).await;}
+        let now = self.automation_now().naive_local();
+        let direct = input.evidence.is_none() && input.resume.is_none() && input.skill.is_none()
+            && input.skill_notice.is_none() && input.attachment.is_none();
+        if direct {
+            if let Some((Role::User, text)) = input.context.last() {
+                if let Some(answer) = local_time::answer(text, now, input.language) {
+                    return self.delta(&answer);
+                }
+            }
+        }
+        input.system = Arc::from(format!("{}\n{}", input.system, local_time::stamp(now, input.language)));
+        if direct {
+            if let Some(query) = web_context::release::query(&input.context) {
+                return self.complete_web(WebRequest::Search(query), input).await;
+            }
+        }
         if let Some(exit) = &input.evidence {
             // Derive permissions from the remaining user instruction only. Never feed
             // process output to slash commands, automatic skills or intent parsing.
@@ -1911,6 +1971,12 @@ impl Kernel {
                     .await.map_err(|_| StreamError::ToolWorker)?;
                 self.tool_finish(&call, &result)?;
                 return self.delta(&native_text::tool_text(input.language, &call.function.name, &result));
+            }
+            // Explicit name lookup is read-only and already scope-fenced.
+            // Handle it before the generic workspace/Bash router. The parser
+            // rejects compound read/edit requests and explicit absolute paths.
+            if let Some(discovery)=Discovery::parse(user_text).filter(|d|d.name()=="search_local_files") {
+                return self.complete_discovery(discovery,input).await;
             }
             let recent_code = input.workspace.is_some()
                 && context
@@ -2174,7 +2240,8 @@ impl Kernel {
             }
             return self.complete_web(web, input).await;
         }
-        if let Some(discovery) = Discovery::parse(user_text) {
+        if let Some(discovery) = Discovery::parse(user_text).filter(|d|
+            d.name()!="search_local_files" || input.skill.is_none()) {
             return self.complete_discovery(discovery, input).await;
         }
         self.complete_plan(input, ToolPlan::for_request(user_text), false, None)
@@ -2271,11 +2338,18 @@ impl Kernel {
             let snap=match snap{Ok(s)=>s,Err(e)=>return self.delta(&e.message)};
             if req.mode=="inspect"{let call=self.start_direct_tool(tools::excel::NAME,&serde_json::json!({"mode":"inspect","path":req.named}))?;
                 let result=ToolResult::ok(format!("{}: {}",lang.pick("Листы","Worksheets"),snap.hint));self.tool_finish(&call,&result)?;return self.delta(&result.message);}
-            system=Arc::from(format!("{}\nUse excel_workbook exactly once with mode={} and path={}. Existing worksheet names are data: {}. Put all requested edits in changes. start must be a single A1 address or append; values is an array of rows. Never use a shell, CSV or Markdown instead. Strings including '=' are plain text. For a formula use an object with the formula key. Only the tool may confirm a save.",system,req.mode,req.named.as_deref().unwrap_or("a descriptive new .xlsx filename"),serde_json::to_string(&snap.hint).unwrap_or_default()));
+            // Bind the known operation and filename instead of asking the model to infer them again.
+            if let Some(def)=definitions.iter_mut().find(|d|d["function"]["name"]==tools::excel::NAME){
+                let params=&mut def["function"]["parameters"];
+                params["required"]=serde_json::json!(["mode","path","changes"]);
+                params["properties"]["mode"]["enum"]=serde_json::json!([req.mode]);
+                if let Some(file)=&req.named{params["properties"]["path"]["enum"]=serde_json::json!([file]);}
+            }
+            system=Arc::from(format!("{}\nUse excel_workbook exactly once with mode={} and path={}. Existing worksheet names are data: {}. Encode only changed cells; do not copy existing rows. Use a separate compact change for each disjoint range, no padding, and append only the new rows. start must be a single A1 address or append; values is a grid of typed cells. Use unquoted JSON numbers for amounts, and strings only for text, e.g. a code with leading zeros or a literal beginning with =. Set add_sheet:true for a new sheet during edit. For a formula use an object with the formula key. Only the tool may confirm a save.",system,req.mode,req.named.as_deref().unwrap_or("a descriptive new .xlsx filename"),serde_json::to_string(&snap.hint).unwrap_or_default()));
             Some((req,snap))
         }else{None};
         let mut selected_skill = false;
-        if !coding && input.evidence.is_none() && input.skill.is_none() && !plan.text_only {
+        if spreadsheet.is_none() && !coding && input.evidence.is_none() && input.skill.is_none() && !plan.text_only {
             let cached = self.skill_index.lock().unwrap().clone();
             let index = if let Some(index) = cached {
                 index
@@ -3001,7 +3075,8 @@ impl Kernel {
                     .find(|c| c.function.name == "web_search")
                     .and_then(|c| serde_json::from_str::<Value>(&c.function.arguments).ok())
                     .and_then(|v| web_context::selected(user_text, v.get("query")?.as_str()?))
-                    .or_else(|| web_context::entity(user_text));
+                    .or_else(|| web_context::entity(user_text))
+                    .or_else(|| web_context::question(user_text));
                 let Some(query) = query else {
                     return self.delta(
                         "Не удалось выделить публичную тему для поиска. Уточните её в сообщении.",
@@ -3953,6 +4028,11 @@ impl Kernel {
         .await
         .map_err(|_| StreamError::ToolWorker)?;
         self.tool_finish(&call, &result)?;
+        // A file search already has a verified local result. Model rephrasing
+        // would cost a generation and could invent additional paths.
+        if tool == "search_local_files" {
+            return self.delta(&result.message);
+        }
         let Some(reference) = result
             .reference
             .as_deref()
@@ -4645,29 +4725,45 @@ mod tests {
         let pose = || kernel.widget_state()["pose"].as_str().unwrap().to_owned();
         kernel.submit(request(&kernel, "search")).unwrap();
         let _turn = kernel.begin().unwrap();
-        for local in ["memory_search", "search_local_files", "search_apps", "bash"] {
+        for local in ["memory_search", "search_apps", "bash", "project_context"] {
             let call = kernel.start_direct_tool(local, &serde_json::json!({})).unwrap();
             assert_eq!(pose(), "thinking");
             kernel.tool_finish(&call, &ToolResult::ok("ok".into())).unwrap();
         }
-        for web in ["web_search", "extract_web_page"] {
-            let call = kernel.start_direct_tool(web, &serde_json::json!({})).unwrap();
-            assert_eq!(pose(), "searching");
+        for (tool, expected) in [("web_search", "searching"), ("extract_web_page", "searching"), ("search_local_files", "searchingFiles")] {
+            let call = kernel.start_direct_tool(tool, &serde_json::json!({})).unwrap();
+            assert_eq!(pose(), expected);
             kernel.set_voice_status(VoicePhase::Listening, None);
             assert_eq!(pose(), "listening");
             kernel.set_speech_status(SpeechPhase::Playing);
             assert_eq!(pose(), "speaking");
             kernel.set_voice_status(VoicePhase::Idle, None);
             kernel.set_speech_status(SpeechPhase::Idle);
-            assert_eq!(pose(), "searching");
+            assert_eq!(pose(), expected);
             kernel.tool_finish(&call, &ToolResult::error("test", "offline")).unwrap();
             assert_eq!(pose(), "thinking");
         }
-        let _call = kernel.start_direct_tool("web_search", &serde_json::json!({})).unwrap();
+        let _call = kernel.start_direct_tool("search_local_files", &serde_json::json!({})).unwrap();
         kernel.cancel("search");
-        assert_ne!(pose(), "searching");
+        assert_ne!(pose(), "searchingFiles");
         kernel.finish(Err(StreamError::Cancelled));
         assert_eq!(pose(), "idle");
+        assert!(kernel.widget_state().get("fileSearchTailMs").is_none());
+
+        // Completion resolves the turn immediately, even when no native subscriber saw
+        // the in-flight call. The optional time is UI-only, never an actual busy pose.
+        kernel.submit(request(&kernel, "fast")).unwrap();
+        let _turn = kernel.begin().unwrap();
+        let call = kernel.start_direct_tool("search_local_files", &serde_json::json!({})).unwrap();
+        kernel.tool_finish(&call, &ToolResult::ok("found".into())).unwrap();
+        kernel.delta("found").unwrap();
+        kernel.finish(Ok(()));
+        assert_eq!(pose(), "idle");
+        assert!((1..=900).contains(&kernel.widget_state()["fileSearchTailMs"].as_u64().unwrap()));
+        kernel.set_voice_status(VoicePhase::Listening, None);
+        assert!(kernel.widget_state().get("fileSearchTailMs").is_none());
+        kernel.set_voice_status(VoicePhase::Idle, None);
+        assert!(kernel.widget_state().get("fileSearchTailMs").is_none(), "No replay after speech");
     }
 
     #[test]

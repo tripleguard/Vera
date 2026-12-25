@@ -1,4 +1,6 @@
 //! Public research is an input to a task. It does not replace the requested output.
+pub(crate) mod release;
+
 use crate::{tools::web, Kernel, StreamError, ToolGroup, TurnInput, WebRequest};
 use regex::Regex;
 use serde_json::{json, Value};
@@ -32,7 +34,7 @@ fn safe_phrase(s: &str) -> bool {
 
 // Always select words from the current request, never history, files or generated text.
 pub(crate) fn selected<'a>(request: &'a str, query: &str) -> Option<&'a str> {
-    let query = query.trim();
+    let query = query.trim().trim_end_matches(['?', '!', '.']);
     if !safe_phrase(query) || !public(request) {
         return None;
     }
@@ -45,6 +47,19 @@ pub(crate) fn selected<'a>(request: &'a str, query: &str) -> Option<&'a str> {
         let word = |c: char| c.is_alphanumeric() || c == '_';
         (!request[..i].ends_with(word) && !request[i + s.len()..].starts_with(word)).then_some(s)
     })
+}
+
+// A model may translate or expand an otherwise public factual question. Only
+// use the original short question, never extra tokens from its proposed query.
+pub(crate) fn question(text: &str) -> Option<&str> {
+    static ASK: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?i)^(?:когда|где|кто|сколько|како[йе]|какая|какие|when|where|who|which|how many|what)\s+"
+    ).unwrap());
+    let text = text.trim().trim_end_matches(['?', '!', '.']);
+    static PERSONAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?i)\b(?:я|меня|мне|нас|мы|ты|тебе|тебя|его|ему|её|е[йе]|она|он|они|их|него|них|ней|i|me|us|you|him|her|it|they|them)\b"
+    ).unwrap());
+    (ASK.is_match(text) && !PERSONAL.is_match(text) && safe_phrase(text) && can_offer(text)).then_some(text)
 }
 
 pub(crate) fn topic(text: &str) -> Option<&str> {
@@ -235,7 +250,7 @@ mod tests {
             "Переведи «статья о Лондоне»",
             "Расскажи о пароле",
             "Придумай сказку про лису",
-            "Сайт про x@y.ru",
+            "Сайт про editor@example.org",
             "Сделай сайт про C:\\work",
             "Сделай сайт про секретный проект",
         ] {
@@ -247,6 +262,10 @@ mod tests {
         );
         assert!(selected("Сравни цены Galaxy S25 и Pixel", "данные из файла").is_none());
         assert!(selected("Проект Orion", "Ori").is_none());
+        assert_eq!(question("Когда основан город Казань?"), Some("Когда основан город Казань"));
+        for private in ["Где мои заметки?", "Какой у меня диагноз?", "Какой пароль у роутера?", "Когда вышла книга без поиска?", "Где C:\\work?"] {
+            assert!(question(private).is_none());
+        }
         assert_eq!(entity("Что выпускает компания Ромашка?"), Some("Ромашка"));
         assert_eq!(selected("Бренд логитех", "Логитех"), Some("логитех"));
     }

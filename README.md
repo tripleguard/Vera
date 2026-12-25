@@ -21,7 +21,7 @@
 
 Ask Vera to make a file, remember something for later, or set a timer without leaving the app you’re in.
 
-[Run Vera](#run-vera) · [Project guides](docs/) · [Website](https://agentvera.ru/) · [Published release](https://github.com/tripleguard/Vera/releases/latest)
+[Run Vera](#run-vera) · [User guide](https://docs.agentvera.ru/en.html) · [Workspace recipes](docs/workflows.md#english) · [Website](https://agentvera.ru/en/) · [Published release](https://github.com/tripleguard/Vera/releases/latest)
 
 > This page describes the Rust app on `main`. The [v1.1.2 installer](https://github.com/tripleguard/Vera/releases/tag/v1.1.2) predates the Rust migration. To try the workspace, animations and language switch shown here, [run from source](#run-vera).
 
@@ -37,23 +37,28 @@ Vera’s chibi character lives in a small floating window. Click her to open or 
 | :---: | :---: | :---: |
 | <img src="docs/images/mini-vera-sleep-loop.webp" width="108" height="144" alt="Vera sleeps on a pillow with floating Zzz"> | <img src="docs/images/mini-vera-jump-loop.webp" width="108" height="144" alt="Vera jumps into the air and lands"> | <img src="docs/images/mini-vera-greet-loop.webp" width="108" height="144" alt="Vera smiles and waves hello with one hand"> |
 
-<sub>All six previews repeat so you can see the full animations. In the app, greetings, jumps and reactions play when triggered.</sub>
+| Searching | Sitting on the taskbar |
+| :---: | :---: |
+| <img src="ui/src/assets/vera-mini-search.webp" width="108" height="144" alt="Vera uses a magnifying glass"> | <img src="ui/src/assets/vera-mini-seated-legs.webp" width="108" height="144" alt="Vera sits and swings her legs"> |
 
-Say **“Vera, you’re the best!”** and she can blush. When she has to ask what you meant, she can shrug. During a web search or while reading a web page, Vera takes out her magnifying glass. The headphone dance starts when Windows reports music playing in a supported desktop player, such as **Spotify or Yandex Music**. It doesn’t listen to your audio or read track titles. Telegram voice messages and ordinary browser playback intentionally don’t trigger it, even if a browser tab is playing music.
+<sub>These previews repeat so you can see the full animations. In the app, greetings, jumps and reactions play when triggered; seated gestures occur only occasionally.</sub>
 
-You can turn off idle activities or hide the widget in **Settings → General**, and bring it back from the system tray. [How the animations work](docs/mini-vera-art.md)
+Say **“Vera, you’re the best!”** and she can blush. When she has to ask what you meant, she can shrug. Vera takes out her magnifying glass while searching your files or folders by name, searching the web or reading a web page. The headphone dance starts when Windows reports music playing in a supported desktop player, such as **Spotify or Yandex Music**. It doesn’t listen to your audio or read track titles. Telegram voice messages and ordinary browser playback intentionally don’t trigger it, even if a browser tab is playing music.
+
+Prefer to keep her out of the way? In **Settings → General → Mini-Vera**, turn on **Sit on the taskbar**. She starts at the left of the primary bottom taskbar, breathes and blinks, and occasionally waves or swings her legs. Drag her by the head along the taskbar or onto another supported monitor; Vera remembers the seat. Clicks through her feet reach the taskbar, and she hides during fullscreen use. You can also switch off idle activities or hide the widget and bring it back from the tray. [How the animations work](docs/mini-vera-art.md)
 
 ### What you can do
 
 | In Vera | Try it |
 | --- | --- |
 | **Chat and voice** | Type, click the microphone for one phrase, or enable wake-by-name. Sherpa-ONNX recognizes speech on-device; Supertonic 3 reads replies with a choice of five stock female voices. Text chat still works without a microphone or voice models. |
-| **Project workspace** | Select a folder and ask **“Make a Snake game in HTML.”** Vera can navigate subfolders, create and edit files, and preview a local page. A new standalone HTML artifact gets a free filename instead of overwriting `index.html`. Follow the plan and select a line of tool output or copy the whole log. |
-| **Terminal and browser** | Work alongside the chat in a real CMD terminal (ConPTY) or open the built-in browser and ask for a summary of the current tab. The agent’s project PowerShell is separate from your CMD; running a command there requires confirmation. |
-| **Documents and notes** | Attach a file to discuss it, read documents, or create a report, spreadsheet or slide deck. Use notes, checklists and the drawing canvas alongside the chat. The `@documents`, `@presentations` and `@browser` skills give Vera task-specific instructions. |
+| **Project workspace** | Select a folder and ask **“Make a Snake game in HTML.”** Vera can navigate, write files and preview the page without overwriting an existing `index.html`. Use `../` to go up a folder or pick a drive. Looking for a file? Give its name or extension; local search tolerates small typos and transliteration. |
+| **Terminal and browser** | Say **“Open terminal”** to open the built-in CMD next to chat without a confirmation dialog. Running a command through the agent’s separate PowerShell still requires approval. To read a web page instead, open it in the built-in browser and ask for a summary. |
+| **Office and notes** | Preview Word documents and switch between Excel sheets in the right panel, without Office. Ask Vera to create a workbook, update a range, or make a presentation with native charts and local pictures. Keep notes, checklists and sketches alongside the chat. [Examples and format limits](docs/workflows.md#english) |
 | **Images and vision** | Paste an image or screenshot into the chat, extract text with Windows OCR or analyze visual content using a compatible vision model and its matching projector. |
 | **Memory** | Say **“Remember that my name is Alice,”** then ask **“What is my name?”** Chat sessions, archives and searchable history are stored locally in SQLite; longer-lived facts are kept in JSON. Vera can also remember compact project context. Search the memory map or list, pin a fact or remove it. |
-| **Windows and the web** | Open and focus applications, manage windows, control music and volume, or say **“Set a timer for five minutes.”** Manage reminders and recurring tasks. When you need online information, Vera can search the web with source links, check the weather or look up exchange rates. |
+| **Windows and the web** | Open apps, switch windows, control music and set timers. Ask for the local time or date directly from Windows, or search the web with source links. For a daily topic digest, give Vera a time; a scheduled research task can deliver a DOCX in its own chat. |
+| **Context and editing** | The session’s context meter survives a restart. Type `/compact` to keep a shorter summary for the model without deleting the chat. Edit an earlier message to rewind the conversation and tracked text edits; **Cancel** restores them before you send a replacement. [What rewinds and what doesn’t](docs/session-rewind.md#english) |
 
 <div align="center">
 
@@ -105,7 +110,7 @@ With an empty path or `auto`, Vera checks the runtime’s search root (the repos
 
 The [Rust core](ui/src-tauri/vera-core/src/) handles conversations with the model and executes tools; [Tauri](ui/src-tauri/src/) connects it to the React/TypeScript interface in the system WebView2. There is no Python backend. From the repository root, `npm --prefix ui run build` builds the renderer, `npm --prefix ui test` runs Rust tests, and `npm --prefix ui run test:renderer` checks the UI in an isolated WebView2 profile.
 
-[Workspace and chat](docs/rust-chat.md) · [Terminal](docs/terminal.md) · [Browser](docs/browser.md) · [Memory](docs/rust-memory.md) · [Settings](docs/settings-workspace.md) · [Windows packaging](docs/rust-distribution.md) · [v1.1.2 documentation site](https://docs.agentvera.ru/)
+[Workspace and chat](docs/rust-chat.md) · [Session context](docs/session-context.md#english) · [Terminal](docs/terminal.md) · [Browser](docs/browser.md) · [Memory](docs/rust-memory.md) · [Settings](docs/settings-workspace.md) · [Windows packaging](docs/rust-distribution.md) · [Illustrated user guide](https://docs.agentvera.ru/en.html)
 
 [MIT license](LICENSE) © TripleGuard. Dependencies and model weights have their own licenses.
 
@@ -119,7 +124,7 @@ The [Rust core](ui/src-tauri/vera-core/src/) handles conversations with the mode
 
 Попросите Веру создать файл, запомнить важную деталь или поставить таймер, не отвлекаясь от работы.
 
-[Запустить Веру](#запуск) · [Документация проекта](docs/) · [Сайт](https://agentvera.ru/) · [Опубликованный релиз](https://github.com/tripleguard/Vera/releases/latest)
+[Запустить Веру](#запуск) · [Руководство](https://docs.agentvera.ru/) · [Примеры работы](docs/workflows.md#русский) · [Сайт](https://agentvera.ru/) · [Опубликованный релиз](https://github.com/tripleguard/Vera/releases/latest)
 
 > Здесь описана Rust-версия из ветки `main`. [Установщик v1.1.2](https://github.com/tripleguard/Vera/releases/tag/v1.1.2) вышел до перехода на Rust. Чтобы попробовать рабочую панель, анимации и переключение языка из этого README, [запустите Веру из исходников](#запуск).
 
@@ -135,23 +140,28 @@ The [Rust core](ui/src-tauri/vera-core/src/) handles conversations with the mode
 | :---: | :---: | :---: |
 | <img src="docs/images/mini-vera-sleep-loop.webp" width="108" height="144" alt="Вера спит на подушке, над ней поднимаются Zzz"> | <img src="docs/images/mini-vera-jump-loop.webp" width="108" height="144" alt="Вера подпрыгивает и приземляется"> | <img src="docs/images/mini-vera-greet-loop.webp" width="108" height="144" alt="Вера улыбается и машет рукой в знак приветствия"> |
 
-<sub>Все шесть анимаций здесь повторяются для демонстрации. В приложении приветствие, прыжок и реакции проигрываются при соответствующих событиях.</sub>
+| Ищет | Сидит на панели задач |
+| :---: | :---: |
+| <img src="ui/src/assets/vera-mini-search.webp" width="108" height="144" alt="Вера ищет с лупой"> | <img src="ui/src/assets/vera-mini-seated-legs.webp" width="108" height="144" alt="Вера сидит и болтает ногами"> |
 
-Скажите **«Вера, ты лучшая!»**, и она может смутиться. Если не поймёт просьбу и попросит её уточнить, то может пожать плечами. Во время поиска в интернете или чтения веб-страницы Вера достаёт лупу. Танец в наушниках включается, когда Windows сообщает о воспроизведении музыки в поддерживаемом настольном плеере, например **Spotify или Яндекс Музыке**. Вере не нужны ни звук, ни название трека. Голосовые из Telegram и обычный браузер не запускают танец, даже если во вкладке играет музыка.
+<sub>Анимации здесь повторяются для демонстрации. В приложении приветствие, прыжок и реакции проигрываются при соответствующих событиях; сидя Вера двигает руками и ногами лишь время от времени.</sub>
 
-Самостоятельные занятия и сам виджет можно выключить в **Настройки → Общие**, а вернуть мини-Веру можно через значок в трее. [Как устроены анимации](docs/mini-vera-art.md)
+Скажите **«Вера, ты лучшая!»**, и она может смутиться. Если не поймёт просьбу и попросит её уточнить, то может пожать плечами. Вера достаёт лупу во время поиска файлов или папок по имени, веб-поиска и чтения веб-страниц. Танец в наушниках включается, когда Windows сообщает о воспроизведении музыки в поддерживаемом настольном плеере, например **Spotify или Яндекс Музыке**. Вере не нужны ни звук, ни название трека. Голосовые из Telegram и обычный браузер не запускают танец, даже если во вкладке играет музыка.
+
+Чтобы Вера не мешала работе, включите **Настройки → Общие → Мини-Вера → На панели задач**. Сначала она сидит слева на основной нижней панели, дышит, моргает и иногда машет рукой или болтает ногами. Перетащите её за голову вдоль панели или на другой монитор с нижней панелью. Место запоминается. Ноги не мешают нажимать на панель задач, а в полноэкранном режиме Вера скрывается. Можно также отключить самостоятельные занятия или скрыть виджет и вернуть его через трей. [Как устроены анимации](docs/mini-vera-art.md)
 
 ### Что умеет Вера
 
 | Возможность | Как пользоваться |
 | --- | --- |
 | **Чат и голос** | Пишите, нажмите на микрофон, чтобы сказать одну фразу, или включите обращение по имени. Sherpa-ONNX распознаёт речь на компьютере, а Supertonic 3 озвучивает ответы одним из пяти штатных женских голосов. Текстовый чат работает без микрофона и голосовых моделей. |
-| **Работа с проектом** | Выберите папку и попросите: **«Напиши игру змейка на HTML»**. Вера умеет переходить между подпапками, создавать и править файлы, открывать предпросмотр локальной страницы. Для новой самостоятельной HTML-страницы она подберёт свободное имя, не перезаписывая существующий `index.html`. В чате виден план задачи; в логах можно выделить нужную строку или скопировать весь журнал. |
-| **Терминал и браузер** | Откройте рядом с чатом настоящий CMD (ConPTY) или попросите Веру пересказать текущую вкладку встроенного браузера. PowerShell, в котором работает агент, отделён от вашего CMD; запуск каждой команды в нём требует подтверждения. |
-| **Документы и заметки** | Приложите файл к сообщению, попросите прочитать документ, подготовить отчёт, таблицу или презентацию. В чате под рукой заметки, чек-листы и холст для рисунков. У навыков `@documents`, `@presentations` и `@browser` свои инструкции по работе с задачами. |
+| **Работа с проектом** | Выберите папку и попросите: **«Напиши игру змейка на HTML»**. Вера умеет создать файл и открыть предпросмотр, не перезаписывая существующий `index.html`. Строка `../` ведёт на уровень выше, а из корня диска к списку дисков. Файлы можно искать по имени и расширению, даже с небольшой опечаткой или в транслите. |
+| **Терминал и браузер** | Скажите **«Открой терминал»**: рядом с чатом откроется CMD без подтверждения. Для выполнения команды через отдельный PowerShell агента разрешение по-прежнему нужно. А чтобы прочитать веб-страницу, откройте её во встроенном браузере и попросите Веру пересказать текст. |
+| **Документы и заметки** | Читайте Word и переключайте листы Excel в правой панели без установки Office. В чате Вера может создать книгу, обновить диапазон ячеек или собрать презентацию с редактируемой диаграммой и вашей иллюстрацией. Рядом с чатом есть заметки, чек-листы и холст. [Примеры и ограничения форматов](docs/workflows.md#русский) |
 | **Изображения и мультимодальность** | Вставьте в чат картинку или скриншот, распознайте текст через Windows OCR или анализируйте содержимое с совместимой моделью со зрением и её проектором. |
 | **Память** | Скажите: **«Запомни, меня зовут Алиса»**, а потом спросите: **«Как меня зовут?»** Сессии, архив и история с поиском хранятся локально в SQLite, долгосрочные факты записываются в JSON. Вера также запоминает краткий контекст проектов. В памяти есть карта и список с поиском; факты можно закреплять и удалять. |
-| **Windows и интернет** | Открывайте приложения, переключайтесь между окнами, управляйте музыкой и громкостью или скажите: **«Поставь таймер на пять минут»**. Есть напоминания и повторяющиеся задачи. Вера может найти информацию в сети и показать ссылки на источники, проверить погоду или курс валют. |
+| **Windows и интернет** | Открывайте приложения, переключайте окна, управляйте музыкой и ставьте таймеры. Текущее время и дату Вера берёт из Windows, а для веб-поиска приводит ссылки. Можно назначить ежедневную тематическую сводку или поручить исследование по расписанию с доставкой DOCX в чат задачи. |
+| **Контекст и редактирование** | Заполненность контекста сессии видна и после перезапуска. Команда `/сжать` сокращает историю для модели, не удаляя переписку. Нажмите редактирование старого сообщения, чтобы откатить диалог и отслеживаемые правки текста; **Отменить** вернёт их до отправки замены. [Что откатывается, а что нет](docs/session-rewind.md#русский) |
 
 <div align="center">
 
@@ -203,6 +213,6 @@ npm --prefix ui start
 
 [Ядро на Rust](ui/src-tauri/vera-core/src/) отвечает за взаимодействие с моделью и выполнение инструментов. Через [Tauri](ui/src-tauri/src/) оно связано с интерфейсом на React и TypeScript в системном WebView2. Python-бэкенда нет. Из корня репозитория `npm --prefix ui run build` собирает интерфейс, `npm --prefix ui test` запускает тесты Rust, а `npm --prefix ui run test:renderer` проверяет интерфейс в отдельном профиле WebView2.
 
-[Чат и проектные папки](docs/rust-chat.md) · [Терминал](docs/terminal.md) · [Браузер](docs/browser.md) · [Память](docs/rust-memory.md) · [Настройки](docs/settings-workspace.md) · [Сборка под Windows](docs/rust-distribution.md) · [Сайт документации релиза 1.1.2](https://docs.agentvera.ru/)
+[Чат и проектные папки](docs/rust-chat.md) · [Контекст сессии](docs/session-context.md#русский) · [Терминал](docs/terminal.md) · [Браузер](docs/browser.md) · [Память](docs/rust-memory.md) · [Настройки](docs/settings-workspace.md) · [Сборка под Windows](docs/rust-distribution.md) · [Руководство со скриншотами](https://docs.agentvera.ru/)
 
 [Лицензия MIT](LICENSE) © TripleGuard. У зависимостей и весов моделей свои лицензии.

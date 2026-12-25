@@ -6,6 +6,7 @@ use url::Url;
 
 const NOISE: &str = "script, style, noscript, template, header, footer, nav, aside, form, button, iframe, svg, menu, dialog, [hidden], [aria-hidden=true], [role=navigation], .infobox, .cookie-banner";
 
+#[derive(Clone)]
 pub(super) struct Page {
     pub url: Url,
     pub title: String,

@@ -3,27 +3,29 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');
-const {renderer,until} = require('./webview2.cjs');
+const {renderer,until,createSmokeDirectory} = require('./webview2.cjs');
 // Advance only the perch's long rests and one-shot gestures; IPC and React use real time.
 const fixture = `
 let nativeDesktop;
 Object.defineProperty(window,'veraDesktop',{configurable:true,get(){return nativeDesktop;},set(v){
-    nativeDesktop=v; if(!v)return; const on=v.on.bind(v);
+    nativeDesktop=v; if(!v)return; const on=v.on.bind(v), invoke=v.invoke.bind(v); v.invoke=(name,...args)=>name==="widget-music-playing" && typeof window.seatMusic==="boolean"?Promise.resolve(window.seatMusic):invoke(name,...args);
     v.on=(e,cb)=>{if(e==='widget-state')window.testPose=pose=>cb(undefined,{pose,ready:true,deadline:null,micActive:false}); return on(e,cb)};
 }});
 agent.profile.language = () => localStorage.getItem('seat.locale') || 'ru';
 agent.profile.set_language = ({language}) => {localStorage.setItem('seat.locale',language);return language;};
 window.seatClockOn=false;
 const originalSet=window.setTimeout.bind(window),originalClear=window.clearTimeout.bind(window),originalRandom=Math.random;
-const queue=new Map();let seq=-1000,randomIndex=0;
-window.setTimeout=(cb,ms,...a)=>{if(!window.seatClockOn || !((ms>=20000&&ms<=40000)||ms===1750||ms===2750))return originalSet(cb,ms,...a);
+const queue=new Map(), blinks=new Map();let seq=-1000,randomIndex=0;
+window.setTimeout=(cb,ms,...a)=>{if(window.seatClockOn && ((ms>=3000&&ms<=7000)||ms===145)){blinks.set(--seq,{cb:()=>cb(...a),ms});return seq;} if(!window.seatClockOn || !((ms>=20000&&ms<=40000)||ms===1750||ms===2750))return originalSet(cb,ms,...a);
   queue.set(--seq,{cb:()=>cb(...a),ms}); return seq;};
-window.clearTimeout=id=>{if(!queue.delete(id))originalClear(id)};
+window.clearTimeout=id=>{if(!blinks.delete(id)&&!queue.delete(id))originalClear(id)};
 window.seatTimes=()=>[...queue.values()].map(q=>q.ms);
+window.advanceBlink=()=>{const item=[...blinks].find(([,e])=>e.ms===145||e.ms>=3000);if(!item)throw Error('missing blink timeout');blinks.delete(item[0]);item[1].cb();return item[1].ms;};
+window.rollOnce=null;
 window.advanceSeat=()=>{const item=[...queue][0]; if(!item) throw Error('missing scheduled gesture'); queue.delete(item[0]);item[1].cb();return item[1].ms;};
-Math.random=()=>window.seatClockOn?[0.1,0.12,0.91,0.72,0.4,0.11][randomIndex++%6]:originalRandom();
+Math.random=()=>window.rollOnce!==null?(()=>{const n=window.rollOnce;window.rollOnce=null;return n;})():window.seatClockOn?[0.1,0.12,0.91,0.72,0.4,0.11][randomIndex++%6]:originalRandom();
 `;
-const probe=pid=>JSON.parse(execFileSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',path.join(__dirname,'win32-taskbar-seat.ps1'),String(pid)],{encoding:'utf8',windowsHide:true,timeout:10000}));
+const probe=(pid,drag=0)=>JSON.parse(execFileSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',path.join(__dirname,'win32-taskbar-seat.ps1'),String(pid),String(drag)],{encoding:'utf8',windowsHide:true,timeout:10000}));
 const selector='[role=switch][aria-label="На панели задач"]';
 test('taskbar setting -> physical seat, gestures, click-through and return home', {timeout:110000},()=>renderer(fixture,async(chat,app,widget)=>{
     const c=chat.evaluate,w=widget.evaluate;
@@ -54,9 +56,22 @@ test('taskbar setting -> physical seat, gestures, click-through and return home'
             const shot=await view.command('Page.captureScreenshot',{format:'png'});await fs.writeFile(path.join(d,name+'.png'),Buffer.from(shot.data,'base64'));
         }
     }
+    assert.equal(pos.headHit,app.child.pid,'head belongs to the isolated drag handle');
+    assert.equal(pos.gripBelowEdge,false,'grip ends above the Windows taskbar');
+    const lids='document.querySelector(".seated-lids")';
+    await wait(lids+'?.complete && '+lids+'?.naturalWidth===48','real approved eye frame loaded');
+    const between=await w('window.advanceBlink()');assert.ok(between>=3000 && between<=7000);
+    await wait(lids+'?.dataset.closed==="true"','eyes close');
+    if(process.env.VERA_SEAT_QA_DIR){
+        const shot=await widget.command('Page.captureScreenshot',{format:'png'});
+        await fs.writeFile(path.join(process.env.VERA_SEAT_QA_DIR,'widget-blink.png'),Buffer.from(shot.data,'base64'));
+    }
+    assert.equal(await w('window.advanceBlink()'),145);
+    await wait(lids+'?.dataset.closed==="false"','eyes reopen');
+    assert.equal(await w('getComputedStyle(document.querySelector(".seated-breath")).animationName'),'vera-seated-breathe');
     const kinds=[],rests=[];
     for(let i=0;i<4;i++){
-        rests.push(await w('window.advanceSeat()'));
+        rests.push(await w('window.rollOnce='+((i%2)?0.91:0.11)+';window.advanceSeat()'));
         kinds.push(await until(()=>w('(()=>{const k='+im+'?.dataset.gesture;return k&&k!=="still"&&k})()'),'finite gesture'));
         assert.equal(await w('window.advanceSeat()'),kinds[i]==='wave'?1750:2750);
         await wait(im+'?.dataset.gesture==="still"', 'rest resumes');
@@ -64,6 +79,9 @@ test('taskbar setting -> physical seat, gestures, click-through and return home'
     assert.ok(kinds.includes('legs')&&kinds.includes('wave'));assert.ok(rests.every(x=>x>=20000&&x<=40000));assert.ok(new Set(rests).size>1);assert.equal(rests[0],first);
     await w('window.testPose("searching")');await wait('!'+im+' && document.querySelector(".vera-widget").dataset.pose==="searching"','magnifier takes priority');
     await w('window.testPose("idle")');await wait(im+'?.dataset.gesture==="still"','work returns to seated');
+    await w('window.testPose("listening")');await wait('!'+im+' && document.querySelector(".vera-widget").dataset.pose==="listening"','listening takes priority');
+    await w('window.testPose("idle");window.seatMusic=true');await wait('!'+im+' && document.querySelector(".vera-widget").dataset.motion==="music"','music takes priority');
+    await w('window.seatMusic=false');await wait(im+'?.dataset.gesture==="still"','silence returns to seated');
     // Only the isolated test app is made fullscreen, never another program.
     await c('window.veraDesktop.invoke("toggle-chat-fullscreen")');
     try { await wait('document.querySelector(".vera-widget").dataset.perch==="hidden"','hide over a real fullscreen window'); }
@@ -84,7 +102,7 @@ test('restart with seated preference on; English controls restore saved floating
     fixture+"localStorage.setItem('seat.locale','en');",async(chat,app,widget)=>{
     const c=chat.evaluate,w=widget.evaluate;
     await until(()=>w('document.querySelector(".vera-widget")?.dataset.perch==="seated"'), 'seated at startup');
-    const onbar=probe(app.child.pid);assert.equal(onbar.x,195);
+    const onbar=probe(app.child.pid);assert.equal(onbar.x,Math.round(16*onbar.dpi/96),'legacy preferences start on the left independently of floating origin');
     await until(()=>c('!!document.querySelector(\'button[title="Settings"]\')'),'English startup');
     await c('document.querySelector(\'button[title="Settings"]\').click()');
     await until(()=>c('!!document.querySelector(\'.settings-nav-item[data-section="general"]\')'),'English overview');
@@ -103,3 +121,27 @@ test('restart with seated preference on; English controls restore saved floating
     await fs.writeFile(path.join(dir,'profile','widget-preferences.json'),JSON.stringify({
         widgetVisible:true,widgetAutonomy:true,widgetSeated:true, widgetFloatingHome:[195,160]}));
 }}));
+
+test('drag real native grip, relaunch isolated profile, preserve seat and independent floating home', {timeout:80000},async()=>{
+    const directory=await createSmokeDirectory('seat-restart-');
+    const profile=path.join(directory,'profile','widget-preferences.json');
+    await fs.mkdir(path.dirname(profile),{recursive:true});
+    await fs.writeFile(profile,JSON.stringify({widgetVisible:true,widgetAutonomy:true,widgetSeated:true, widgetFloatingHome:[195,160]}));
+    let after;
+    async function ready(widget){await until(()=>widget.evaluate('document.querySelector(".vera-widget")?.dataset.perch==="seated"'),'real seated window');}
+    await renderer(fixture,async(_chat,app,widget)=>{
+        await ready(widget);
+        const before=probe(app.child.pid);
+        after=probe(app.child.pid,230);
+        assert.ok(Math.abs(after.x-before.x-230)<=1,JSON.stringify({before,after}));
+        const prefs=JSON.parse(await fs.readFile(profile,'utf8'));
+        assert.ok(prefs.widgetSeatAnchor.fraction>0 && prefs.widgetSeatAnchor.display>0);
+        assert.deepEqual(prefs.widgetFloatingHome,[195,160]);
+        assert.notEqual(after.hit,app.child.pid,'feet did not consume a taskbar click');
+    },{directory});
+    await renderer(fixture,async(_chat,app,widget)=>{
+        await ready(widget);
+        const restarted=probe(app.child.pid);
+        assert.deepEqual([restarted.x,restarted.y],[after.x,after.y]);
+    },{directory});
+});

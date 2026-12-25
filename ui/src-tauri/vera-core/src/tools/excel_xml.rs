@@ -7,6 +7,13 @@ fn address(s:&str)->Res<(u32,u32)>{let s=s.as_bytes();let i=s.iter().take_while(
  if i==0||i>3||i==s.len()||s[i]==b'0'||s.len()>10||!s[i..].iter().all(u8::is_ascii_digit){return Err(RANGE)}
  let col=s[..i].iter().fold(0,|acc,&c|acc*26+u32::from(c.to_ascii_uppercase()-b'A'+1));let row=std::str::from_utf8(&s[i..]).unwrap().parse::<u32>().map_err(|_|RANGE)?;
  if row>MAX_ROW||col>MAX_COL{return Err(RANGE)}Ok((row,col))}
+fn change_start(change:&Change)->Res<(u32,u32)>{
+    let Some((from,to))=change.start.split_once(':') else{return address(&change.start)};
+    let start=address(from)?;let end=address(to)?;
+    let height=change.values.len() as u32;let width=change.values.first().map_or(0,Vec::len) as u32;
+    if height==0||width==0||start.0+height-1!=end.0||start.1+width-1!=end.1{return Err("shape")}
+    Ok(start)
+}
 fn label(row:u32,mut col:u32)->String{let mut b=vec![];while col>0{col-=1;b.push((b'A'+(col%26) as u8) as char);col/=26;}let mut s=b.into_iter().rev().collect::<String>();s.push_str(&row.to_string());s}
 fn formula(s:&str)->Res<&str>{let s=s.strip_prefix('=').unwrap_or(s).trim();if s.is_empty()||s.len()>1024||!s.is_ascii(){return Err(RANGE)}
  // Only same-sheet cell references, numbers, arithmetic and a small set of pure functions.
@@ -35,9 +42,9 @@ pub(super) fn patch_sheet(data:&str,changes:&[&Change],out:&mut impl Write)->Res
  if in_data&&d==4&&n=="f"&&attr(t,"t")?.is_some_and(|s|s!="normal"){return Err(COMPLEX)}
  },Event::End(_) if d==1=>in_data=false,_=>{}}Ok(())})?;
  if block!=1{return Err(INVALID)}
- let mut edits=Rows::new();for change in changes{let (r,c)=if change.start.eq_ignore_ascii_case("append"){(last+1,1)}else{address(&change.start)?};
+ let mut edits=Rows::new();for change in changes{let (r,c)=if change.start.eq_ignore_ascii_case("append"){(last+1,1)}else{change_start(change)?};
  for(i,vals)in change.values.iter().enumerate(){let row=r+i as u32;if row>MAX_ROW{return Err(RANGE)}last=last.max(row);let cs=edits.entry(row).or_default();
- for(j,v)in vals.iter().enumerate(){let col=c+j as u32;if col>MAX_COL||cs.insert(col,v).is_some(){return Err(RANGE)}touched_limit+=1;if touched_limit>4096{return Err(LIMIT)}}}}
+ for(j,v)in vals.iter().enumerate(){let col=c+j as u32;if col>MAX_COL{return Err(RANGE)}if cs.insert(col,v).is_some(){return Err("overlap")}touched_limit+=1;if touched_limit>4096{return Err(LIMIT)}}}}
  let mut cursor=0;let mut replace=|lo:usize,hi:usize,text:&str|->Res<()>{if lo<cursor||hi<lo{return Err(INVALID)}out.write_all(data[cursor..lo].as_bytes()).map_err(|_|IO)?;out.write_all(text.as_bytes()).map_err(|_|IO)?;cursor=hi;Ok(())};
  let mut row=0;let mut col=0;let mut cs=Cells::new();let mut replacement=None;in_data=false;
  scan(data,|e,lo,hi,d|{match e{

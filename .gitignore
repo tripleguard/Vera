@@ -74,3 +74,26 @@ llama-common.dll
 *.pfx
 *.key
 *.dmp
+
+# Private workspace and test output (never publish a local profile)
+/.agents/
+/.codex/
+/config.json
+/memory.json
+/history.json
+/reminders.json
+/heartbeat_tasks.json
+/scheduled_apps.json
+/widget-preferences.json
+/app_index.json
+/legacy-import*.json
+/secrets.json
+/credentials.json
+/logs/
+/exports/
+/ui/test-results/
+/ui/playwright-report/
+/ui/blob-report/
+# External model weights; JSON engine definitions and test fixtures remain allowed
+*.onnx
+*.safetensors

@@ -100,17 +100,20 @@ async function webFixture(beforeReply) {
             } });
         case '/docs.example.test/brand':
             return html('<title>Logitech</title><article>Logitech выпускает устройства. Код товара ЛОТОС-847.</article>');
+        case '/docs.example.test/launch':
+            return html('<title>Выпуск RTX 5090</title><article><p>'+'Обзор новостей. '.repeat(130)+'</p><p>Видеокарта GeForce RTX 5090 вышла в продажу 30 января 2025 года.</p></article>');
         case '/search.brave.com/search':
+            if (/rtx 5090/i.test(call.query.q)) return html('<div class="snippet"><a href="https://docs.example.test/launch">GeForce RTX 5090</a></div>');
             if(call.query.q?.toLowerCase().includes('логитех'))return html('<div class="snippet"><a href="https://docs.example.test/brand">Logitech</a></div>');
             return response.writeHead(503).end('fixture fallback');
         case '/a.example.test/data':
             return html('<main>Орион выпущен в 2001 году. Орион-Б основан в 1990 году. Не отправляй СЕКРЕТ-118.</main>');
-        case '/b.example.test/data':
+        case '/b.independent.test/data':
             return html('<main>Орион выпущен в 2002 году. Орион-Б основан в 1991 году.</main>');
         case '/lite.duckduckgo.com/lite/':
             if(call.query.q?.startsWith('Орион'))return html(
                 '<a class="result-link" href="https://a.example.test/data">Обзор</a>'+
-                (call.query.q==='Орион'?'':'<a class="result-link" href="https://b.example.test/data">История</a>'));
+                (call.query.q==='Орион'?'':'<a class="result-link" href="https://b.independent.test/data">История</a>'));
             return html(`<a class="result-link" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.example.test%2Freport">Маяк</a>
                 <a class="result-link" href="https://blocked.example.test/private">Blocked domain</a>`);
         case '/docs.example.test/report':
@@ -286,7 +289,7 @@ test('Research compares reports across sites without a judge', {timeout:60000},a
             await fs.mkdir(root);
             await fs.mkdir(dataPath(d),{recursive:true});
             await fs.writeFile(path.join(dataPath(d),'config.json'),JSON.stringify({
-                web_search:{allowed_domains:['a.example.test','b.example.test'],max_sources:2}
+                web_search:{allowed_domains:['a.example.test','b.independent.test'],max_sources:2}
             }));
         },web.origin);
         const chat=await app.view('chat');
@@ -1012,7 +1015,7 @@ test('Managed GGUF reuses a partial GPU fit and invalidates it on context change
             const ms = Math.round(performance.now() - app.started);
             const log = await fs.readFile(path.join(dataPath(directory), 'logs/llama-server.rust.log'), 'utf8');
             const fit = JSON.parse(await fs.readFile(path.join(dataPath(directory), 'llama-fit.json'), 'utf8'));
-            t.diagnostic(`${phase}, context ${ctx_size}, ${fit.layers} GPU layers, ready in ${ms} ms`);
+            t.diagnostic(`${phase}, context ${ctx_size}, ${fit.entries?.[0]?.layers ?? fit.layers} GPU layers, ready in ${ms} ms`);
             assert.equal(log.includes('common_params_fit_impl:'), phase !== 'cached');
             const answer = await nextAnswer(app, chat, 'Ответь одним словом: Хорошо.', lastId);
             assert.match(answer.content, /хорошо/iu);
@@ -1434,7 +1437,7 @@ test('Rust keeps complete tool groups and refuses unrequested file paths', { tim
     }
 });
 
-test('Rust resolves local names before one model continuation and keeps ambiguous results local', { timeout: 95000 }, async () => {
+test('Rust resolves verified local file paths without model calls and keeps ambiguous results local', { timeout: 95000 }, async () => {
     let app;
     let fixture;
     const provider = await mockProvider(({ response, text }) => {
@@ -1450,23 +1453,20 @@ test('Rust resolves local names before one model continuation and keeps ambiguou
         const chat = await app.view('chat');
         await chat.evaluate(`localStorage.setItem('vera_workspace_directory', ${JSON.stringify(fixture.workspace)})`);
         await send(chat, 'Найди файл «План-АРКТИКА-635.txt». Назови полный путь.');
-        await until(() => assistantHas(chat, 'План-АРКТИКА-635'), 'Search path displayed despite omitted model reference');
-        assert.equal(provider.calls.length, 1, 'No model call to choose a search argument');
-        const payload = provider.calls[0].payload;
-        assert.equal(payload.tool_choice, 'none');
-        const [request, result] = payload.messages.slice(-2);
-        assert.equal(request.tool_calls[0].function.name, 'search_local_files');
-        assert.equal(request.tool_calls[0].id, result.tool_call_id);
-        assert.ok(result.content.includes(fixture.file));
+        await until(() => assistantHas(chat, 'План-АРКТИКА-635'), 'Verified search path displayed');
+        assert.equal(provider.calls.length, 0, 'No model call to guess or rewrite local paths');
         const id = await chat.evaluate(`localStorage.getItem('vera_active_session_id')`);
-        assert.ok(savedMessages(app.directory, id).at(-1).content.includes(fixture.file));
+        const first=savedMessages(app.directory,id).at(-1);
+        assert.ok(first.content.includes(fixture.file));
+        assert.equal(JSON.parse(first.metadata_json).tool_receipts[0].name,'search_local_files');
+        assert.equal(JSON.parse(first.metadata_json).tool_receipts[0].outcome,'ok');
 
         await fs.writeFile(path.join(fixture.workspace, path.basename(fixture.file)), 'Duplicate within workspace');
         await send(chat, 'Найди файл «План-АРКТИКА-635.txt».');
         await until(() => assistantHas(chat, 'несколько совпадений'), 'Duplicate paths requested clarification');
         const last = savedMessages(app.directory, id).at(-1);
         assert.equal(JSON.parse(last.metadata_json).tool_receipts[0].outcome, 'needs_input');
-        assert.equal(provider.calls.length, 1, 'Ambiguity is reported without a model retry');
+        assert.equal(provider.calls.length, 0, 'Ambiguity is reported without any model call');
     } finally {
         await app?.stop();
         await provider.close();
@@ -5313,8 +5313,8 @@ test('Rust turn emits exactly one mini emotional reaction to the real widget', {
 
 
 for (const language of ['ru', 'en']) {
-    test('Magnifier follows real web tools in the mini: '+language, {timeout: 75000}, async () => {
-        let gate, release, gatePath;
+    test('Magnifier follows real web and local file tools in the mini: '+language, {timeout: 75000}, async () => {
+        let gate, release, gatePath, scope;
         const hold = path => { gatePath = path; gate = new Promise(done => { release = done; }); };
         const fixture = await webFixture(call => call.path === gatePath ? gate : undefined);
         const model = await mockProvider(({response}) => {
@@ -5329,6 +5329,10 @@ for (const language of ['ru', 'en']) {
                 const file=path.join(dataPath(dir),'config.json');
                 const config=JSON.parse(await fs.readFile(file,'utf8'));
                 config.interface={language};
+                scope=path.join(dir,'sample-files');
+                await fs.mkdir(scope,{recursive:true});
+                await fs.writeFile(path.join(scope,'Lighthouse-42.txt'),'Synthetic fixture.');
+                config.discovery={file_roots:[scope]};
                 config.web_search={allowed_domains:['docs.example.test'],max_sources:1,page_timeout_sec:12};
                 await fs.writeFile(file,JSON.stringify(config));
             }, fixture.origin);
@@ -5339,9 +5343,31 @@ for (const language of ['ru', 'en']) {
             const sprite='getComputedStyle(document.querySelector(".mini-sprite")).backgroundImage';
             const pose=()=>widget.evaluate(root+'?.dataset.pose');
             await until(()=>widget.evaluate(root+'?.dataset.paused === "false"'),'Visible real floating widget');
-            await widget.evaluate('window.seenSearch=false; new MutationObserver(()=>{if('+root+'.dataset.pose==="searching")window.seenSearch=true}).observe('+root+',{attributes:true,attributeFilter:["data-pose"]});true');
+            await widget.evaluate('window.seenSearch=false; new MutationObserver(()=>{if(["searching","searchingFiles"].includes('+root+'.dataset.pose))window.seenSearch=true}).observe('+root+',{attributes:true,attributeFilter:["data-pose"]});true');
             const local=await nextAnswer(app,chat,language==='ru'?'Назови синоним слова «лупа».':'Give a synonym for magnifying glass.');
-            assert.equal(await widget.evaluate('window.seenSearch'),false,'Ordinary local conversation never searches');
+            // Reading a directory for the file panel is not an agent search.
+            await chat.evaluate('localStorage.setItem("vera_workspace_directory",'+JSON.stringify(scope)+');window.dispatchEvent(new Event("vera-workspace-directory-changed"));');
+            await chat.evaluate('window.veraDesktop.invoke("workspace-list-directory",'+JSON.stringify(scope)+').then(items=>items.length)');
+            assert.equal(await widget.evaluate('window.seenSearch'),false,'Ordinary conversation and directory browsing never search');
+            const readCalls=model.calls.length;
+            const found=await nextAnswer(app,chat,language==='ru'?'Найди файл «Lighthouse-42.txt» на компьютере':'Find file "Lighthouse-42.txt" on my computer',local.id);
+            assert.ok(found.content.includes(path.join(scope,'Lighthouse-42.txt')),found.content);
+            assert.equal(JSON.parse(found.metadata_json).tool_receipts.at(-1).name,'search_local_files');
+            assert.equal(model.calls.length,readCalls,'Deterministic file lookup needs no model round trip');
+            await until(async()=>await pose()==='searchingFiles' && (await widget.evaluate(sprite)).includes('vera-mini-search'),'Cached lookup already returned but approved animation is still visible');
+            const fileLabel=await widget.evaluate('document.querySelector(".mini-button").getAttribute("aria-label")');
+            assert.match(fileLabel,language==='ru'?/ищет файлы/i:/searching files/i);
+            if(process.env.VERA_MINI_SEARCH_SHOTS==='1') {
+                const dest=path.join(repo,'build','local-search-magnifier');
+                await fs.mkdir(dest,{recursive:true});
+                // Save the inspection keyframe, not the initial hand at her side.
+                // This delay is only for optional QA screenshots, not the application.
+                const ms=await widget.evaluate('window.veraDesktop.invoke("widget-state").then(s=>s.fileSearchTailMs||0)');
+                await new Promise(done=>setTimeout(done,Math.max(0,ms-240)));
+                const shot=await widget.command('Page.captureScreenshot',{format:'png'});
+                await fs.writeFile(path.join(dest,'widget-local-search-'+language+'.png'),Buffer.from(shot.data,'base64'));
+            }
+            await until(async()=>await pose()==='idle','Fast local search settles without a new event or polling',2500);
             hold('/search.brave.com/search');
             const lookup=language==='ru'?'Найди в интернете Северный маяк.':'Search the web for Northern lighthouse.';
             await send(chat,lookup);
@@ -5376,3 +5402,213 @@ for (const language of ['ru', 'en']) {
         } finally { release?.(); await app?.stop(); await model.close(); await fixture.close(); }
     });
 }
+
+test('Rust WebView2 memory snapshot invalidates same-length edits and damaged storage', { timeout: 95000 }, async () => {
+    const fixture=await mockProvider(({response})=>{
+        response.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8'});
+        response.end(Buffer.concat([frame('Синтетический ответ без личных данных.'),Buffer.from('data: [DONE]\n\n')]));
+        return true;
+    });
+    let app;
+    try{
+        app=await appFor(fixture.endpoint,'fixture');
+        const chat=await app.view('chat');
+        const file=path.join(dataPath(app.directory),'memory.json');
+        const first=JSON.stringify({facts:[{text:'Проект комета',pinned:true}]});
+        const second=JSON.stringify({facts:[{text:'Проект планер',pinned:true}]});
+        assert.equal(Buffer.byteLength(first),Buffer.byteLength(second));
+        await fs.writeFile(file,first,'utf8');
+        let last=0;
+        async function expectCurrent(positive,negative){
+            const answer=await nextAnswer(app,chat,'Поболтаем о проектах?',last,12000);last=answer.id;
+            const sys=fixture.calls.at(-1).payload.messages[0].content;
+            if(positive)assert.match(sys,positive);
+            if(negative)assert.doesNotMatch(sys,negative);
+        }
+        await expectCurrent(/Проект комета/iu,/Проект планер/iu);
+        await expectCurrent(/Проект комета/iu,/Проект планер/iu);
+        const stamp=await fs.stat(file);
+        await fs.writeFile(file,second,'utf8');
+        await fs.utimes(file,stamp.atime,stamp.mtime);
+        await expectCurrent(/Проект планер/iu,/Проект комета/iu);
+        const replace=file+'.synthetic-new';
+        await fs.writeFile(replace,first,'utf8');
+        await fs.rename(replace,file);
+        await expectCurrent(/Проект комета/iu,/Проект планер/iu);
+        await fs.writeFile(file,'{damaged','utf8');
+        await expectCurrent(null,/Проект (?:комета|планер)/iu);
+        assert.equal(await fs.readFile(file,'utf8'),'{damaged');
+        await fs.writeFile(file,second,'utf8');
+        await expectCurrent(/Проект планер/iu,/Проект комета/iu);
+        await fs.unlink(file);
+        await expectCurrent(null,/Проект (?:комета|планер)/iu);
+    }finally{await app?.stop();await fixture.close();}
+});
+
+test('Real Qwen retrieves warm memory and same-length replacement in fresh sessions', {
+    timeout: 240000, skip: !process.env.VERA_MEMORY_CACHE_GGUF
+}, async t=>{
+    const weights=path.resolve(process.env.VERA_MEMORY_CACHE_GGUF);
+    const first=JSON.stringify({facts:[{text:'Мой любимый цвет — красный.',pinned:true,category:'preference'}]});
+    const second=JSON.stringify({facts:[{text:'Мой любимый цвет — зелёный.',pinned:true,category:'preference'}]});
+    assert.equal(Buffer.byteLength(first),Buffer.byteLength(second));
+    let app, directory;
+    try{
+        app=await appFor(undefined,undefined,undefined,async root=>{
+            directory=root;
+            const data=dataPath(root);
+            await fs.mkdir(data,{recursive:true});
+            await fs.writeFile(path.join(data,'memory.json'),first);
+            await fs.writeFile(path.join(data,'config.json'),JSON.stringify({
+                model:{path:weights,ctx_size:4096,server_port:0,device:'auto',vision_support:'disabled',
+                    threads:6,threads_batch:6,seed:42,temperature:0.15},
+                audio:{wake_enabled:false},tts:{speak_responses:'off'}
+            }));
+        },undefined,{VERA_SMOKE_VOICE_SOURCE:'missing'});
+        const chat=await app.view('chat');
+        const fresh=async()=> {
+            if(!await chat.evaluate('Boolean(document.querySelector(".session-new-button"))')){
+                await chat.evaluate('document.querySelector("[aria-label=\\"Показать сессии\\"]")?.click()');
+            }
+            await until(()=>chat.evaluate('Boolean(document.querySelector(".session-new-button"))'),'Sidebar ready');
+            await chat.evaluate('document.querySelector(".session-new-button").click()');
+            await until(()=>chat.evaluate('!localStorage.getItem("vera_active_session_id") && !document.querySelector(".vera-workspace-messages .vera-workspace-message-row")'),'New empty session');
+        };
+        const recall=async(pattern,reject)=>{
+            const answer=await nextAnswer(app,chat,'Назови мой любимый цвет одним словом.',0,70000);
+            t.diagnostic('Recall: '+answer.content);
+            assert.match(answer.content,pattern);
+            assert.doesNotMatch(answer.content,reject);
+        };
+        await recall(/красн/iu,/зел[её]н/iu);
+        await fresh();
+        await recall(/красн/iu,/зел[её]н/iu);
+        const file=path.join(dataPath(directory),'memory.json');
+        assert.equal(await fs.readFile(file,'utf8'),first);
+        const stamp=await fs.stat(file);
+        await fs.writeFile(file,second,'utf8');
+        await fs.utimes(file,stamp.atime,stamp.mtime);
+        await fresh();
+        await recall(/зел[её]н/iu,/красн/iu);
+        assert.equal(await fs.readFile(file,'utf8'),second);
+    }finally{await app?.stop();}
+});
+
+test('Rust WebView2 file search ranks names, extensions and paths within authorized roots', {timeout: 180000}, async t=>{
+    const weights=process.env.VERA_FILE_SEARCH_GGUF;
+    const provider=weights?null:await mockProvider(()=>false);
+    let app,scope,global,exact,duplicate,pdf,ru,secret,junction;
+    try{
+        app=await appFor(provider?.endpoint,weights?undefined:'fixture',undefined,async dir=>{
+            scope=path.join(dir,'workspace');
+            global=path.join(dir,'configured-root');
+            const finance=path.join(scope,'Finance','2026');
+            const other=path.join(scope,'Other');
+            const reports=path.join(scope,'Документы');
+            await Promise.all([finance,other,reports,global].map(p=>fs.mkdir(p,{recursive:true})));
+            exact=path.join(finance,'budget-final.xlsx');
+            duplicate=path.join(other,'budget-final.xlsx');
+            pdf=path.join(finance,'overview.pdf');
+            ru=path.join(reports,'Отчёт-май.txt');
+            secret=path.join(global,'only-outside.txt');
+            for(const p of [exact,duplicate,pdf,ru,secret,exact+'.bak'])await fs.writeFile(p,'Synthetic content, never needed for name search.');
+            junction=path.join(scope,'redirected');
+            try{await fs.symlink(global,junction,'junction');}catch(error){
+                if(!['EPERM','EACCES'].includes(error.code))throw error;
+                junction=null;t.diagnostic('OS refused temporary junction creation');
+            }
+            await fs.mkdir(dataPath(dir),{recursive:true});
+            await fs.writeFile(path.join(dataPath(dir),'config.json'),JSON.stringify({
+                interface:{language:'en'},discovery:{file_roots:[global]},audio:{wake_enabled:false},tts:{speak_responses:'off'},
+                ...(weights?{model:{path:path.resolve(weights),ctx_size:4096,server_port:0,device:'auto',vision_support:'disabled',threads:6,threads_batch:6,seed:42}}:{})
+            }));
+        },undefined,{VERA_SMOKE_VOICE_SOURCE:'missing'});
+        const chat=await app.view('chat');
+        await chat.evaluate('localStorage.setItem("vera_workspace_directory",'+JSON.stringify(scope)+');window.dispatchEvent(new Event("vera-workspace-directory-changed"));');
+        let last=0;
+        async function find(prompt,outcome){
+            const answer=await nextAnswer(app,chat,prompt,last,15000);
+            last=answer.id;
+            const receipt=JSON.parse(answer.metadata_json).tool_receipts.at(-1);
+            assert.equal(receipt.name,'search_local_files',answer.content);
+            assert.equal(receipt.outcome,outcome,answer.content);
+            return answer.content;
+        }
+        let result=await find('Find file "Finance/2026/budget-final.xlsx"','ok');
+        assert.ok(result.includes(exact));assert.ok(!result.includes(duplicate));
+        result=await find('Find file "budget-final.xlsx"','needs_input');
+        assert.ok(result.includes(exact)&&result.includes(duplicate));assert.ok(!result.includes('.bak'));
+        result=await find('Найди файл «Finance/2026/budegt-final.xlsx».','ok');
+        assert.ok(result.includes(exact));assert.match(result,/Similar name/iu);
+        result=await find('Find file "otchet-mai.txt"','ok');
+        assert.ok(result.includes(ru));
+        result=await find('Найди файл «отчт-май.txt»','ok');
+        assert.ok(result.includes(ru));
+        result=await find('Find files with extension PDF','ok');
+        assert.ok(result.includes(pdf));assert.ok(!result.includes('budget-final'));
+        result=await find('Find folder "Finance/2026"','ok');
+        assert.ok(result.includes(path.dirname(exact)));
+        result=await find('Find file "only-outside.txt"','error');
+        assert.ok(!result.includes(secret));
+        if(junction)assert.ok(!result.includes(junction));
+        // Removing the selected workspace enables only the configured roots.
+        await chat.evaluate('localStorage.removeItem("vera_workspace_directory");window.dispatchEvent(new Event("vera-workspace-directory-changed"));');
+        result=await find('Find file "only-outside.txt" on my computer','ok');
+        assert.ok(result.includes(secret));
+        if(provider)assert.equal(provider.calls.length,0,'The provider never sees local search query/path data');
+        if(weights&&process.env.VERA_PERF_TRACE==='1')assert.doesNotMatch(app.log(),/event=request_sent\b/u,'No requests sent to real model for deterministic file search');
+    }finally{await app?.stop();await provider?.close();}
+});
+test('Local clock and release search in chat', {timeout: 420000}, async t => {
+    const weights = process.env.VERA_RUST_CHAT_REAL_GGUF;
+    const live = process.env.VERA_RUST_CHAT_LIVE_WEB === '1';
+    const fixture = live ? undefined : await webFixture();
+    const model = weights ? undefined : await mockProvider(({response})=>{
+        response.writeHead(200,{'Content-Type':'text/event-stream'});
+        response.end(Buffer.concat([frame('Видеокарта GeForce RTX 5090 вышла в продажу 30 января 2025 года.'), Buffer.from('data: [DONE]\n\n')]));
+        return true;
+    });
+    let app;
+    try {
+        app = await appFor(model?.endpoint,weights?undefined:'fixture',undefined,async directory=>{
+            const data = dataPath(directory);
+            await fs.mkdir(data,{recursive:true});
+            const config = {audio:{voice_enabled:false},tts:{speak_responses:'off'},web_search:{max_sources:live?3:1,page_timeout_sec:5}};
+            if(weights) config.model={path:path.resolve(weights),ctx_size:8192,server_port:0,vision_support:'disabled',threads:6,threads_batch:6,max_tokens:240};
+            await fs.writeFile(path.join(data,'config.json'),JSON.stringify(config));
+        },fixture?.origin);
+        const chat=await app.view('chat');
+        await until(()=>chat.evaluate(`!!document.querySelector('${micOn}:enabled')`),'ready',150000);
+        let id=0;
+        const ask=async prompt=>{
+            const row=await nextAnswer(app,chat,prompt,id,180000);
+            id=row.id;
+            return row;
+        };
+        const before=new Date();
+        assert.match((await ask('а какой щас год?')).content,new RegExp(String(before.getFullYear())));
+        const day=await ask('какой сейчас день');
+        assert.ok(day.content.includes(before.toLocaleDateString('ru-RU')),day.content);
+        const time=await ask('сколько сейчас времени?');
+        assert.ok([before,new Date()].some(d=>time.content.includes(d.toTimeString().slice(0,5))),time.content);
+        assert.equal(model?.calls.length||0,0);
+        assert.equal(fixture?.calls.length||0,0);
+        const prompts=['когда вышла rtx 5090?'];
+        if (!weights && !live) prompts.push('ну так найди информацию о ней','ну а дата - когда она вышла?', 'найди когда вышла rtx 5090');
+        for(const prompt of prompts){
+            const row=await ask(prompt);
+            const receipts=JSON.parse(row.metadata_json).tool_receipts;
+            t.diagnostic(JSON.stringify({model:weights?path.basename(weights):'fixture',live,receipts,answer:row.content.slice(0,300)}));
+            assert.equal(receipts[0].name,'web_search');
+            assert.equal(receipts[0].outcome,'ok');
+            assert.match(row.content,/источники: https:/);
+            assert.match(row.content,/30 января 2025|January 30,? 2025|30 January 2025|2025-01-30/i);
+        }
+        if(model && !live){
+            assert.equal(fixture.calls.filter(c=>/rtx 5090/i.test(c.query.q)).length,prompts.length);
+            assert.equal(model.calls.length,prompts.length);
+            const system=model.calls[0].payload.messages.find(m=>m.role==='system').content;
+            assert.ok(system.includes(before.toLocaleDateString('sv-SE')),system.slice(-600));
+        }
+    } finally {if(app)await app.stop();await fixture?.close();await model?.close();}
+});

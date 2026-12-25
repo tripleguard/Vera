@@ -142,7 +142,7 @@
 /* Let the approved WebP run only on a visible widget with motion enabled.
    With reduced motion or while hidden the existing static atlas frame is used. */
 @media (prefers-reduced-motion: no-preference) {
-    .vera-widget[data-paused="false"][data-motion="still"][data-pose="searching"] .mini-sprite {
+    .vera-widget[data-paused="false"][data-motion="still"]:is([data-pose="searching"], [data-pose="searchingFiles"]) .mini-sprite {
         animation: none;
         background: url('../assets/vera-mini-search.webp') no-repeat center / 100% 100%;
     }

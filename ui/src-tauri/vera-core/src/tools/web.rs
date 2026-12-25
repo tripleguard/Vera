@@ -8,7 +8,7 @@ pub(crate) use search::{publisher, Passages};
 mod weather;
 
 use crate::{tools::ToolResult, Profile};
-pub(crate) use http::Http;
+pub(crate) use http::{Http,publisher_group};
 use serde_json::{json, Value};
 use std::{path::Path, sync::LazyLock, time::Duration};
 use url::Url;
@@ -57,6 +57,50 @@ pub(crate) struct WebOutput {
     pub evidence: Option<Value>,
     pub(crate) sources: Vec<Url>,
     pub(crate) conflicts: Vec<String>,
+}
+
+pub(crate) struct ReportSearch {
+    http: Http,
+    settings: search::Settings,
+    end: tokio::time::Instant,
+}
+impl ReportSearch {
+    pub(crate) fn new(http: &Http, profile: &Path, deep: bool) -> Result<Self, String> {
+        let config = Profile::read_config(profile)?;
+        Ok(Self {
+            http: http.research(),
+            settings: search::Settings::from_config(&config).for_report(deep),
+            // Two subjects share the existing 16-second query window;
+            // retain another full 16 seconds for the conditional refinement.
+            end: tokio::time::Instant::now()+Duration::from_secs(32),
+        })
+    }
+
+    pub(crate) fn paused(&self) -> bool { self.http.research_paused() }
+
+    async fn one(&self, topic:&str) -> WebOutput {
+        let end = self.end.min(tokio::time::Instant::now()+Duration::from_secs(16));
+        if end<=tokio::time::Instant::now() { return WebOutput::network(http::Error::Timeout); }
+        if let Some(error)=self.http.research_pause_error() { return WebOutput::network(error); }
+        tokio::time::timeout_at(end, search::execute(&self.http,&self.settings,topic)).await
+            .unwrap_or_else(|_|WebOutput::network(http::Error::Timeout))
+    }
+
+    pub(crate) async fn batch(&self, topics:&[String], stop:&std::sync::atomic::AtomicBool) -> Option<Vec<WebOutput>> {
+        use futures_util::future::{select, Either, join_all};
+        use std::sync::atomic::Ordering;
+        // No detached requests. Dropping the joined futures on cancellation
+        // drops HTTP bodies, pending permits, DNS and queued work.
+        let cancelled = async {
+            while !stop.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+        };
+        match select(Box::pin(join_all(topics.iter().take(2).map(|q|self.one(q)))), Box::pin(cancelled)).await {
+            Either::Left((outputs,_)) if !stop.load(Ordering::Acquire) => Some(outputs),
+            _=>None,
+        }
+    }
 }
 
 pub(crate) async fn report_sources(
@@ -248,7 +292,7 @@ impl WebRequest {
                             return WebOutput::direct(ToolResult::error("profile_read", error))
                         }
                     };
-                    search::execute(http, &search::Settings::from_config(&config), &query).await
+                    search::execute(http, &search::Settings::from_config(&config).for_query(&query), &query).await
                 }
                 Self::Page {
                     url: Some(url),

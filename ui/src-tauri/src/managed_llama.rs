@@ -168,6 +168,7 @@ impl ManagedLlama {
     pub fn start(&self) -> Result<(), String> {
         let mut owned = self.owned.lock().unwrap();
         let mut devices = None;
+        vera_core::perf::mark("probe_start", 0, None);
         loop {
             let engine = *self.engine.lock().unwrap();
             let kind = match engine {
@@ -190,7 +191,9 @@ impl ManagedLlama {
             *self.engine.lock().unwrap() = engine.fallback().unwrap();
             devices = None;
         }
+        vera_core::perf::mark("probe_end", 0, None);
         let (layers, compact_reserve) = self.placement(devices.as_deref());
+        vera_core::perf::mark(if layers.is_some() {"fit_hit"} else {"fit_auto"}, 0, layers.map(|v| v as usize));
         // Keep the ephemeral port reserved through the device probe.
         let reservation = self
             .reservation
@@ -228,6 +231,10 @@ impl ManagedLlama {
 
     fn launch_with_fallback(&self, layers: Option<u32>, compact: bool) -> Result<Process, String> {
         let mut result = self.launch_process(layers, compact);
+        if result.is_err() && layers.is_some() {
+            self.forget_fit(compact);
+            result = self.launch_process(None, false);
+        }
         while result.is_err() && self.fallback() {
             result = self.launch_process(None, false);
         }
@@ -330,6 +337,7 @@ impl ManagedLlama {
             let _ = child.wait();
             return Err(format!("Не удалось привязать llama-server к Vera: {error}"));
         }
+        vera_core::perf::mark("server_spawned", 0, None);
         let stderr = child.stderr.take().unwrap();
         let process = Process {
             cached: layers.is_some(),
@@ -369,8 +377,9 @@ impl ManagedLlama {
         {
             return Ok(false);
         }
+        let compact = owned.as_ref().is_some_and(|p| p.compact_reserve);
         drop(owned.take());
-        let _ = fs::remove_file(self.fit_file());
+        self.forget_fit(compact);
         *owned = Some(self.launch_process(None, false)?);
         Ok(true)
     }
@@ -386,6 +395,7 @@ impl ManagedLlama {
     }
 
     pub fn model_ready(&self) {
+        vera_core::perf::mark("model_ready", 0, None);
         let exe = self.exe().to_owned();
         let profile = if self.cuda.as_ref() == Some(&exe) {
             crate::runtime_install::cuda_profile(&self.profile)

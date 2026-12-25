@@ -27,3 +27,8 @@ Use **`/compact`** or **`/сжать`** (the legacy **`/сжать-контек�
 - Source messages are immutable. Checkpoints use a separate SQLite table with version, metrics and coverage; activation checks the expected folder, epoch and prior version in a transaction **after** generation. No tools are offered to the summarizer, hidden reasoning is excluded, and original quotes are read only inside the current epoch.
 - A known, loopback llama.cpp server receives a source-ID grammar and a no-thinking template on checkpoint requests only. Generic local servers do not receive those options. A rejected grammar, or an external server returning no final text before the output limit, permits at most one more bounded, tool-free attempt; there is never a generation loop. The UI distinguishes an unsuccessful checkpoint from a saved one.
 - There is no auto-compaction threshold or additional model. QoS and summary quality on individual local GGUFs require a separate real-hardware run; a mock demonstrates protocol correctness, not model quality.
+
+
+### Затраты чтения обычного контекста
+
+Обычное чтение пары user/assistant извлекает текст и идентификатор задачи, не разбирая квитанции инструментов, которые не включаются в этот запрос. Сжатие продолжает извлекать и проверять записанные квитанции для фактических исходов действий. Индикатор состояния использует checkpoint из той же выборки, что и оценка заполненности. Формат истории и правила сохранения/отката не изменены.

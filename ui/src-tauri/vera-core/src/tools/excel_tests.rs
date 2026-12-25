@@ -13,6 +13,17 @@ fn transformed(s:&str,cs:&[&Change])->Res<String>{let mut o=vec![];xml::patch_sh
  let i=s.find("</worksheet>").unwrap();s.insert_str(i,r#"<mergeCells><mergeCell ref="B1:C1"/></mergeCells>"#);assert_eq!(transformed(&s,&[&a]),Err(COMPLEX));
  for formula in ["HYPERLINK(\"https://invalid\")","WEBSERVICE(A1)","[book]Sheet1!A2","cmd|'...'!A1","XFE1","=SUM(A1:Z1","A1048577"]{assert!(xml::cell_body(&json!({"formula":formula})).is_err(),"{formula}");}
 }
+#[test]fn explicit_rectangles_must_match_values(){
+    let sheet=format!(r#"<worksheet xmlns="{SHEET}"><sheetData/></worksheet>"#);
+    let valid=change("One","C4:C6",json!([[9],[11],[8]]));
+    assert!(transformed(&sheet,&[&valid]).unwrap().contains("C6"));
+    let invalid=change("One","C4:C6",json!([[9,11,8]]));
+    assert_eq!(transformed(&sheet,&[&invalid]),Err("shape"));
+}
+#[test]fn product_codes_are_cell_data_not_programming(){
+    for text in ["В Budget.xlsx запиши в B2 текстовый код 007","Update the product code in Budget.xlsx cell A1"]{assert_eq!(intent(text).unwrap().mode,"edit");}
+    for text in ["Напиши код, чтобы обновить Budget.xlsx","Write code to edit Budget.xlsx"]{assert!(intent(text).is_none());}
+}
 #[test]fn explicit_intent_only(){for t in ["Не меняй мой файл Data.xlsx","Write a script to edit Data.xlsx","Объясни, как создать таблицу Excel","Explain Excel formulas","Say \"update Workbook.xlsx\""]{assert!(intent(t).is_none(),"{t}")}assert_eq!(intent("Update B2 in «Quarterly plan.xlsx»").unwrap().named.as_deref(),Some("Quarterly plan.xlsx"));assert_eq!(intent("Создай Excel-книгу QA.xlsx с двумя листами").unwrap().mode,"create");}
 #[cfg(windows)]#[test]fn transactions_preserve_other_parts_and_atomic_failures(){
  let d=tempfile::tempdir().unwrap();let root=d.path();let stop=AtomicBool::new(false);let lang=Language::En;let p=root.join("Book.xlsx");

@@ -19,8 +19,8 @@ const ARG:&str="args";
 const SHEET:&str="http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 pub(crate) const NAME:&str="excel_workbook";
 pub(crate) fn definition()->Value {
-    let val=json!({"anyOf":[{"type":"string"},{"type":"number"},{"type":"boolean"},{"type":"null"},{"type":"object","properties":{"formula":{"type":"string"}},"required":["formula"],"additionalProperties":false}]});
-    json!({"type":"function","function":{"name":NAME,"description":"Create or edit a local XLSX in one transaction. Each change writes a rectangular grid from an A1 address. All sheet names in create become new sheets; in edit add_sheet:true explicitly creates a sheet. start:append adds below the last row. Strings are literal; use {formula:\"SUM(B2:B4)\"} for local formulas.","parameters":{"type":"object","properties":{"mode":{"type":"string","enum":["create","edit","inspect"]},"path":{"type":"string","description":"Workbook filename in current workspace, including .xlsx"},"changes":{"type":"array","items":{"type":"object","properties":{"sheet":{"type":"string"},"start":{"type":"string","description":"A1 address or append"},"values":{"type":"array","items":{"type":"array","items":val}},"add_sheet":{"type":"boolean"}},"required":["sheet","start","values"],"additionalProperties":false}}},"required":["mode","path"],"additionalProperties":false}}})
+    let val=json!({"anyOf":[{"type":"number"},{"type":"string"},{"type":"boolean"},{"type":"null"},{"type":"object","properties":{"formula":{"type":"string"}},"required":["formula"],"additionalProperties":false}]});
+    json!({"type":"function","function":{"name":NAME,"description":"Create or edit a local XLSX in one transaction. Each change writes a rectangular grid from an A1 address. All sheet names in create become new sheets; in edit add_sheet:true explicitly creates a sheet. start:append adds below the last row. Use JSON numbers for quantities; quoted numbers are TEXT. Use {formula:\"SUM(B2:B4)\"} for formulas, not for requested literal text.","parameters":{"type":"object","properties":{"mode":{"type":"string","enum":["create","edit","inspect"]},"path":{"type":"string","description":"Workbook filename in current workspace, including .xlsx"},"changes":{"type":"array","items":{"type":"object","properties":{"sheet":{"type":"string"},"start":{"type":"string","description":"A1 address or append"},"values":{"type":"array","description":"Rows of typed cells. Example: [[3, \"West\", \"007\", true, null]]. The first cell is numeric; the third is an identifier kept as text. Never quote a numeric value unless the user wants text.","items":{"type":"array","items":val}},"add_sheet":{"type":"boolean"}},"required":["sheet","start","values"],"additionalProperties":false}}},"required":["mode","path"],"additionalProperties":false}}})
 }
 #[derive(Clone,Debug)]
 pub(crate) struct Intent{pub mode:&'static str,pub named:Option<String>}
@@ -31,8 +31,16 @@ pub(crate) fn intent(text:&str)->Option<Intent>{
     if names.next().is_some(){return None}
     let words=super::words_outside_quotes(text);
     let has=|list:&[&str]|words.iter().any(|w|list.contains(&w.as_str()));
-    if (named.is_none()&&!has(&["xlsx","excel","эксель","spreadsheet","workbook","таблицу","таблицы","таблице","электронную"]))||
-      has(&["code","script","macro","python","код","скрипт","макрос","пример","example","function","функцию","don't","not","не","never","расскажи","explain","объясни","можно"]) {return None}
+    // “Product code” is spreadsheet data; “write code to edit a workbook” is not an edit request.
+    let programming_code=words.iter().enumerate().any(|(i,w)|{
+        if !matches!(w.as_str(),"код"|"code"){return false}
+        let before=i.checked_sub(1).and_then(|j|words.get(j)).map(String::as_str);
+        let after=words.get(i+1).map(String::as_str);
+        !(matches!(before,Some("текстовый"|"товарный"|"почтовый"|"product"|"text"|"postal"|"item"|"customer"|"sku"))
+          || matches!(after,Some("товара"|"клиента"|"продукта")))
+    });
+    if programming_code || (named.is_none()&&!has(&["xlsx","excel","эксель","spreadsheet","workbook","таблицу","таблицы","таблице","электронную"]))||
+      has(&["script","macro","python","скрипт","макрос","пример","example","function","функцию","don't","not","не","never","расскажи","explain","объясни","можно"]) {return None}
     if words.iter().take(3).any(|s|matches!(s.as_str(),"как"|"how"))||has(&["markdown","html","sql","csv","postgres","бд","чате","чат","chat","программа","программу"]) {return None}
     let edit=has(&["измени","изменить","исправь","отредактируй","обнови","поменяй","замени","добавь","дополни","вставь","заполни","установи","edit","update","set","append","change","replace","fill","add","insert","modify","put","измени́","запиши"]);
     let create=has(&["создай","создать","создайте","сделай","составь","подготовь","сформируй","сгенерируй","create","make","generate","build","prepare"]);
@@ -54,6 +62,10 @@ fn error(code:&'static str,lang:Language)->ToolResult{
  CONFLICT=>("Книга изменилась или занята. Не стала перезаписывать файл.","Workbook changed or is in use. No changes were saved."),
  COMPLEX=>("Для этой структуры книги безопасная правка не поддерживается. Оригинал не изменён.","This workbook structure cannot be edited safely. The original is unchanged."),
  LIMIT=>("Превышен лимит размера книги или пакета изменений.","Workbook or change set exceeds the supported size limit."),
+ "missing_sheet"=>("Такого листа нет. Для нового листа явно укажите, что его нужно создать. Ничего не записано.","Worksheet not found. Specify that a new sheet should be created. No changes were saved."),
+ "existing_sheet"=>("Лист уже существует. Для него нужна правка, а не повторное создание. Ничего не записано.","The worksheet already exists. Edit it rather than creating it again. No changes were saved."),
+ "shape"=>("Размер указанного диапазона не совпал с прямоугольной таблицей значений. Ничего не записано.","The range must match the rectangular grid of values. No changes were saved."),
+ "overlap"=>("Пересекающиеся правки задают одну ячейку дважды. Ничего не записано.","Overlapping edits assign the same cell twice. No changes were saved."),
  RANGE=>("Проверьте лист, диапазон ячеек и формулы. Ничего не записано.","Check worksheet names, cell ranges and formulas. No changes were saved."),
  INVALID=>("Некорректная или неподдерживаемая книга XLSX.","Invalid or unsupported XLSX workbook."),
  IO=>("Не удалось безопасно прочитать или сохранить книгу.","Could not safely read or save the workbook."),
@@ -76,17 +88,25 @@ pub(crate) fn snapshot(root:&Path,intent:&Intent,lang:Language)->Result<Snapshot
 pub(crate) fn execute(root:&Path,request:&Intent,version:Option<&Version>,args:Value,lang:Language,stop:&AtomicBool)->ToolResult{
  static WRITER:std::sync::Mutex<()>=std::sync::Mutex::new(());
  let result=(||{let _worker=WRITER.try_lock().map_err(|_|CONFLICT)?;let a:Args=serde_json::from_value(args).map_err(|_|ARG)?;
+ #[cfg(feature="web-fixtures")]
+ if std::env::var_os("VERA_EXCEL_QA_LAYOUT").is_some(){
+   let layout=a.changes.iter().take(12).map(|c| {
+      let start=if c.start.len()<=16&&c.start.bytes().all(|b|b.is_ascii_alphanumeric()||b==b':'||b==b'$'){c.start.as_str()}else{"invalid"};
+      (start,c.add_sheet,c.values.len(),c.values.iter().take(6).map(Vec::len).collect::<Vec<_>>())
+   }).collect::<Vec<_>>();
+   eprintln!("excel_layout {:?}: {:?}",a.mode,layout); // No cell content, formulas, filenames or sheet names.
+ }
  let n=name(&a.path)?;if a.mode!=request.mode||request.named.as_ref().is_some_and(|v|!local_path::same_path(v,n)) {return Err(ARG)}
  let dir=local_path::pin_directory_tree(root).map_err(|_|IO)?;let path=root.join(n);if local_path::local_path(path.to_str().ok_or("name")?).is_none(){return Err("name")}
  if a.mode=="inspect"{let s=snapshot(root,request,lang).map_err(|_|INVALID)?;return Ok(ToolResult::ok(format!("{}: {}",lang.pick("Листы","Worksheets"),s.hint)))}
  if a.changes.is_empty()||a.changes.len()>64{return Err(ARG)}
- let mut cell_count=0;for c in &a.changes{xml::sheet_name(&c.sheet)?;if c.values.len()>2048{return Err(LIMIT)} let w=c.values.first().map_or(0,Vec::len);if (w==0 && !(c.values.is_empty()&&(a.mode=="create"||c.add_sheet)))||w>256||c.values.iter().any(|r|r.len()!=w){return Err(RANGE)}cell_count+=w*c.values.len();if cell_count>4096{return Err(LIMIT)}for v in c.values.iter().flatten(){xml::cell_body(v)?;} }
+ let mut cell_count=0;for c in &a.changes{xml::sheet_name(&c.sheet)?;if c.values.len()>2048{return Err(LIMIT)} let w=c.values.first().map_or(0,Vec::len);if (w==0 && !(c.values.is_empty()&&(a.mode=="create"||c.add_sheet)))||w>256||c.values.iter().any(|r|r.len()!=w){return Err("shape")}cell_count+=w*c.values.len();if cell_count>4096{return Err(LIMIT)}for v in c.values.iter().flatten(){xml::cell_body(v)?;} }
  let create=a.mode=="create";if create&&path.try_exists().map_err(|_|IO)?{return Err("exists")}
  let mut source=if create{None}else{Some(open(root,n)?)};
  if let Some(z)=source.as_mut(){if version!=Some(&book::version(z)?){return Err(CONFLICT)}}
  let mut b=if let Some(z)=source.as_mut(){book::Book::load(z)?}else{book::Book::fresh()?};
  let mut pending:BTreeMap<String,Vec<&Change>>=BTreeMap::new();let mut added=HashSet::new();
- for c in &a.changes{let part=match b.lookup(&c.sheet){ Some(p)=>{if !create&&c.add_sheet&&!added.contains(&c.sheet){return Err(RANGE)}p.to_owned()},None if create||c.add_sheet=>{let part=b.add(&c.sheet,source.as_ref())?;added.insert(c.sheet.clone());part},_=>return Err(RANGE)};pending.entry(part).or_default().push(c);}
+ for c in &a.changes{let part=match b.lookup(&c.sheet){ Some(p)=>{if !create&&c.add_sheet&&!added.contains(&c.sheet){return Err("existing_sheet")}p.to_owned()},None if create||c.add_sheet=>{let part=b.add(&c.sheet,source.as_ref())?;added.insert(c.sheet.clone());part},_=>return Err("missing_sheet")};pending.entry(part).or_default().push(c);}
  let mut temp=tempfile::NamedTempFile::new_in(root).map_err(|_|IO)?;
  {let mut out=ZipWriter::new(temp.as_file_mut());let opts=SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
  let mut parts=b.output(create)?; let original=source.as_mut();

@@ -186,6 +186,7 @@ impl History {
         max: i64,
         asc: bool,
         char_cap: usize,
+        include_receipts: bool,
         mut visit: impl FnMut(Pair) -> bool,
     ) -> Result<(), String> {
         if min > max {
@@ -194,11 +195,17 @@ impl History {
         let mut cursor = if asc { min } else { max };
         let mut pending: Option<Entry> = None;
         // SQL page size only. Rows are stepped individually and not retained past the input budget.
+        // Ordinary context only needs text and the task identity to pair complete turns.
+        // Leave receipt extraction/formatting to the compaction source pass.
+        let receipt_column = if include_receipts {
+            "CASE WHEN length(metadata_json)<=65536 AND json_valid(metadata_json) THEN json_extract(metadata_json,'$.tool_receipts') END"
+        } else { "NULL" };
+        let direction = if asc { "ASC" } else { "DESC" };
         let sql=format!("SELECT id,role,substr(content,1,?4),length(content)<=?4,
     CASE WHEN length(metadata_json)<=65536 AND json_valid(metadata_json) THEN json_extract(metadata_json,'$.task_id') END,
-    CASE WHEN length(metadata_json)<=65536 AND json_valid(metadata_json) THEN json_extract(metadata_json,'$.tool_receipts') END
+    {receipt_column}
     FROM messages WHERE session_id=?1 AND id BETWEEN ?2 AND ?3 AND role IN ('user','assistant')
-    ORDER BY id {} LIMIT 32",if asc{"ASC"}else{"DESC"});
+    ORDER BY id {direction} LIMIT 32");
         loop {
             let mut stmt = self.db.prepare_cached(&sql).map_err(err)?;
             let mut rows = stmt
@@ -289,19 +296,19 @@ impl History {
     ) -> Result<(Vec<(Role, String)>, View), String> {
         let cp = self.checkpoint_for(session, scope)?;
         let rewound=self.db.query_row("SELECT EXISTS(SELECT 1 FROM session_rewinds WHERE session_id=? AND new_epoch=? AND status='committed')",params![session,scope.epoch],|r|r.get(0)).map_err(err)?;
+        let lo = cp.as_ref().map_or(scope.since, |s| s.covers_through_id + 1);
         let mut view = View {
             rewound,
             epoch: scope.epoch.clone(),
-            prior: false,
+            prior: cp.is_some(),
             established: false,
             omitted: false,
             pins: Vec::new(),
-            checkpoint: cp.clone(),
+            checkpoint: cp,
         };
         let mut pairs = Vec::new();
         let mut used = 0;
-        let lo = cp.as_ref().map_or(scope.since, |s| s.covers_through_id + 1);
-        view.prior = cp.is_some();
+        // The checkpoint is already in the returned view; do not read it again.
         // Stable routing signal independent of how much history fits into this request.
         view.established=self.db.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE session_id=?1 AND id>=?2 AND id<?3 AND role='assistant' LIMIT 1 OFFSET 2)",params![session,scope.since,current],|r|r.get(0)).map_err(err)?;
         let mut pin=self.db.prepare_cached("SELECT message_id,quote FROM context_constraints WHERE session_id=?1 AND epoch=?2 AND message_id>=?3 AND message_id<?4 ORDER BY message_id DESC").map_err(err)?;
@@ -329,6 +336,7 @@ impl History {
             current.saturating_sub(1),
             false,
             window.saturating_mul(4) + 1,
+            false,
             |Pair(u, a)| {
                 view.prior = true;
                 used += self.cached_cost(&u) + self.cached_cost(&a) + 12;
@@ -374,6 +382,7 @@ impl History {
             high,
             false,
             window.saturating_mul(4) + 1,
+            false,
             |Pair(u, a)| {
                 first_tail = Some(u.id);
                 left =
@@ -398,7 +407,7 @@ impl History {
         // At most one quiet generation per manual press, bounded by the current model slot.
         let mut rows = Vec::new();
         let mut partial = false;
-        self.visit_pairs(session, lo, last, true, window.saturating_mul(4) + 1, |p| {
+        self.visit_pairs(session, lo, last, true, window.saturating_mul(4) + 1, true, |p| {
             let block = format!(
                 "#{} USER {}\n#{} ASSISTANT {}\n",
                 p.0.id,
@@ -652,4 +661,81 @@ pub(crate) fn validated(cut: &Cut, raw: &str) -> Result<Vec<Item>, String> {
         }
     }
     Ok(out)
+}
+
+
+#[cfg(test)]
+mod hot_path_tests {
+    use super::*;
+    use crate::{history::SessionAction, profile::Profile, tools::ToolReceipt};
+    use std::{hint::black_box,time::{Duration,Instant}};
+
+    fn fixture(path:&Path, turns: usize, receipts: usize) -> (History,String,Scope) {
+        let mut history=History::open(Profile::open(path).unwrap(),None).unwrap();
+        let session=history.session_action(SessionAction::Create, |_|None).unwrap()["session"]["id"].as_str().unwrap().to_owned();
+        let scope=history.enter(&session,None).unwrap();
+        let entries:Vec<_>=(0..receipts).map(|i|ToolReceipt{
+            id:format!("synthetic-{i}"),name:format!("tool_{i}"),outcome:"ok".into(),error_code:None,
+        }).collect();
+        for n in 0..turns {
+            let task=format!("turn-{n}");
+            history.append_user(&session,&task,&format!("User synthetic request {n}"),None,true).unwrap();
+            history.append_with_tools(&session,&task,Role::Assistant,&format!("Assistant synthetic response {n}"),&entries).unwrap();
+        }
+        (history,session,scope)
+    }
+
+    #[test]
+    fn plain_history_does_not_extract_receipts_but_compaction_still_does() {
+        let dir=tempfile::tempdir().unwrap();
+        let (history,session,scope)=fixture(dir.path(),48,5);
+        let collect=|receipts:bool| {
+            let mut rows=Vec::new();
+            history.visit_pairs(&session,0,i64::MAX,false,32768,receipts,|Pair(u,a)|{
+                assert!(u.complete&&a.complete&&u.task==a.task);
+                if receipts {assert_eq!(a.receipts.len(),5);}
+                else {assert!(u.receipts.is_empty()&&a.receipts.is_empty());}
+                rows.push((u.id,u.text,a.id,a.text)); true
+            }).unwrap();
+            rows
+        };
+        let legacy=collect(true);
+        assert_eq!(legacy,collect(false));
+        assert_eq!(legacy.len(),48);
+        let (raw,view)=history.raw_context(&session,&scope,i64::MAX,"Next synthetic request",8192).unwrap();
+        assert_eq!(raw.len(),97);
+        assert!(view.prior&&!view.omitted);
+        let cut=history.cut(&session,scope,&ModelSettings::default(),8192).unwrap().unwrap();
+        assert!(cut.rows.iter().all(|p|p.1.receipts.len()==5));
+        let id=cut.rows[0].0.id;
+        let quote=cut.rows[0].0.text.clone();
+        let items=validated(&cut,&json!({"items":[{"kind":"goal","id":id,"quote":quote}]}).to_string()).unwrap();
+        assert!(items.iter().any(|i|i.kind=="recorded_tool_outcome"&&i.quote=="tool_0: ok"));
+    }
+
+    #[test]
+    #[ignore="CPU microbenchmark; run explicitly with --ignored --nocapture"]
+    fn benchmark_receipt_projection() {
+        for turns in [48,1000] {
+            let dir=tempfile::tempdir().unwrap();
+            let (history,session,_)=fixture(dir.path(),turns,32);
+            let run=|include:bool|{
+                let mut count=0;
+                let start=Instant::now();
+                history.visit_pairs(&session,0,i64::MAX,false,32768,include,|p|{
+                    count+=1;black_box(p);count<48
+                }).unwrap();
+                (start.elapsed(),count)
+            };
+            for _ in 0..5 {assert_eq!(run(true).1,run(false).1);}
+            let mut before:Vec<Duration>=vec![]; let mut after=vec![];
+            for n in 0..40 {
+                if n%2==0{before.push(run(true).0);after.push(run(false).0);}
+                else{after.push(run(false).0);before.push(run(true).0);}
+            }
+            before.sort();after.sort();
+            println!("history turns={turns} visited=48 receipts_per_answer=32 baseline_median_us={} baseline_p95_us={} optimized_median_us={} optimized_p95_us={}",
+                before[20].as_micros(),before[37].as_micros(),after[20].as_micros(),after[37].as_micros());
+        }
+    }
 }

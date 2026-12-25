@@ -66,6 +66,8 @@ struct Preferences {
     widget_seated: bool,
     #[serde(skip_serializing_if="Option::is_none")]
     widget_floating_home: Option<[i32; 2]>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    widget_seat_anchor: Option<seated::Anchor>,
 }
 
 impl Default for Preferences {
@@ -75,6 +77,7 @@ impl Default for Preferences {
             widget_autonomy: true,
             widget_seated: false,
             widget_floating_home: None,
+            widget_seat_anchor: None,
         }
     }
 }
@@ -256,6 +259,7 @@ fn set_widget(app: &AppHandle, visible: bool) -> Result<Value, String> {
         widget.show().map_err(err)?;
     } else if let Some(widget) = app.get_webview_window(WIDGET) {
         widget::stop(&widget, true);
+        seated::hide_handle(&widget);
         widget.hide().map_err(err)?;
     }
     if current.widget_visible != visible {
@@ -710,6 +714,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
 fn main() {
     #[cfg(feature = "rust-chat")]
+    vera_core::perf::mark("app_start", 0, None);
+    #[cfg(feature = "rust-chat")]
     if voice::worker_requested() {
         std::process::exit(voice::worker());
     }
@@ -837,6 +843,7 @@ mod tests {
             widget_autonomy: false,
             widget_seated: true,
             widget_floating_home: Some([10, 20]),
+            widget_seat_anchor: None,
         }
         .save(&profile)
         .unwrap();
@@ -845,6 +852,7 @@ mod tests {
             widget_autonomy: false,
             widget_seated: true,
             widget_floating_home: Some([10, 20]),
+            widget_seat_anchor: None,
         }
         .save(&profile)
         .unwrap();

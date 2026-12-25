@@ -349,6 +349,7 @@ impl Provider {
                 options["response_format"]=serde_json::json!({"type":"json_schema","json_schema":{"name":"vera_checkpoint_sources","strict":true,"schema":schema}});
             }
         }
+        let request = crate::perf::begin();
         let mut response = self
             .http
             .post(base.join("chat/completions").unwrap())
@@ -374,6 +375,14 @@ impl Provider {
         {
             return Err(StreamError::InvalidFrame);
         }
+        let mut first = true;
+        let mut emit = |delta: &str| {
+            if first && !delta.is_empty() {
+                first = false;
+                crate::perf::mark("first_public_delta", request.id, None);
+            }
+            emit(delta)
+        };
         let mut decoder = Sse::new(!tools.is_empty() && tool_choice != "none");
         decoder.guard_answer = budget > 0;
         let mut done = false;
@@ -394,6 +403,9 @@ impl Provider {
             thought(std::mem::take(&mut decoder.reasoning));
         }
         decoder.publish(&mut emit)?;
+        crate::perf::mark("prompt_tokens", request.id, decoder.prompt_tokens);
+        crate::perf::mark("completion_tokens", request.id, decoder.completion_tokens);
+        crate::perf::mark("tool_calls", request.id, Some(calls.len()));
         Ok((calls,decoder.prompt_tokens))
     }
 }
@@ -515,6 +527,7 @@ impl StreamError {
 #[derive(Default)]
 struct Sse {
     prompt_tokens: Option<usize>,
+    completion_tokens: Option<usize>,
     reasoning: String,
     reasoning_bytes: usize,
     reasoning_suffix: String,
@@ -774,6 +787,7 @@ impl Sse {
                 let frame: Frame =
                     serde_json::from_slice(&self.data).map_err(|_| StreamError::InvalidFrame)?;
                 self.data.clear();
+                if let Some(n)=frame.usage.as_ref().and_then(|u|u.get("completion_tokens")).and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()) {self.completion_tokens=Some(n);}
                 if let Some(n)=frame.usage.as_ref().and_then(|u|u.get("prompt_tokens")).and_then(Value::as_u64).and_then(|n|usize::try_from(n).ok()).filter(|n|*n>0) {self.prompt_tokens=Some(n);}
                 if let Some(choice) = frame.choices.into_iter().next() {
                     if self.stopped {

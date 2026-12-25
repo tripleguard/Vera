@@ -6,7 +6,8 @@ use reqwest::{
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    sync::{Arc, OnceLock},
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock, atomic::{AtomicU16, AtomicUsize, Ordering}},
     time::Duration,
 };
 
@@ -15,8 +16,68 @@ const MAX_REDIRECTS: usize = 3;
 #[derive(Default)]
 pub(crate) struct Http {
     client: OnceLock<Option<Client>>,
+    research: Option<ResearchBudget>,
     #[cfg(feature = "web-fixtures")]
     fixture: OnceLock<Url>,
+}
+
+// Applies only within one bounded report stage, including redirects and refinements.
+const RESEARCH_REQUESTS: usize = 32;
+struct ResearchBudget {
+    total: tokio::sync::Semaphore,
+    publishers: Mutex<HashMap<String, Arc<PublisherBudget>>>,
+    issued: AtomicUsize,
+    paused: AtomicU16,
+}
+struct PublisherBudget {
+    serial: Arc<tokio::sync::Semaphore>,
+    next: Mutex<tokio::time::Instant>,
+}
+
+pub(crate) fn publisher_group(host: &str) -> String {
+    let labels: Vec<_> = host.trim_end_matches('.').split('.').collect();
+    let n=if labels.len()>=3 && labels.last().is_some_and(|s|s.len()==2) && matches!(labels[labels.len()-2],"co"|"com"|"org"|"gov"|"ac"){3}else{2};
+    labels[labels.len().saturating_sub(n)..].join(".")
+}
+
+impl ResearchBudget {
+    fn new() -> Self {
+        Self {
+            total: tokio::sync::Semaphore::new(3),
+            publishers: Mutex::new(HashMap::new()),
+            issued: AtomicUsize::new(0),
+            paused: AtomicU16::new(0),
+        }
+    }
+
+    fn pause_error(&self)->Option<Error> {
+        let status=self.paused.load(Ordering::Acquire);
+        (status!=0).then_some(Error::HttpStatus(status))
+    }
+    fn paused(&self) -> bool { self.pause_error().is_some() }
+    async fn acquire(&self, url: &Url) -> Result<(tokio::sync::OwnedSemaphorePermit, tokio::sync::SemaphorePermit<'_>), Error> {
+        let group = publisher_group(url.host_str().unwrap_or_default());
+        let publisher = {
+            let mut store = self.publishers.lock().unwrap();
+            if let Some(error)=self.pause_error() { return Err(error); }
+            if !store.contains_key(&group) && store.len() >= RESEARCH_REQUESTS { return Err(Error::Timeout); }
+            store.entry(group).or_insert_with(|| Arc::new(PublisherBudget {
+                serial: Arc::new(tokio::sync::Semaphore::new(1)),
+                next: Mutex::new(tokio::time::Instant::now())
+            })).clone()
+        };
+        // Always acquire publisher first, so requests waiting on one publisher
+        // cannot occupy every global slot. Both permits live through the body read.
+        // Store the semaphore inside its own Arc to own the permit independently.
+        let serial = publisher.serial.clone().acquire_owned().await.map_err(|_| Error::Network)?;
+        let next = *publisher.next.lock().unwrap();
+        tokio::time::sleep_until(next).await;
+        let global = self.total.acquire().await.map_err(|_| Error::Network)?;
+        if let Some(error)=self.pause_error() { return Err(error); }
+        if self.issued.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n<RESEARCH_REQUESTS).then_some(n+1)).is_err() { return Err(Error::Timeout); }
+        *publisher.next.lock().unwrap() = tokio::time::Instant::now() + Duration::from_millis(100);
+        Ok((serial,global))
+    }
 }
 
 pub(super) struct Response {
@@ -117,6 +178,23 @@ fn url_host(text: &str) -> Option<String> {
 }
 
 impl Http {
+    pub(super) fn research(&self) -> Self {
+        let _ = self.client(); // Keep the existing connection pool even on the first report.
+        Self {
+            client: self.client.clone(),
+            research: Some(ResearchBudget::new()),
+            #[cfg(feature = "web-fixtures")]
+            fixture: self.fixture.clone(),
+        }
+    }
+
+    pub(super) fn research_paused(&self) -> bool {
+        self.research.as_ref().is_some_and(ResearchBudget::paused)
+    }
+    pub(super) fn research_pause_error(&self) -> Option<Error> {
+        self.research.as_ref().and_then(ResearchBudget::pause_error)
+    }
+
     fn client(&self) -> Result<&Client, Error> {
         self.client
             .get_or_init(|| {
@@ -185,6 +263,10 @@ impl Http {
                     return Err(Error::UnsafeUrl);
                 }
                 url.set_fragment(None);
+                let _permits = match &self.research {
+                    Some(budget) => Some(budget.acquire(&url).await?),
+                    None => None,
+                };
                 let mut response = client
                     .get(self.destination(&url))
                     .header(ACCEPT_ENCODING, "identity")
@@ -196,6 +278,11 @@ impl Http {
                     .await
                     .map_err(Error::client)?;
                 let status = response.status();
+                if !status.is_success() && (status.as_u16()==429 || response.headers().contains_key(header::RETRY_AFTER)) {
+                    // Pause conservatively for this report, rather than retrying or
+                    // swapping search engines during a Retry-After window.
+                    if let Some(budget)=&self.research { let _=budget.paused.compare_exchange(0,status.as_u16(),Ordering::AcqRel,Ordering::Acquire); }
+                }
                 if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
                     let location = response
                         .headers()

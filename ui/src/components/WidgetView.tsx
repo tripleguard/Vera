@@ -5,7 +5,7 @@ import { useVeraTheme } from '../services/theme';
 import VeraMini from './VeraMini';
 import SeatedMini, { usePerch } from './SeatedMini';
 
-const poses = { get idle() { return tr("Готова") }, get thinking() { return tr("Думаю") }, get searching() { return tr("Ищет в интернете") }, get listening() { return tr("Слушаю") }, get speaking() { return tr("Говорю") } };
+const poses = { get idle() { return tr("Готова") }, get thinking() { return tr("Думаю") }, get searching() { return tr("Ищет в интернете") }, get searchingFiles() { return tr("Ищет файлы") }, get listening() { return tr("Слушаю") }, get speaking() { return tr("Говорю") } };
 type Pose = keyof typeof poses;
 type NativeMotion = 'still' | 'left' | 'right' | 'jump';
 type LocalMotion = 'still' | 'jump' | 'hop' | 'rest' | 'greet' | 'yawn';
@@ -14,7 +14,7 @@ type ReactionKind = 'puzzled' | 'shy';
 type PendingReaction = { id: string; kind: ReactionKind; expiresAt: number };
 type ActiveReaction = { kind: ReactionKind; serial: number };
 type DragMotion = 'still' | 'left' | 'right';
-type Snapshot = { pose: Pose; deadline: number | null; micActive: boolean; ready: boolean };
+type Snapshot = { pose: Pose; fileSearchTailMs?: number; deadline: number | null; micActive: boolean; ready: boolean };
 const YAWN_AFTER = 50_000;
 const SLEEP_AFTER = 60_000;
 const REACTION_TTL = 20_000;
@@ -116,8 +116,17 @@ export default function WidgetView() {
         const onMotion = (_: unknown, next: NativeMotion) => setNativeMotion(next);
         const onDragMotion = (_: unknown, next: DragMotion) => setDragMotion(next);
         const onAutonomy = (_: unknown, enabled: boolean) => setAutonomy(enabled);
+        let settle: number | undefined;
         const onState = (_: unknown, value: Snapshot | null) => {
-            if (value) setState(value);
+            if (!value) return;
+            window.clearTimeout(settle);
+            // Fast lookups can already be finished when this window receives their events.
+            // Animate the remaining interval without delaying the chat or polling the kernel.
+            const remaining = value.fileSearchTailMs ?? 0;
+            if (value.pose === 'idle' && remaining > 0 && visibleRef.current && !document.hidden) {
+                setState({ ...value, pose: 'searchingFiles' });
+                settle = window.setTimeout(() => setState(value), remaining);
+            } else setState(value);
         };
         const onReaction = (_: unknown, value: unknown) => {
             if (value === null) { clearReaction(); return; }
@@ -138,6 +147,7 @@ export default function WidgetView() {
         desktop?.on('widget-state', onState);
         desktop?.on('widget-reaction', onReaction);
         return () => {
+            window.clearTimeout(settle);
             preference.removeEventListener('change', onPreference);
             document.removeEventListener('visibilitychange', visibility);
             desktop?.removeListener('widget-visibility-changed', onShow);

@@ -75,10 +75,10 @@ impl Discovery {
                     Kind::App,
                     &["приложение ", "программу ", "app ", "application "][..],
                 ),
-                (Kind::File, &["файл ", "file "][..]),
+                (Kind::File, &["файл ", "файлы ", "file ", "files "][..]),
                 (
                     Kind::Folder,
-                    &["папку ", "папка ", "каталог ", "folder ", "directory "][..],
+                    &["папку ", "папка ", "папки ", "каталог ", "каталоги ", "folder ", "folders ", "directory ", "directories "][..],
                 ),
                 (Kind::Alias, &["алиас ", "alias "][..]),
                 (Kind::Site, &["адрес сайта ", "алиас сайта "][..]),
@@ -92,29 +92,52 @@ impl Discovery {
         )
         .unwrap_or(target)
         .trim_start();
-        let name = match target.chars().next().and_then(local_path::end_quote) {
-            Some(end) => target[target.chars().next()?.len_utf8()..]
-                .split_once(end)?
-                .0
-                .trim(),
-            None => target
-                .split_once(". ")
-                .map_or(target, |(name, _)| name)
-                .trim_end_matches(['.', '?', '!', ' ']),
+        let extension = kind == Kind::File && strip_any(target, &["с расширением ", "расширения ", "with extension ", "extension "]).is_some();
+        let target = if extension {
+            strip_any(target, &["с расширением ", "расширения ", "with extension ", "extension "]).unwrap_or(target).trim_start()
+        } else { target };
+        let quoted = target.chars().next().and_then(local_path::end_quote);
+        let (mut name,tail) = match quoted {
+            Some(end) => {
+                let (name,tail)=target[target.chars().next()?.len_utf8()..].split_once(end)?;
+                (name.trim(),tail)
+            }
+            None => {
+                let (name,tail)=target.split_once(". ").unwrap_or((target,""));
+                (name.trim_end_matches(['.', '?', '!', ' ']),tail)
+            }
         };
-        if name.is_empty()
-            || name.len() > 320
-            || name
-                .chars()
-                .any(|ch| ch.is_control() || r#"\/:*?"<>|"#.contains(ch))
-            || !name.chars().any(char::is_alphanumeric)
-        {
+        // A direct lookup must not swallow a requested subsequent read/edit/run.
+        // Leave compound requests to the existing project/tool planner.
+        if matches!(kind,Kind::File|Kind::Folder) &&
+            (!name_lookup_tail(tail) || quoted.is_none() && compound_name_request(name)) {
             return None;
         }
-        Some(Self {
-            kind,
-            query: name.into(),
-        })
+        // A scope suffix is not part of an unquoted filename. It does NOT
+        // change the configured/workspace roots or authorize a wider search.
+        if quoted.is_none() && matches!(kind, Kind::File | Kind::Folder) {
+            for suffix in [" на компьютере", " по компьютеру", " на пк", " on my computer", " on this computer", " on the computer"] {
+                if name.len() > suffix.len() && name.to_lowercase().ends_with(suffix) {
+                    let end = name.len() - suffix.len();
+                    if name.is_char_boundary(end) {name=name[..end].trim_end();}
+                    break;
+                }
+            }
+        }
+        let query = if extension {
+            let ext=name.trim_start_matches('.');
+            if ext.is_empty() || ext.chars().count()>16 || !ext.chars().all(char::is_alphanumeric) {return None;}
+            format!("*.{ext}")
+        } else {name.to_owned()};
+        let valid = if matches!(kind,Kind::File|Kind::Folder) {
+            files::valid_query(&query,kind==Kind::Folder)
+        } else {
+            !query.is_empty() && query.len()<=320 &&
+                !query.chars().any(|ch| ch.is_control() || r#"\/:*?"<>|"#.contains(ch)) &&
+                query.chars().any(char::is_alphanumeric)
+        };
+        if !valid {return None;}
+        Some(Self {kind,query})
     }
 
     pub fn name(&self) -> &'static str {
@@ -171,6 +194,23 @@ impl Discovery {
             }
         }
     }
+}
+
+fn name_lookup_tail(tail:&str)->bool {
+    if tail.trim().is_empty(){return true;}
+    // A qualified name can be followed by directions for presenting its
+    // location, but not a second action. Quoted new operands never count.
+    if tail.chars().any(|c|local_path::end_quote(c).is_some()) || tail.contains(['\\','/']){return false;}
+    let words=super::words_outside_quotes(tail);
+    words.iter().all(|w| matches!(w.as_str(),
+        "и"|"назови"|"укажи"|"покажи"|"напиши"|"выведи"|"сообщи"|"скажи"|"путь"|"пути"|"адрес"|"полный"|"полные"|"точный"|"точные"|"абсолютный"|"абсолютные"|"к"|"файлу"|"файлам"|"папке"|"папкам"|"где"|"находится"|"лежат"|"расположен"|"в"|"на"|"по"|"моем"|"моём"|"компьютере"|"компьютеру"|"пк"|"текущей"|"рабочей"|"каталоге"|"всем"|"всех"|"дискам"|"дисках"|"пожалуйста"|
+        "and"|"show"|"state"|"tell"|"give"|"return"|"print"|"me"|"the"|"full"|"absolute"|"exact"|"path"|"paths"|"to"|"file"|"folder"|"where"|"it"|"is"|"located"|"in"|"on"|"my"|"this"|"computer"|"current"|"workspace"|"all"|"drives"|"please"))
+}
+
+fn compound_name_request(name:&str)->bool {
+    let words=super::words_outside_quotes(name);
+    words.windows(2).any(|p|matches!(p[0].as_str(),"и"|"затем"|"потом"|"and"|"then") &&
+        matches!(p[1].as_str(),"прочитай"|"прочти"|"открой"|"удали"|"измени"|"отредактируй"|"запусти"|"создай"|"отправь"|"скопируй"|"перемести"|"проанализируй"|"сравни"|"read"|"open"|"delete"|"edit"|"run"|"create"|"send"|"copy"|"move"|"analyze"|"compare"))
 }
 
 fn strip_any<'a>(text: &'a str, prefixes: &[&str]) -> Option<&'a str> {
@@ -506,6 +546,14 @@ mod tests {
         assert_eq!(request.name(), "search_local_files");
         assert_eq!(request.query, "Отчёт за июнь.txt");
         assert!(Discovery::parse(r#"Найди файл «D:\work\заметка.txt»."#).is_none());
+        assert_eq!(Discovery::parse(r#"Найди файл «Finance\2026\budget.xlsx»"#).unwrap().query,r"Finance\2026\budget.xlsx");
+        assert_eq!(Discovery::parse("Find files with extension PDF").unwrap().query,"*.PDF");
+        assert_eq!(Discovery::parse("Найди файл отчет.txt на компьютере").unwrap().query,"отчет.txt");
+        assert!(Discovery::parse("Найди файл «отчёт.txt» и прочитай его").is_none());
+        assert!(Discovery::parse("Find file report.txt and open it").is_none());
+        assert!(Discovery::parse("Find file \"report.txt\". Return the full path.").is_some());
+        assert!(Discovery::parse(r#"Find file "..\secret.txt""#).is_none());
+        assert!(Discovery::parse(r#"Find file "\\server\share\secret.txt""#).is_none());
         assert!(Discovery::parse("Напиши код, который найдёт файл отчёт.txt").is_none());
         assert!(Discovery::parse("«Найди файл отчёт.txt»").is_none());
         assert_eq!(

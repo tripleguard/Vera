@@ -375,7 +375,7 @@ impl Kernel {
             // Public research only: include short, clean requested attributes, never the whole task text.
             // A subject-only search can yield broad history while missing the concrete requested values.
             let facets=job.fields().into_iter().filter(|v|v.chars().count()<=48 && v.chars().all(|c|c.is_alphabetic()||c.is_whitespace()||c=='-') && web::public_topic(v)).take(3).collect::<Vec<_>>().join(" ");
-            let mut work:std::collections::VecDeque<String>=queries.iter().map(|q|if facets.is_empty(){q.clone()}else{format!("{q} {facets}")}).collect();
+            let work:Vec<String>=queries.iter().map(|q|if facets.is_empty(){q.clone()}else{format!("{q} {facets}")}).collect();
             let mut visited=std::collections::HashSet::new();
             let mut publishers=std::collections::HashSet::new();
             let mut last_error=None;
@@ -384,11 +384,19 @@ impl Kernel {
             // the turn with a failed intermediate call when the final evidence meets the goal.
             let search_call=self.start_direct_tool("web_search",&serde_json::json!({"query":job.query,"subjects":queries}))?;
             let required=queries.len();
+            let research = match web::ReportSearch::new(&self.web_http,&self.profile_dir,job.long) {
+                Ok(research)=>research,
+                Err(error)=>{
+                    self.tool_finish(&search_call,&crate::tools::ToolResult::error("profile_read",error.clone()))?;
+                    return self.delta(&error);
+                }
+            };
             let mut successes=0;
             let mut read_pass=0;
-            while let Some(query)=work.pop_front() {
+            // Keep the original query order even when the second topic finishes first.
+            let mut results:std::collections::VecDeque<_>=research.batch(&work,&input.stop).await.ok_or(StreamError::Cancelled)?.into();
+            while let Some(found)=results.pop_front() {
                 if input.stop.load(Ordering::Acquire) {return Err(StreamError::Cancelled);}
-                let found=web::report_sources(&self.web_http,&self.profile_dir,&query,job.long).await;
                 let first_pass=read_pass<required;
                 read_pass+=1;
                 if let Some(items)=found.evidence {
@@ -398,9 +406,7 @@ impl Kernel {
                         if !visited.insert(url.as_str().to_owned()) || pages.len()>=8 {continue;}
                         let host=web::publisher(&url).to_ascii_lowercase();
                         // Different product subdomains of one publisher are not independent.
-                        let labels:Vec<_>=host.split('.').collect();
-                        let n=if labels.len()>=3 && labels.last().is_some_and(|s|s.len()==2) && matches!(labels[labels.len()-2],"co"|"com"|"org"|"gov"|"ac"){3}else{2};
-                        let publisher=labels[labels.len().saturating_sub(n)..].join(".");
+                        let publisher=web::publisher_group(&host);
                         publishers.insert(publisher.clone());
                         let number=sources.len()+1;
                         let title=record["title"].as_str().unwrap_or("");
@@ -410,9 +416,9 @@ impl Kernel {
                     }
                     if first_pass && pages.len()>before {successes+=1;}
                 }else{last_error=Some(crate::native_text::tool_text(input.language,"web_search",&found.result).into_owned());}
-                if read_pass==required && minimum>1 && (publishers.len()<minimum || successes<required) {
+                if read_pass==required && minimum>1 && (publishers.len()<minimum || successes<required) && !research.paused() {
                     let qualifier=if en {"official overview facts primary source"} else {"первоисточник официальный обзор характеристики"};
-                    work.push_back(format!("{} {qualifier}",job.query));
+                    results.extend(research.batch(&[format!("{} {qualifier}",job.query)],&input.stop).await.ok_or(StreamError::Cancelled)?);
                 }
             }
             if sources.is_empty() || publishers.len()<minimum {
@@ -509,7 +515,7 @@ impl Kernel {
             let fields=job.fields();
             let structured=fields.len()>=2 && job.research_queries().len()==2 && !job.long && !job.slides && job.online;
             let mut part = if structured {
-                match self.comparison(input,&job,evidence,&pages,&scope,&fields,limit).await? {
+                match self.comparison(input,&job,evidence,&pages,&index,&scope,&fields,limit).await? {
                     Ok(text)=>text,
                     Err(issues)=>return self.delta(&format!("{} {}",input.language.pick("Не удалось подтвердить каждый пункт по его источникам. Файл не отправлен.","Some comparison fields could not be verified against their own sources. The file was not delivered."),issues))
                 }

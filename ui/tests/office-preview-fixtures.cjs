@@ -72,7 +72,8 @@ function editFixture() {
  const header=decl+'<worksheet xmlns="'+sx+'"><sheetData>';
  return zip({
     '[Content_Types].xml':types({'xl/workbook.xml':'spreadsheetml.sheet.main','xl/worksheets/sheet1.xml':'spreadsheetml.worksheet','xl/worksheets/sheet2.xml':'spreadsheetml.worksheet','xl/styles.xml':'spreadsheetml.styles'}),
-    '_rels/.rels':rel([['doc','officeDocument','xl/workbook.xml']]),
+    '_rels/.rels':rel([['doc','officeDocument','xl/workbook.xml'],['extra','customXml','customXml/item1.xml']]),
+    'customXml/item1.xml':decl+'<note xmlns="urn:vera:qa">Preserve this private extension verbatim.</note>',
     'xl/workbook.xml':decl+'<workbook xmlns="'+sx+'" xmlns:r="'+of+'"><sheets><sheet name="Weather" sheetId="1" r:id="weather"/><sheet name="Reference" sheetId="2" r:id="data"/></sheets></workbook>',
     'xl/_rels/workbook.xml.rels':rel([['weather','worksheet','worksheets/sheet1.xml'],['data','worksheet','worksheets/sheet2.xml'],['styles','styles','styles.xml']]),
     'xl/worksheets/sheet1.xml':header+'<row r="1"><c r="A1" s="1"><v>123.45</v></c><c r="B1" t="inlineStr"><is><t>Original</t></is></c><c r="C1" s="1"><f>A1*2</f><v>246.9</v></c></row></sheetData></worksheet>',

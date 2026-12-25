@@ -72,5 +72,3 @@ Tauri capabilities адресуются доверенным webview `chat` и `
   к сети нужен только для loopback в среде с сетевой песочницей. Исключение для
   порта страницы существует только в тестовой desktop-сборке.
 - `npm --prefix ui test` проверяет нативные правила URL и обычные тесты Rust.
-- `python -m pytest tests/test_browser_bridge.py tests/test_context_routing.py -q`
-  проверяет маршрутизацию, типы аргументов, отмену и владельца ответов.

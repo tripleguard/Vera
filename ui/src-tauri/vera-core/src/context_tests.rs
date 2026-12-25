@@ -226,6 +226,26 @@ fn seed(k: &Kernel, session: &str, root: Option<&Path>, n: usize, base: usize) {
     }
 }
 #[test]
+fn context_meter_never_replaces_a_queued_or_running_task_scope() {
+    let fake=Fake::new();
+    let dir=tempfile::tempdir().unwrap();
+    let k=local(dir.path(),&fake);
+    let sid=create(&k);
+    let delivery=dir.path().join("delivery");
+    std::fs::create_dir(&delivery).unwrap();
+    let shown=state(&k,&sid,None);
+    k.submit(req(&sid,"meter-scope","Create a report",Some(&delivery))).unwrap();
+    let expected=state(&k,&sid,Some(&delivery));
+    assert_ne!(shown["epoch"],expected["epoch"]);
+    assert_eq!(state(&k,&sid,None)["epoch"],expected["epoch"],"meter cannot reassign queued task");
+    let turn=k.begin().expect("queued request survives the meter");
+    assert_eq!(state(&k,&sid,None)["epoch"],expected["epoch"],"meter cannot reassign active task");
+    assert_eq!(turn.input.view.epoch,expected["epoch"].as_str().unwrap());
+    k.finish(Err(StreamError::Cancelled));
+    assert_ne!(state(&k,&sid,None)["epoch"],expected["epoch"],"idle workspace switches still take effect");
+}
+
+#[test]
 fn current_occupancy_reconstructs_answer_history_after_restart_without_provider_calls() {
     let fake=Fake::new();
     let dir=tempfile::tempdir().unwrap();
@@ -245,13 +265,13 @@ fn current_occupancy_reconstructs_answer_history_after_restart_without_provider_
         inner.history.append_user(&sid,"tool-only","Ping host",None,true).unwrap();
         inner.history.append_with_tools(&sid,"tool-only",Role::Assistant,&"Synthetic local answer. ".repeat(80),&[]).unwrap();
         let scope=inner.history.scope_now(&sid).unwrap().unwrap();
-        let size=context::session_occupancy(&inner.history,&sid,&scope,&inner.system,&inner.settings,Some(4096),"slot","fixture",None).unwrap();
+        let size=context::session_occupancy(&inner.history,&sid,&scope,&inner.system,&inner.settings,Some(4096),"slot","fixture",None).unwrap().0;
         assert_eq!(size.window,Some(4096));
         assert!(size.used_tokens+size.answer_reserve+size.margin<=4096||size.overflow);
         inner.history.append_user(&sid,"unfinished","Unanswered current request",None,true).unwrap();
-        let active=context::session_occupancy(&inner.history,&sid,&scope,&inner.system,&inner.settings,None,"configured","fixture",Some("unfinished")).unwrap();
+        let active=context::session_occupancy(&inner.history,&sid,&scope,&inner.system,&inner.settings,None,"configured","fixture",Some("unfinished")).unwrap().0;
         assert!(active.parts.current>0);
-        let inactive=context::session_occupancy(&inner.history,&sid,&scope,&inner.system,&inner.settings,None,"configured","fixture",None).unwrap();
+        let inactive=context::session_occupancy(&inner.history,&sid,&scope,&inner.system,&inner.settings,None,"configured","fixture",None).unwrap().0;
         assert_eq!(inactive.parts.current,0);
     }
     let complete=state(&k,&sid,None);

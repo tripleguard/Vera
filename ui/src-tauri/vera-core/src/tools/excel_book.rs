@@ -8,7 +8,7 @@ const WB:&str="xl/workbook.xml";const WR:&str="xl/_rels/workbook.xml.rels";const
 const XLS:&str="application/vnd.openxmlformats-officedocument.spreadsheetml.";
 pub(super) fn open(mut file:File)->Res<ZipArchive<File>>{
  // Bound the central directory before allocating ZIP metadata. No split archives, ZIP64 or executable prefix.
- let total=file.metadata().map_err(|_|IO)?.len();if total<22||total>32<<20{return Err(LIMIT)}
+ let total=file.metadata().map_err(|_|IO)?.len();if total<22{return Err(INVALID)}if total>32<<20{return Err(LIMIT)}
  let len=total.min(65_557) as usize;file.seek(SeekFrom::End(-(len as i64))).map_err(|_|IO)?;
  let mut tail=vec![0;len];file.read_exact(&mut tail).map_err(|_|IO)?;
  let p=(0..=len-22).rev().find(|&p|tail[p..].starts_with(b"PK\x05\x06")&&p+22+u16::from_le_bytes([tail[p+20],tail[p+21]]) as usize==len).ok_or(INVALID)?;

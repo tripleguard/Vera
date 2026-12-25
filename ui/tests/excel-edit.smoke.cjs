@@ -46,8 +46,12 @@ async function provider() {
 async function start(directory,root,model,fileEndpoint) {
     await fs.mkdir(root,{recursive:true});
     const data=dataPath(directory);await fs.mkdir(data,{recursive:true});
+    if(model && process.env.VERA_EXCEL_QA_RUNTIME){
+        // Reuse a known installed runtime in the isolated QA profile; never modify its source.
+        await fs.cp(path.resolve(process.env.VERA_EXCEL_QA_RUNTIME),path.join(data,'llama-runtime'),{recursive:true,filter:s=>path.basename(s)!=='selection.lock'});
+    }
     await fs.writeFile(path.join(data,'config.json'),JSON.stringify({
-        model:model?{path:model,ctx_size:8192,server_port:0,vision_support:'disabled',threads:6,threads_batch:6,max_tokens:650}:{use_external_server:true,external_api_url:fileEndpoint,external_model:'fixture'},
+        model:model?{path:model,ctx_size:8192,server_port:0,vision_support:'disabled',threads:6,threads_batch:6,max_tokens:Number(process.env.VERA_EXCEL_QA_MAX_TOKENS||0),temperature:0.1,seed:42}:{use_external_server:true,external_api_url:fileEndpoint,external_model:'fixture'},
         audio:{voice_enabled:false,wake_enabled:false},tts:{speak_responses:'off'}}));
     const app=await desktop('window.__veraTestRenderer=true;',{directory,args:['--rust-chat'],environment:d=>({VERA_RUST_CHAT_PROFILE:d,...(fileEndpoint?{VERA_RUST_CHAT_URL:fileEndpoint,VERA_RUST_CHAT_MODEL:'fixture'}:{})})});
     try {
@@ -60,7 +64,7 @@ async function ask(chat,d,prompt,timeout=90000) {
     const input='.vera-workspace-composer input[role=combobox], .vera-workspace-composer textarea';
     const rows=()=>readMessages(dataPath(d));
     const last=rows().at(-1)?.id||0;
-    const failState=()=>chat.evaluate('document.querySelector(".vera-workspace-messages")?.textContent?.match(/Задача завершилась с ошибкой[^\n]*|Task failed[^\n]*/g)||[]');
+    const failState=()=>chat.evaluate(String.raw`document.querySelector(".vera-workspace-messages")?.textContent?.match(/Задача завершилась с ошибкой[^\n]*|Task failed[^\n]*/g)||[]`);
     const previousErrorCount=(await failState()).length;
     await chat.evaluate('(()=>{const e=document.querySelector('+q(input)+');e.focus();Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),"value").set.call(e,'+q(prompt)+');e.dispatchEvent(new Event("input",{bubbles:true}));})()');
     await until(()=>chat.evaluate('document.querySelector('+q(input)+')?.value==='+q(prompt)),'Input settled');
@@ -117,26 +121,32 @@ test('Excel create, edit, inspect, scoped atomic writes and actual preview throu
       await fs.writeFile(path.join(dir,'Outside.xlsx'),fixtureBook());
       await fs.writeFile(path.join(root,'Broken.xlsx'),'broken document');
       const outside=await fs.readFile(path.join(dir,'Outside.xlsx'));
+      const inside=editFixture();await fs.writeFile(path.join(root,'Outside.xlsx'),inside);
       const run=async(i)=>{
         const {prompt,args}=operations[i];endpoint.prepare(args);const before=endpoint.calls.length,time=performance.now();
         const r=await ask(chat,dir,prompt);t.diagnostic(JSON.stringify({stage:i,ms:Math.round(performance.now()-time),calls:endpoint.calls.length-before,answer:r.answer,receipts:r.meta.tool_receipts}));
+        if(i===0||i===1){
+          const defs=endpoint.calls[before].tools;assert.deepEqual(defs.map(x=>x.function.name),['excel_workbook']);
+          const p=defs[0].function.parameters;assert.deepEqual(p.properties.mode.enum,[args.mode]);assert.deepEqual(p.properties.path.enum,[args.path]);assert.ok(p.required.includes('changes'));
+        }
         return {r,calls:endpoint.calls.length-before};
       };
       const a=await run(0);assert.ok(ok(a.r));assert.equal(a.calls,1);attachment(a.r,b);await verify(chat,b,'create');await preview(chat,b,tab,['North','South']);
-      const e=await run(1);assert.ok(ok(e.r));assert.equal(e.calls,1);attachment(e.r,b);await verify(chat,b,'edit');await preview(chat,b,tab,['East','West']);
+      const e=await run(1);assert.ok(ok(e.r));assert.equal(e.calls,1);attachment(e.r,b);await verify(chat,b,'edit');await preview(chat,b,tab,['East','West']);await preview(chat,b,tab3,['SUM','12']);
       // A file produced by a different application: update one cell, preserve styles and the second worksheet literally.
       const existing=path.join(root,'Existing.xlsx');await fs.writeFile(existing,editFixture());
-      const untouched=part(existing,'xl/worksheets/sheet2.xml'),styles=part(existing,'xl/styles.xml');
-      endpoint.prepare({mode:'edit',path:'Existing.xlsx',changes:[{sheet:'Weather',start:'B1',values:[['Revised']]}]});
-      const change=await ask(chat,dir,'В Existing.xlsx на листе Weather исправь B1 на Revised.');
+      const untouched=part(existing,'xl/worksheets/sheet2.xml'),styles=part(existing,'xl/styles.xml'),ext=part(existing,'customXml/item1.xml');
+      endpoint.prepare({mode:'edit',path:'Existing.xlsx',changes:[{sheet:'Weather',start:'B1',values:[['Revised'],['007']]}]});
+      const change=await ask(chat,dir,'В Existing.xlsx на листе Weather исправь B1 на Revised и запиши в B2 текстовый код 007.');
       assert.ok(ok(change),change.answer);attachment(change,existing);
       assert.equal(part(existing,'xl/worksheets/sheet2.xml'),untouched,'Unrelated sheet bytes preserved');assert.equal(part(existing,'xl/styles.xml'),styles,'Styles part bytes preserved');
-      const modified=await sheets(chat,existing);assert.equal(modified.Weather.A1,123.45);assert.equal(modified.Weather.B1,'Revised');assert.equal(modified.Weather.C1.formula,'A1*2');
+      assert.equal(part(existing,'customXml/item1.xml'),ext,'Application-specific XML part preserved');
+      const modified=await sheets(chat,existing);assert.equal(modified.Weather.A1,123.45);assert.equal(modified.Weather.B1,'Revised');assert.equal(modified.Weather.B2,'007');assert.equal(modified.Weather.C1.formula,'A1*2');
       const xml=part(existing,'xl/worksheets/sheet1.xml');assert.match(xml,/<c[^>]+r="A1"[^>]+s="1"|<c[^>]+s="1"[^>]+r="A1"/);
       const stable=await fs.readFile(b);
       const i=await run(2);assert.ok(ok(i.r));assert.equal(i.calls,0);assert.equal(i.r.meta.generated_file,undefined);assert.deepEqual(await fs.readFile(b),stable);
-      for(const x of [3,4,5]){const e=await run(x);assert.ok(!ok(e.r));assert.ok(!e.r.meta.generated_file);assert.deepEqual(await fs.readFile(b),stable);}
-      assert.deepEqual(await fs.readFile(path.join(dir,'Outside.xlsx')),outside);assert.equal(await fs.readFile(path.join(root,'Broken.xlsx'),'utf8'),'broken document');
+      for(const x of [3,4,5]){const e=await run(x);assert.ok(!ok(e.r));assert.ok(!e.r.meta.generated_file);if(x===5){assert.equal(e.calls,0);assert.match(e.r.answer,/некорректная|invalid/i);}if(x===4){assert.equal(e.calls,1);assert.equal(e.r.meta.tool_receipts?.at(-1)?.error_code,'name');}assert.deepEqual(await fs.readFile(b),stable);}
+      assert.deepEqual(await fs.readFile(path.join(root,'Outside.xlsx')),inside);assert.deepEqual(await fs.readFile(path.join(dir,'Outside.xlsx')),outside);assert.equal(await fs.readFile(path.join(root,'Broken.xlsx'),'utf8'),'broken document');
       // Restarting the chat session must only reload metadata, not repeat the successful edit.
       const linked=path.join(root,'Linked.xlsx');await fs.writeFile(linked,fixtureBook());const linkBytes=await fs.readFile(linked);
       endpoint.prepare({mode:'edit',path:'Linked.xlsx',changes:[{sheet:'Weather',start:'B1',values:[['Revised']]}]});
@@ -146,7 +156,7 @@ test('Excel create, edit, inspect, scoped atomic writes and actual preview throu
       if(process.env.VERA_EXCEL_QA_OUTPUT){await fs.mkdir(process.env.VERA_EXCEL_QA_OUTPUT,{recursive:true});await fs.copyFile(b,path.join(process.env.VERA_EXCEL_QA_OUTPUT,file));}
     } finally {await app?.stop();await endpoint.close();}
 });
-test('Real Qwen3.5 9B creates and edits Excel workbook',{timeout:480000,skip:!process.env.VERA_EXCEL_QA_GGUF},async t=>{
+test('Real Qwen3.5 9B creates and edits Excel workbook',{timeout:600000,skip:!process.env.VERA_EXCEL_QA_GGUF},async t=>{
     const dir=await createSmokeDirectory('excel-real-'),root=path.join(dir,'project'),b=path.join(root,file);
     let app,chat,timer;const stats={freeGiB:os.freemem()/2**30,gpu:[]};
     function gpu(){try{return Number(execFileSync('nvidia-smi',['--query-gpu=memory.used','--format=csv,noheader,nounits'],{encoding:'utf8',windowsHide:true,timeout:3000}).trim().split(/\s/)[0]);}catch{return null;}}
@@ -155,10 +165,29 @@ test('Real Qwen3.5 9B creates and edits Excel workbook',{timeout:480000,skip:!pr
       ({app,chat}=await start(dir,root,path.resolve(process.env.VERA_EXCEL_QA_GGUF),undefined));
       timer=setInterval(()=>{const used=gpu();if(used!==null)stats.gpu.push(used);stats.freeMinGiB=Math.min(stats.freeMinGiB??Infinity,os.freemem()/2**30);},4000).unref();
       for(const idx of [0,1,2]) {
-        const time=performance.now(),r=await ask(chat,dir,operations[idx].prompt,120000);
-        t.diagnostic(JSON.stringify({idx,ms:Math.round(performance.now()-time),r}));
+        const old=idx===1?await fs.readFile(b):null;const time=performance.now(),r=await ask(chat,dir,operations[idx].prompt,210000);
+        t.diagnostic(JSON.stringify({idx,ms:Math.round(performance.now()-time),answer:r.answer,receipts:r.meta.tool_receipts,file:r.meta.generated_file?.name}));
+        if(idx===1&&!ok(r)){
+          assert.deepEqual(await fs.readFile(b),old,'Rejected multi-range request left the original unchanged');
+          // Measure independent usability when the real model proposes a bad compound edit. Never count that edit as a pass.
+          const single=await ask(chat,dir,'В QA.xlsx замени B2 листа Weather на East.',140000);
+          t.diagnostic(JSON.stringify({singleEdit:single.answer,receipt:single.meta.tool_receipts}));
+          if(ok(single)){
+            attachment(single,b);const d=await sheets(chat,b);assert.equal(d.Weather.B2,'East');assert.equal(d.Weather.A1,7);assert.equal(d[tab2].B1,'=1+2');
+            await preview(chat,b,tab,['East','North']);
+            if(process.env.VERA_EXCEL_QA_OUTPUT){await fs.mkdir(process.env.VERA_EXCEL_QA_OUTPUT,{recursive:true});await fs.copyFile(b,path.join(process.env.VERA_EXCEL_QA_OUTPUT,'QA-real-simple.xlsx'));}
+          }
+          const appended=await ask(chat,dir,'В QA.xlsx на лист Weather добавь в конец одну строку: число 12, текст West.',140000);
+          t.diagnostic(JSON.stringify({singleAppend:appended.answer,receipt:appended.meta.tool_receipts}));
+          if(ok(appended)){
+            attachment(appended,b);const d=await sheets(chat,b);assert.equal(d.Weather.A3,12);assert.equal(d.Weather.B3,'West');
+            assert.equal(d.Weather.A1,7);assert.equal(d[tab2].B1,'=1+2');await preview(chat,b,tab,['West','North']);
+            if(process.env.VERA_EXCEL_QA_OUTPUT){await fs.mkdir(process.env.VERA_EXCEL_QA_OUTPUT,{recursive:true});await fs.copyFile(b,path.join(process.env.VERA_EXCEL_QA_OUTPUT,'QA-real-append.xlsx'));}
+          }
+        }
         assert.ok(ok(r),r.answer);
         if(idx<2){attachment(r,b);await verify(chat,b,idx===0?'create':'edit');await preview(chat,b,tab,idx===0?['North','South']:['East','West']);}
       }
-    } finally {clearInterval(timer);await app?.stop();t.diagnostic(JSON.stringify({...stats,gpuPeakMiB:Math.max(...stats.gpu)}));}
+      if(process.env.VERA_EXCEL_QA_OUTPUT){await fs.mkdir(process.env.VERA_EXCEL_QA_OUTPUT,{recursive:true});await fs.copyFile(b,path.join(process.env.VERA_EXCEL_QA_OUTPUT,'QA-real.xlsx'));}
+    } finally {clearInterval(timer);const layout=(app?.log()||'').split(/\r?\n/).filter(l=>l.startsWith('excel_layout'));for(const line of layout)t.diagnostic(line);await app?.stop();t.diagnostic(JSON.stringify({...stats,gpuPeakMiB:Math.max(...stats.gpu)}));}
 });

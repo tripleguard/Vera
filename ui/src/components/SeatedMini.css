@@ -1,0 +1,10 @@
+/* All positions are fractions of the original 144 x 192 artwork. */
+.seated-idle { position:absolute; top:0; left:50%; translate:-50% 0; aspect-ratio:3/4; pointer-events:none; }
+.seated-idle .seated-base { inset:0; width:100%; height:100%; translate:none; clip-path:inset(65% 0 0); }
+.seated-breath { position:absolute; inset:0; clip-path:inset(0 0 34%); animation:vera-seated-breathe 5.2s ease-in-out infinite; }
+.seated-upper { display:block; width:100%; height:100%; }
+.seated-lids { position:absolute; left:33.3333%; top:34.9%; width:33.3333%; height:14.5833%; opacity:0;
+    mask-image:radial-gradient(ellipse at 50% 51%, #000 68%, transparent 96%); }
+.seated-lids[data-closed="true"] { opacity:1; }
+@keyframes vera-seated-breathe { 0%,21%,100% { transform:none; } 55%,64% {transform:translateY(-.85%);} }
+@media(prefers-reduced-motion:reduce) { .seated-breath { animation:none; } }

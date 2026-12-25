@@ -213,6 +213,7 @@ export const english: Readonly<Record<string, string>> = {
   "Источник —": "Source:",
   "Источники": "Sources",
   "Ищет в интернете": "Searching the web",
+  "Ищет файлы": "Searching files",
   "Ищет в памяти": "Searching memory",
   "Ищет локальные файлы": "Finding local files",
   "Ищет приложение": "Finding an app",

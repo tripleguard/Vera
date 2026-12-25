@@ -10,7 +10,15 @@ use windows_sys::Win32::{
 };
 
 #[derive(Default)]
-pub struct Perch(Mutex<Option<PhysicalPosition<i32>>>); // floating home only while perched
+pub struct Perch {
+    home: Mutex<Option<PhysicalPosition<i32>>>,
+    preview: Mutex<Option<Anchor>>,
+    handle: Mutex<usize>,
+}
+mod drag;
+pub fn hide_handle(window: &WebviewWindow) {
+    drag::hide(window);
+}
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize)]
 #[serde(tag = "mode", rename_all = "lowercase")]
@@ -129,7 +137,8 @@ pub fn on_screen(window: &WebviewWindow, pos: PhysicalPosition<i32>) -> tauri::R
 
 pub fn restore(window: &WebviewWindow) -> tauri::Result<()> {
     let state = window.state::<Perch>();
-    let mut home = state.0.lock().unwrap();
+    drag::hide(window);
+    let mut home = state.home.lock().unwrap();
     if let Some(pos) = *home {
         window.set_ignore_cursor_events(false)?;
         // A monitor may have disconnected while Vera was seated.
@@ -149,49 +158,160 @@ pub fn restore(window: &WebviewWindow) -> tauri::Result<()> {
 }
 
 pub fn active(window: &WebviewWindow) -> bool {
-    window.state::<Perch>().0.lock().unwrap().is_some()
+    window.state::<Perch>().home.lock().unwrap().is_some()
+}
+
+// Device key of the Windows display + fraction along its usable rail. No absolute
+// pixel position, machine/account name or desktop layout is written to the repo.
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Anchor {
+    display: u32,
+    fraction: u16,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Rail {
+    display: u32,
+    rect: Bounds,
+    scale: f64,
+    edge: Edge,
+}
+
+fn display_key(name: Option<&String>, origin: (i32, i32)) -> u32 {
+    // Windows normally supplies a device path, not a mutable screen resolution.
+    let fallback;
+    let key = if let Some(name) = name.filter(|s| !s.is_empty()) {
+        name.as_str()
+    } else {
+        fallback = format!("{},{}", origin.0, origin.1);
+        &fallback
+    };
+    key.bytes().fold(2_166_136_261_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(16_777_619)
+    })
+}
+fn rail(m: &tauri::Monitor) -> Rail {
+    let p = m.position();
+    let s = m.size();
+    let rect = [p.x, p.y, p.x + s.width as i32, p.y + s.height as i32];
+    Rail {
+        display: display_key(m.name(), (p.x, p.y)),
+        rect,
+        scale: m.scale_factor(),
+        edge: shell_edge(rect),
+    }
+}
+fn nearest(rails: &[Rail], x: i32, y: i32) -> Option<Rail> {
+    rails
+        .iter()
+        .min_by_key(|r| {
+            let [l, t, e, b] = r.rect;
+            let dx = i64::from(x) - i64::from(x.clamp(l, e.saturating_sub(1).max(l)));
+            let dy = i64::from(y) - i64::from(y.clamp(t, b.saturating_sub(1).max(t)));
+            dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy))
+        })
+        .copied()
+}
+fn choose(rails: &[Rail], anchor: Option<Anchor>, primary: Option<u32>) -> Option<Rail> {
+    anchor
+        .and_then(|a| rails.iter().find(|r| r.display == a.display))
+        .or_else(|| primary.and_then(|p| rails.iter().find(|r| r.display == p)))
+        .or_else(|| rails.first())
+        .copied()
+}
+fn span(r: Rail) -> i32 {
+    (r.rect[2] - r.rect[0] - (crate::WIDGET_WIDTH * r.scale).round() as i32).max(0)
+}
+fn anchor_for(r: Rail, left: i32) -> Anchor {
+    let span = span(r);
+    let offset = (left - r.rect[0]).clamp(0, span);
+    Anchor {
+        display: r.display,
+        fraction: ((i64::from(offset) * 10_000 + i64::from(span / 2)) / i64::from(span.max(1)))
+            as u16,
+    }
+}
+fn seat_x(r: Rail, a: Option<Anchor>) -> i32 {
+    let span = span(r);
+    let offset = a
+        .filter(|a| a.display == r.display)
+        .map(|a| ((i64::from(span) * i64::from(a.fraction.min(10_000)) + 5000) / 10_000) as i32)
+        .unwrap_or_else(|| ((16. * r.scale).round() as i32).min(span));
+    r.rect[0] + offset
+}
+fn place(
+    window: &WebviewWindow,
+    r: Rail,
+    a: Option<Anchor>,
+    top: i32,
+    depth: i32,
+) -> tauri::Result<f64> {
+    let outer = (crate::WIDGET_WIDTH * r.scale).round() as i32;
+    let (pos, width) = placement(r.rect, top, depth, r.scale, seat_x(r, a), outer);
+    if window.outer_position()? != pos {
+        window.set_position(pos)?;
+    }
+    drag::show(window, pos.x + outer / 2, pos.y, width * r.scale, top)?;
+    Ok(width)
 }
 
 pub fn update(window: &WebviewWindow) -> tauri::Result<Status> {
-    let Some(m) = window.current_monitor()? else {
+    let anchor = window
+        .state::<crate::Desktop>()
+        .preferences
+        .lock()
+        .unwrap()
+        .widget_seat_anchor;
+    let preview = *window.state::<Perch>().preview.lock().unwrap();
+    let anchor = preview.or(anchor);
+    let monitors = window.available_monitors()?;
+    // Only the chosen display needs a shell query outside an active drag.
+    let primary = window
+        .primary_monitor()?
+        .map(|m| display_key(m.name(), (m.position().x, m.position().y)));
+    let rails: Vec<_> = monitors
+        .iter()
+        .map(|m| {
+            let p = m.position();
+            let s = m.size();
+            Rail {
+                display: display_key(m.name(), (p.x, p.y)),
+                rect: [p.x, p.y, p.x + s.width as i32, p.y + s.height as i32],
+                scale: m.scale_factor(),
+                edge: Edge::Other,
+            }
+        })
+        .collect();
+    let chosen = choose(&rails, anchor, primary);
+    let Some(r) = chosen else {
         restore(window)?;
         return Ok(Status::Floating);
     };
-    let p = m.position();
-    let s = m.size();
-    let monitor = [p.x, p.y, p.x + s.width as i32, p.y + s.height as i32];
-    let edge = shell_edge(monitor);
+    let edge = shell_edge(r.rect);
     if edge == Edge::Other {
         restore(window)?;
         return Ok(Status::Floating);
     }
     let state = window.state::<Perch>();
-    let mut home = state.0.lock().unwrap();
-    if home.is_none() {
-        crate::widget::stop(window, true);
-        let pos = window.outer_position()?;
-        window.set_ignore_cursor_events(true)?;
-        *home = Some(pos);
-    }
-    if let Edge::Bottom { top, depth } = edge {
-        if !fullscreen(monitor, window.hwnd()?.0) {
-            let (pos, width) = placement(
-                monitor,
-                top,
-                depth,
-                m.scale_factor(),
-                home.unwrap().x,
-                window.outer_size()?.width as i32,
-            );
-            if window.outer_position()? != pos {
-                window.set_position(pos)?;
-            }
-            return Ok(Status::Seated { width });
+    {
+        let mut home = state.home.lock().unwrap();
+        if home.is_none() {
+            crate::widget::stop(window, true);
+            let pos = window.outer_position()?;
+            window.set_ignore_cursor_events(true)?;
+            *home = Some(pos);
         }
     }
+    if let Edge::Bottom { top, depth } = edge {
+        if !fullscreen(r.rect, window.hwnd()?.0) {
+            return Ok(Status::Seated {
+                width: place(window, r, anchor, top, depth)?,
+            });
+        }
+    }
+    drag::hide(window);
     Ok(Status::Hidden)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +343,45 @@ mod tests {
             assert_eq!(p.y + (w * 138. / 144. * scale).round() as i32, 1080 - depth);
             assert!(p.y + (w * 192. / 144. * scale).round() as i32 <= 1081);
         }
+    }
+    #[test]
+    fn drag_across_different_dpi_and_restore_after_display_changes() {
+        let a = Rail {
+            display: 1,
+            rect: [0, 0, 1920, 1080],
+            scale: 1.25,
+            edge: Edge::Bottom {
+                top: 1020,
+                depth: 60,
+            },
+        };
+        let mut b = Rail {
+            display: 2,
+            rect: [-2560, -400, 0, 1040],
+            scale: 1.5,
+            edge: Edge::Bottom {
+                top: 968,
+                depth: 72,
+            },
+        };
+        assert_eq!(seat_x(a, None), 20);
+        assert_eq!(nearest(&[a, b], -421, 900).unwrap().display, 2);
+        let fraction = anchor_for(b, -1500);
+        assert!((seat_x(b, Some(fraction)) + 1500).abs() <= 1);
+        assert_eq!(choose(&[a, b], Some(fraction), Some(1)).unwrap().display, 2);
+        // Missing monitor: primary, near the left, without rewriting the saved preference.
+        assert_eq!(choose(&[a], Some(fraction), Some(1)).unwrap().display, 1);
+        assert_eq!(seat_x(a, Some(fraction)), 20);
+        // Same monitor, changed scale/resolution/location. Restore the relative point.
+        b.rect = [1920, 0, 3840, 1080];
+        b.scale = 1.;
+        let left = seat_x(b, Some(fraction));
+        assert!(left > 1920 && left < 3840);
+        assert!((i32::from(anchor_for(b, left).fraction) - i32::from(fraction.fraction)).abs() < 5);
+        assert_eq!(
+            seat_x(b, Some(anchor_for(b, 99999))),
+            3840 - crate::WIDGET_WIDTH as i32
+        );
+        assert_eq!(seat_x(b, Some(anchor_for(b, -3000))), 1920);
     }
 }

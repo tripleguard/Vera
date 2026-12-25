@@ -19,3 +19,8 @@ Vera reverts only verified text edits made by its native `project_write` tool in
 ### Implementation limits
 
 Snapshots are local and scoped to the real folder identity. The tracked text writer accepts UTF-8 files of up to 256 KiB. Snapshot payloads have a 64 MiB retention budget; expired entries are marked unavailable. An operation is limited to 128 distinct paths and 16 MiB of snapshot revisions. Durable journals and non-replacing file moves support recovery if Vera closes mid-operation. This is not a Git reset or a general OS undo.
+
+
+### Измерение отзывчивости
+
+Файловый откат пока выполняется под общей блокировкой ядра. Это намеренно сохраняет согласованность журнала и сессии, но при тяжёлой операции может задержать Stop даже в независимом рабочем пространстве. Для диагностики в отдельном тестовом процессе можно задать `VERA_PERF_TRACE=1`: `rewind_mutex_wait_us`, `rewind_mutex_hold_us`, `stop_mutex_wait_us`, `stop_mutex_hold_us` отмечают длительности в микросекундах через поле `n`. Идентификаторы сессий, пути, содержимое и команды не пишутся. Эти события отправляются после освобождения mutex. Тестовые замеры не выполняют откат пользовательских файлов. Выделение отдельного рабочего потока для отката требует эквивалентной резервации сессии, пересекающихся каталогов и ревизий файлов, а не простого отпускания блокировки.

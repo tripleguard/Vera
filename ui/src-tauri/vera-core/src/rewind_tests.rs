@@ -943,3 +943,66 @@ fn immediate_undo_remembers_foreign_writer_even_if_that_chat_is_deleted() {
     assert_eq!(count(&k, &s), 0);
     assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "before");
 }
+
+
+#[test]
+#[ignore="isolated Windows contention benchmark; intentionally holds the restore barrier for 120 ms"]
+fn benchmark_rewind_contention_with_independent_active_turn() {
+    use std::{sync::mpsc,thread,time::{Duration,Instant}};
+    for simulated_delay in [Duration::ZERO, Duration::from_millis(120)] {
+        let profile=tempfile::tempdir().unwrap();
+        let workspace=tempfile::tempdir().unwrap();
+        let other_workspace=tempfile::tempdir().unwrap();
+        let root=workspace.path();
+        let k=kernel(profile.path());
+        let target_session=session(&k,Some(root));
+        let other_session=session(&k,Some(other_workspace.path()));
+        let target=user(&k,&target_session,"bulk-create","Create synthetic files");
+        let body="isolated test content ".repeat(512);
+        for i in 0..48 { edit(&k,&target_session,"bulk-create",target,root,&format!("sample-{i:03}.txt"),None,&body); }
+        answer(&k,&target_session,"bulk-create","Synthetic done",&["project_write"]);
+        let dto=preview(&k,&target_session,Some(root),target).unwrap();
+        assert_eq!(dto["files_revert_possible"],true);
+        k.submit(request(&other_session,Some(other_workspace.path()),"independent")).unwrap();
+        let mut turn=k.begin().expect("active independent request");
+        let (entered_tx,entered_rx)=mpsc::channel();
+        let (release_tx,release_rx)=mpsc::channel();
+        let worker=k.clone();
+        let root=root.to_path_buf();
+        let apply_thread=thread::spawn(move|| {
+            rewind::BEFORE_RESTORE.with(|hook|*hook.borrow_mut()=Some(Box::new(move||{
+                entered_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            })));
+            let t=Instant::now();
+            let result=apply(&worker,&target_session,Some(&root),target,&dto,true).unwrap();
+            (t.elapsed(),result)
+        });
+        entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (called_tx,called_rx)=mpsc::channel();
+        let (done_tx,done_rx)=mpsc::channel();
+        let stopper=k.clone();
+        let stop_thread=thread::spawn(move||{
+            let t=Instant::now();
+            called_tx.send(()).unwrap();
+            stopper.cancel("independent");
+            done_tx.send(t.elapsed()).unwrap();
+        });
+        called_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        if !simulated_delay.is_zero() {
+            thread::sleep(simulated_delay);
+            assert!(done_rx.try_recv().is_err(),"Stop should be blocked by current global mutex");
+        }
+        let release=Instant::now();
+        release_tx.send(()).unwrap();
+        let stop_latency=done_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        let (rewind_duration,result)=apply_thread.join().unwrap();
+        stop_thread.join().unwrap();
+        assert_eq!(result["restored_files"],48);
+        assert!(turn.cancelled.try_recv().is_ok());
+        assert_eq!(std::fs::read_dir(workspace.path()).unwrap().filter_map(Result::ok)
+            .filter(|e|e.file_name().to_string_lossy().starts_with("sample-")).count(),0);
+        println!("rewind files=48 bytes_per_file={} intentional_delay_ms={} stop_wait_us={} full_rewind_us={} after_release_us={}",
+            body.len(),simulated_delay.as_millis(),stop_latency.as_micros(),rewind_duration.as_micros(),release.elapsed().as_micros());
+    }
+}

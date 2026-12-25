@@ -5,6 +5,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const http=require('node:http');
 const {once}=require('node:events');
+const {setTimeout:delay}=require('node:timers/promises');
 const {execFileSync}=require('node:child_process');
 const path=require('node:path');
 const {desktop,until,createSmokeDirectory}=require('./webview2.cjs');
@@ -21,7 +22,9 @@ test('offline scheduled comparison enforces two publishers, six subject-specific
         if(req.url==='/v1/models')return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({data:[{id:'comparison-fixture'}]}));
         if(req.url==='/v1/chat/completions'){
             let raw='';for await(const c of req)raw+=c;const messages=JSON.parse(raw).messages;prompts.push(messages);calls++;
-            const answer=['A1: 1981 [1]','A2: Kestrel Prism [1]','A3: measure ocean salinity gradients [1]','B1: 2007 [2]','B2: Ivory Rotor [2]',mode==='bad'?'B3: Fictitious study number QZ-9987 [2]':'B3: measure surface soil moisture [2]'].join('\n');
+            const patch=messages.at(-1)?.content?.includes('Output ONLY these field IDs');
+            // Return only the missing cell on day three: a regenerated whole sheet must not be required.
+            const answer=mode==='repair'&&patch?'B3: measure surface soil moisture [2]':['A1: 1981 [1]','A2: Kestrel Prism [1]','A3: measure ocean salinity gradients [1]','B1: 2007 [2]','B2: Ivory Rotor [2]',mode!=='good'?'B3: Fictitious study number QZ-9987 [2]':'B3: measure surface soil moisture [2]'].join('\n');
             return res.writeHead(200,{'Content-Type':'text/event-stream'}).end('data: '+JSON.stringify({choices:[{delta:{content:answer},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n');
         }
         const u=new URL(req.url,'http://fixture');
@@ -33,7 +36,7 @@ test('offline scheduled comparison enforces two publishers, six subject-specific
         }
         const n=hosts.findIndex(h=>u.pathname==='/'+h+'/instruments');
         if(n>=0){
-            reads.push(n);const [year,instrument,goal]=facts[n];
+            reads.push(n);await delay(400);const [year,instrument,goal]=facts[n];
             return res.writeHead(200,{'Content-Type':'text/html'}).end('<html><title>'+subjects[n]+'</title><main><p>'+subjects[n]+' archive. Its opening year is '+year+'. The main instrument is '+instrument+'. Its fieldwork aims to '+goal+'. Researchers maintain an annual calibration log.</p></main></html>');
         }
         return res.writeHead(404).end();
@@ -48,13 +51,22 @@ test('offline scheduled comparison enforces two publishers, six subject-specific
         await until(()=>chat.evaluate("!!document.querySelector('.vera-workspace-composer input[role=combobox]:enabled, .vera-workspace-composer textarea:enabled')"),'composer ready');
         const job={id:'fixture-comparison',name:'Two synthetic observatories',task_text:'Research Blue Harbor Observatory and Red Mesa Observatory on the web. Create a Word document named "comparison.docx". Compare their opening years, main instruments and fieldwork goals. Use at least two independent sources and attach the file in chat.',recurring:'daily',time:'09:00',created_at:'2026-12-24-08-59',enabled:true,agent_task:true,notify_only:false};
         await pcall({type:'save_heartbeat',tasks:[job]});
-        for(const [d,which] of [[24,'good'],[25,'bad']]){
-            mode=which;await setTime(d,9,0);await pcall({type:'save_heartbeat',tasks:[job]});
+        for(const [d,which] of [[24,'good'],[25,'bad'],[26,'repair']]){
+            mode=which;const beforeReads=reads.length;await setTime(d,9,0);await pcall({type:'save_heartbeat',tasks:[job]});
+            // Opening an automation's conversation during its next scheduled
+            // run polls the meter with the currently displayed workspace.
+            // That must not reassign the separate pinned delivery folder.
+            await until(()=>reads.length>beforeReads,'web reading for this scheduled run');
+            await chat.evaluate("window.__TAURI_INTERNALS__.invoke('agent_session',{action:{type:'context_state',session_id:"+JSON.stringify('schedule-'+job.id)+",workspace:null}})");
             const st=await until(async()=>{const [r]=await pcall({type:'heartbeat'});return r.run_count===d-23?r:false;},'one scheduled execution',30000);
             const rows=readMessages(data,'schedule-'+job.id),answer=rows.at(-1),file=JSON.parse(answer.metadata_json||'{}').generated_file;
             t.diagnostic(JSON.stringify({mode,status:st.last_status,calls,reads,search,answer:answer.content}));
-            if(which==='good'){
-                assert.equal(st.last_status,'success',answer.content);assert.equal(calls,1);
+            if(which!=='bad'){
+                assert.equal(st.last_status,'success',answer.content);assert.equal(calls,which==='repair'?5:1);
+                if(which==='repair'){
+                    const targets=prompts.at(-1).at(-1).content.split('No other lines.').at(-1).split('Correction required:')[0];
+                    assert.match(targets,/B3:/);assert.doesNotMatch(targets,/A[1-3]:|B[12]:/);
+                }
                 assert.ok(file?.path&&file.name==='comparison.docx');
                 const paragraphs=execFileSync('tar.exe',['-xOf',file.path,'word/document.xml'],{encoding:'utf8'}).split('</w:p>').map(p=>p.replace(/<[^>]+>/g,'')).join('\n');
                 const relationships=execFileSync('tar.exe',['-xOf',file.path,'word/_rels/document.xml.rels'],{encoding:'utf8'});
@@ -64,6 +76,7 @@ test('offline scheduled comparison enforces two publishers, six subject-specific
                 assert.ok(a>=0&&b>a&&i>=0&&j>i,paragraphs);
                 const body=[sections.slice(i+1,j).join('\n'),sections.slice(j+1).join('\n').split(/\bSources\b/i)[0]];
                 for(let n=0;n<2;n++){for(const fact of facts[n])assert.ok(body[n].includes(fact),body[n]);assert.ok(!body[n].includes(facts[1-n][1]),body[n]);assert.ok(relationships.includes(published[n]));assert.ok(reads.includes(n));}
+                if(which==='repair')continue; // Already validated the repaired DOCX and its sources above.
                 await chat.evaluate("document.querySelector('.sidebar-schedule').click()");await until(()=>chat.evaluate("!!document.querySelector('.schedule-entry button:nth-child(2)')"),'result entry');await chat.evaluate("document.querySelector('.schedule-entry button:nth-child(2)').click()");await until(()=>chat.evaluate("!!document.querySelector('.message-generated-file')"),'attachment card');
                 const bytes=await chat.evaluate("(async()=>{const p=document.querySelector('.message-generated-file').title;return Array.from(new Uint8Array(await window.__TAURI_INTERNALS__.invoke('read_workspace_file',{path:p})));})()");
                 assert.ok(Buffer.from(bytes).equals(await fs.readFile(file.path)),'all DOCX bytes from chat match');

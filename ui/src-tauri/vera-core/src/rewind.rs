@@ -35,6 +35,13 @@ CREATE TRIGGER IF NOT EXISTS rewind_deleted_session_writers BEFORE DELETE ON ses
  WHERE rewind_file_edits.session_id<>OLD.id AND rewind_file_edits.active=1 AND rewind_file_edits.tracked=1 AND EXISTS(
  SELECT 1 FROM rewind_file_edits latest WHERE latest.session_id=OLD.id AND latest.active=1 AND latest.folder=rewind_file_edits.folder AND latest.path_key=rewind_file_edits.path_key AND latest.id>rewind_file_edits.id);
 END;";
+// Test-only hook immediately before committed file restores: no test thread
+// touches the actual user's workspace or pauses a real model.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BEFORE_RESTORE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
 fn db_err(_: rusqlite::Error) -> String {
     "rewind_storage".into()
 }
@@ -488,6 +495,8 @@ impl History {
         }
         if files && !edits.is_empty() {
             let root = root.ok_or("rewind_scope")?;
+            #[cfg(test)]
+            BEFORE_RESTORE.with(|hook| { if let Some(run)=hook.borrow_mut().take(){run()} });
             for (i, e) in edits.iter().enumerate() {
                 if let Err(reason) = rewind_files::apply(root, &scope.folder, e, token, i) {
                     if undo_files(&edits).is_ok() {

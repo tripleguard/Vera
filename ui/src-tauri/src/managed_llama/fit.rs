@@ -9,12 +9,61 @@ use std::{
     path::PathBuf,
 };
 
+const MAX_FITS: usize = 8;
+const MAX_CACHE_BYTES: u64 = 16 * 1024;
+
+#[derive(Default, Serialize, Deserialize)]
+struct Fits {
+    entries: Vec<Fit>,
+}
+
+impl Fits {
+    fn load(path: &std::path::Path) -> Self {
+        let read = || -> Option<Self> {
+            let file = File::open(path).ok()?;
+            if file.metadata().ok()?.len() > MAX_CACHE_BYTES {
+                return None;
+            }
+            #[derive(Deserialize)]
+            #[serde(untagged)]
+            enum Disk {
+                Current(Fits),
+                Legacy(Fit),
+            }
+            match serde_json::from_reader(file.take(MAX_CACHE_BYTES)).ok()? {
+                Disk::Current(v) if v.entries.len() <= MAX_FITS => Some(v),
+                Disk::Legacy(fit) => Some(Self { entries: vec![fit] }),
+                _ => None,
+            }
+        };
+        read().unwrap_or_default()
+    }
+
+    fn remove(&mut self, key: u64) {
+        self.entries.retain(|v| v.key != key);
+    }
+    fn put(&mut self, fit: Fit) {
+        self.remove(fit.key);
+        self.entries.insert(0, fit);
+        self.entries.truncate(MAX_FITS);
+    }
+    fn save(&self, path: &std::path::Path) -> Option<()> {
+        let mut temp = tempfile::NamedTempFile::new_in(path.parent()?).ok()?;
+        serde_json::to_writer(&mut temp, self).ok()?;
+        temp.flush().ok()?;
+        temp.persist(path).ok()?;
+        Some(())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Fit {
     key: u64,
     device: String,
     layers: u32,
     used: u32,
+    #[serde(default)]
+    headroom: Option<u32>,
 }
 
 impl Fit {
@@ -36,7 +85,11 @@ impl Fit {
             return None;
         }
         let (layers, size) = size.split_once(" layers,")?;
-        let (used, _) = size.split_once(" MiB used,")?;
+        let (used, spare) = size.split_once(" MiB used,")?;
+        let headroom = spare
+            .trim()
+            .strip_suffix(" MiB free")
+            .and_then(|v| v.parse().ok());
         let layers = layers.parse().ok()?;
         let (_, actual) = log.split_once("load_tensors: offloaded ")?;
         let (count, total) = actual.split_once(" layers to GPU")?.0.split_once('/')?;
@@ -51,6 +104,7 @@ impl Fit {
             device: format!("{device})"),
             layers,
             used: used.trim().parse().ok()?,
+            headroom,
         })
     }
 
@@ -68,7 +122,14 @@ impl Fit {
             .ok()?;
         // Account for probe overhead and refit if there is room for more layers.
         let margin = free.checked_sub(self.used)?;
-        let range = reserve + 52..=reserve + 512;
+        // A successful fit on a small GPU can leave less than an extra
+        // 52 MiB. Never accept less than the configured reserve, and keep
+        // at least 16 MiB probe slack. Old entries use the original margin.
+        let min = self
+            .headroom
+            .unwrap_or(reserve + 52)
+            .clamp(reserve + 16, reserve + 52);
+        let range = min..=reserve + 512;
         (self.used > 0 && (1..=1024).contains(&self.layers) && range.contains(&margin))
             .then_some(self.layers)
     }
@@ -81,6 +142,7 @@ impl ManagedLlama {
 
     fn fit_key(&self, compact_reserve: bool) -> Option<u64> {
         if self.projector.is_some()
+            || self.weights.file_name()?.to_string_lossy().contains("-of-")
             || !self
                 .args
                 .windows(2)
@@ -89,6 +151,7 @@ impl ManagedLlama {
             return None;
         }
         let mut hash = DefaultHasher::new();
+        self.checkpoints.hash(&mut hash);
         if compact_reserve {
             super::TEXT_RESERVE_MIB.hash(&mut hash);
         }
@@ -129,17 +192,38 @@ impl ManagedLlama {
         } else {
             1024
         };
-        let layers = self
-            .cached_fit(compact)
+        let cached = self.cached_fit(compact);
+        let layers = cached
+            .as_ref()
             .and_then(|fit| fit.valid_layers(devices, reserve));
+        if layers.is_none() {
+            vera_core::perf::mark(
+                if cached.is_some() {
+                    "fit_gpu_or_headroom_changed"
+                } else {
+                    "fit_no_matching_profile"
+                },
+                0,
+                None,
+            );
+        }
         (layers, compact)
     }
 
     fn cached_fit(&self, compact: bool) -> Option<Fit> {
         let key = self.fit_key(compact)?;
-        let fit: Fit =
-            serde_json::from_reader(File::open(self.fit_file()).ok()?.take(2048)).ok()?;
-        (fit.key == key).then_some(fit)
+        Fits::load(&self.fit_file())
+            .entries
+            .into_iter()
+            .find(|f| f.key == key)
+    }
+
+    pub(super) fn forget_fit(&self, compact: bool) -> Option<()> {
+        let key = self.fit_key(compact)?;
+        let path = self.fit_file();
+        let mut fits = Fits::load(&path);
+        fits.remove(key);
+        fits.save(&path)
     }
 
     pub(super) fn remember_fit(&self, compact: bool) -> Option<()> {
@@ -151,11 +235,10 @@ impl ManagedLlama {
             .read_to_string(&mut log)
             .ok()?;
         let fit = Fit::parse(key, &log)?;
-        let mut temp = tempfile::NamedTempFile::new_in(&self.profile).ok()?;
-        serde_json::to_writer(&mut temp, &fit).ok()?;
-        temp.flush().ok()?;
-        temp.persist(self.fit_file()).ok()?;
-        Some(())
+        let path = self.fit_file();
+        let mut fits = Fits::load(&path);
+        fits.put(fit);
+        fits.save(&path)
     }
 }
 
@@ -189,6 +272,33 @@ fn fits_text_budget(devices: &str, bytes: u64) -> bool {
 mod tests {
     use super::*;
     const LOG: &str = "common_params_fit_impl:   - Vulkan1 (GPU (R)): 23 layers,   2246 MiB used,   1069 MiB free\ncommon_fit_params: successfully fit params to free device memory\nload_tensors: offloaded 23/33 layers to GPU";
+
+    #[test]
+    fn bounded_cache_migrates_replaces_and_discards_one_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("fits.json");
+        std::fs::write(&file, r#"{"key":1,"device":"GPU","layers":5,"used":100}"#).unwrap();
+        let mut fits = Fits::load(&file);
+        assert_eq!(fits.entries.len(), 1);
+        for id in 2..12 {
+            fits.put(Fit::parse(id, LOG).unwrap());
+        }
+        fits.put(Fit::parse(9, LOG).unwrap());
+        fits.remove(8);
+        fits.save(&file).unwrap();
+        let keys: Vec<_> = Fits::load(&file).entries.iter().map(|f| f.key).collect();
+        assert_eq!(keys, vec![9, 11, 10, 7, 6, 5, 4]);
+        std::fs::write(&file, vec![b' '; MAX_CACHE_BYTES as usize + 1]).unwrap();
+        assert!(Fits::load(&file).entries.is_empty());
+    }
+
+    #[test]
+    fn small_measured_headroom_must_still_cover_the_reserve() {
+        let fit = Fit::parse(9, &LOG.replace("1069 MiB free", "1049 MiB free")).unwrap();
+        let gpu = |n| format!("Vulkan1: GPU (R) (3962 MiB, {n} MiB free)");
+        assert_eq!(fit.valid_layers(&gpu(2246 + 1049), 1024), Some(23));
+        assert_eq!(fit.valid_layers(&gpu(2246 + 1030), 1024), None);
+    }
 
     #[test]
     fn text_budget_checks_all_devices_and_reserves_headroom() {

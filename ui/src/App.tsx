@@ -1561,7 +1561,7 @@ function SettingsModal({
                                     <SettingsSwitch checked={widgetVisible} onChange={applyWidgetVisibility}
                                         label={tr("Показывать плавающий виджет")} description={widgetSeated ? undefined : tr("Щелчок открывает чат, правый щелчок запускает пробежку.")}/>
                                     <SettingsSwitch checked={widgetSeated} disabled={widgetSeatSaving} onChange={applyWidgetSeat}
-                                        label={t("На панели задач", "Sit on the taskbar")} description={t("Вера сидит на краю нижней панели и пропускает щелчки мыши.", "Vera sits on the bottom taskbar edge. Clicks pass through her.")}/>
+                                        label={t("На панели задач", "Sit on the taskbar")} description={t("Перетащите Веру за голову вдоль нижней панели или на другой монитор. Ноги не мешают нажимать на панель.", "Drag Vera by the head along the bottom taskbar or onto another monitor. Clicks through her feet reach the taskbar.")}/>
                                     <SettingsSwitch checked={widgetAutonomy} disabled={widgetAutonomySaving} onChange={applyWidgetAutonomy}
                                         label={tr("Самостоятельные занятия мини-Веры")} description={widgetSeated ? t("Иногда Вера качает ногами или машет рукой.", "Vera occasionally swings her feet or waves.") : tr("В свободное время Вера бегает, прыгает и иногда дремлет.")}/>
                                 </PreferenceGroup>

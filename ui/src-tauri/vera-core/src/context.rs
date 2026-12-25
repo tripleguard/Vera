@@ -349,7 +349,7 @@ pub(crate) fn session_occupancy(
     source:&'static str,
     model:&str,
     active_task:Option<&str>,
-)->Result<Occupancy,String>{
+)->Result<(Occupancy,Option<crate::compaction::Checkpoint>),String>{
     // Include a currently running persisted user message only until its assistant
     // answer is saved. Completed answers are counted with their user turn exactly
     // once; a cancelled incomplete turn is not inserted into future history.
@@ -363,7 +363,8 @@ pub(crate) fn session_occupancy(
     }else{None};
     let (current,text)=pending.as_ref().map(|(id,text)|(*id,text.as_str())).unwrap_or((i64::MAX,""));
     let (raw,view)=history.raw_context(session,scope,current,text,limit.unwrap_or(settings.ctx_size))?;
-    Ok(estimate_occupancy(system,&raw,&view,pending.is_some(),settings,limit,source,model))
+    let occupancy=estimate_occupancy(system,&raw,&view,pending.is_some(),settings,limit,source,model);
+    Ok((occupancy,view.checkpoint))
 }
 
 pub(crate) fn derived_request<'a>(
