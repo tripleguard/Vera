@@ -1,12 +1,15 @@
 //! Task-local working set for project tools. Never promote file contents to instructions.
 use crate::{ModelSettings, Role, ToolGroup, ToolResult};
 use std::time::{Duration, Instant};
+mod loop_guard;
+pub(crate) use loop_guard::{LoopGuard, Progress};
 
 pub(crate) struct Budget {
     pub steps: usize,
     bytes: usize,
     start: Instant,
     stalls: usize,
+    pub(crate) guard: LoopGuard,
 }
 
 impl Budget {
@@ -28,6 +31,7 @@ impl Budget {
             bytes,
             start: Instant::now(),
             stalls: 0,
+            guard: LoopGuard::default(),
         }
     }
 
@@ -157,6 +161,18 @@ fn shorten(s: &mut String, n: usize) {
         tail += 1
     }
     s.replace_range(head..tail, "\n[…]\n");
+}
+
+/// Re-reading a successful, scoped observation is safe and can reveal a
+/// changed result. A failed duplicate and every side effect retain the old gate.
+pub(crate) fn repeatable_read(tool: crate::Tool, args: &serde_json::Value) -> bool {
+    use crate::Tool::*;
+    match tool {
+        Shell => args.as_object().is_some_and(|o|o.len()==1)
+            && args["command"].as_str().is_some_and(crate::tools::shell::read_only),
+        Context | ReadDocument | ReadText | FindPath | BrowserRead => true,
+        _ => false,
+    }
 }
 
 pub fn recoverable(result: &ToolResult, coding: bool) -> bool {

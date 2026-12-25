@@ -3,49 +3,116 @@ use std::{os::windows::process::CommandExt,process::{Command,Stdio}};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 pub(super) const NAME: &str = "Windows PowerShell";
-pub(super) const SYNTAX:&str="PowerShell: Get-Location; Get-ChildItem [-LiteralPath path] [-Recurse]; Set-Location path[; Get-ChildItem]; Get-Content -LiteralPath file [-TotalCount n|-Tail n]; Select-String -LiteralPath file -Pattern text -SimpleMatch; Get-ChildItem -LiteralPath dir -Recurse -File | Select-String -Pattern text -SimpleMatch.";
+pub(super) const SYNTAX:&str="PowerShell: Get-Location; Get-ChildItem [-LiteralPath path] [-Recurse] or -Filter *.txt [-File] [| Select-Object Name, LastWriteTime]; Set-Location path[; Get-ChildItem]; Get-Content -LiteralPath file [-TotalCount n|-Tail n]; Select-String -LiteralPath file -Pattern text -SimpleMatch; Get-ChildItem [-LiteralPath dir] -Recurse -File | Select-String -Pattern text -SimpleMatch [-CaseSensitive].";
 pub(super) const NAVIGATION_HINT:&str="Set-Location src, Set-Location .. (внутри проекта), Set-Location @/.";
 pub(super) fn workflow(en:bool)->&'static str{if en{"Windows: shell uses PowerShell; CMD is the separate user console."}else{"Windows: shell использует PowerShell; CMD — отдельная консоль пользователя."}}
 
+// A literal non-recursive filter and two named metadata fields, not a
+// generic Select-Object interpreter or a PowerShell process.
+fn parse_list<'a>(tokens:&[&'a str],projection:Option<bool>)->Option<ReadCommand<'a>>{
+    let (first,rest)=tokens.split_first()?;
+    let eq=|a:&str,b:&str|a.eq_ignore_ascii_case(b);
+    if !eq(first,"Get-ChildItem"){return None}
+    let(mut path,mut recursive,mut seen_name,mut files)=(".",false,false,false);
+    let mut filter=None;let mut has_path=false;let mut i=0;
+    while i<rest.len(){
+        let t=rest[i];
+        if eq(t,"-LiteralPath"){
+            if has_path{return None}
+            i+=1;path=*rest.get(i)?;has_path=true;
+        }else if eq(t,"-Recurse"){
+            if recursive{return None}recursive=true;
+        }else if eq(t,"-Name"){
+            if seen_name{return None}seen_name=true;
+        }else if eq(t,"-File"){
+            if files{return None}files=true;
+        }else if eq(t,"-Filter"){
+            if filter.is_some(){return None}
+            i+=1;let pattern=*rest.get(i)?;
+            if !super::valid_filter(pattern){return None}filter=Some(pattern);
+        }else if !has_path&&!t.starts_with('-'){
+            path=t;has_path=true;
+        }else{return None}
+        i+=1
+    }
+    if filter.is_some()||files||projection.is_some(){
+        if recursive||seen_name&&projection==Some(true){return None}
+        return Some(ReadCommand::FilteredList{path,pattern:filter.unwrap_or("*"),files_only:files,modified:projection.unwrap_or(false)});
+    }
+    Some(ReadCommand::List(path,recursive))
+}
+fn projection(tokens:&[&str])->Option<bool>{
+    let (head,rest)=tokens.split_first()?;
+    let eq=|a:&str,b:&str|a.eq_ignore_ascii_case(b);
+    if !eq(head,"Select-Object"){return None}
+    let rest=if rest.first().is_some_and(|arg|eq(arg,"-Property")){&rest[1..]}else{rest};
+    match rest{
+        [name] if eq(name,"Name")=>Some(false),
+        [both] if eq(both,"Name,LastWriteTime")=>Some(true),
+        [name,time] if eq(name,"Name,")&&eq(time,"LastWriteTime")=>Some(true),
+        _=>None,
+    }
+}
+
+// Only this literal recursive-file pipeline, with the current directory
+// as the default. No arbitrary expressions, filters, scripts or commands.
+fn search_pipeline_path<'a>(tokens:&[&'a str])->Option<&'a str>{
+    let (head,rest)=tokens.split_first()?;
+    if !head.eq_ignore_ascii_case("Get-ChildItem"){return None}
+    let(mut path,mut recurse,mut files)=(None,false,false);
+    let mut i=0;
+    while i<rest.len(){
+        let t=rest[i];
+        if t.eq_ignore_ascii_case("-LiteralPath"){
+            if path.is_some(){return None}i+=1;path=Some(*rest.get(i)?);
+        }else if t.eq_ignore_ascii_case("-Recurse"){
+            if recurse{return None}recurse=true;
+        }else if t.eq_ignore_ascii_case("-File"){
+            if files{return None}files=true;
+        }else if path.is_none()&&!t.starts_with('-'){
+            path=Some(t);
+        }else{return None}
+        i+=1;
+    }
+    if recurse&&files{Some(path.unwrap_or("."))}else{None}
+}
+fn search_pattern<'a>(tokens:&[&'a str])->Option<(&'a str,bool)>{
+    let (head,rest)=tokens.split_first()?;
+    if !head.eq_ignore_ascii_case("Select-String"){return None}
+    let(mut pattern,mut simple,mut case_sensitive)=(None,false,false);
+    let mut i=0;
+    while i<rest.len(){
+        let t=rest[i];
+        if t.eq_ignore_ascii_case("-Pattern"){
+            if pattern.is_some(){return None}i+=1;pattern=Some(*rest.get(i)?);
+        }else if t.eq_ignore_ascii_case("-SimpleMatch"){
+            if simple{return None}simple=true;
+        }else if t.eq_ignore_ascii_case("-CaseSensitive"){
+            if case_sensitive{return None}case_sensitive=true;
+        }else{return None}
+        i+=1;
+    }
+    if simple{Some((pattern?,case_sensitive))}else{None}
+}
 pub(super) fn parse(command:&str)->Option<ReadCommand<'_>> {
     // This specific native PowerShell search pipeline is interpreted as one
     // bounded Rust search. No other pipeline is accepted for unapproved reads.
     if let Some((left,right))=command.split_once(" | ") {
         let l=super::tokens(left)?;
         let r=super::tokens(right)?;
-        let eq=|a:&str,b:&str|a.eq_ignore_ascii_case(b);
-        if let ([g,lp,path,rec,file],[search,pat,term,simple])=(l.as_slice(),r.as_slice()) {
-            if eq(g,"Get-ChildItem")&&eq(lp,"-LiteralPath")&&eq(rec,"-Recurse")&&eq(file,"-File")
-                &&eq(search,"Select-String")&&eq(pat,"-Pattern")&&eq(simple,"-SimpleMatch") {
-                return Some(ReadCommand::Search(term,path));
+        if let Some(path)=search_pipeline_path(&l) {
+            if let Some((term,case_sensitive))=search_pattern(&r) {
+                return Some(ReadCommand::Search(term,path,case_sensitive));
             }
         }
+        if let Some(fields)=projection(&r){return parse_list(&l,Some(fields))}
         return None;
     }
     let tokens=super::tokens(command)?;
     let (first,rest)=tokens.split_first()?;
     let eq=|a:&str,b:&str|a.eq_ignore_ascii_case(b);
     if eq(first,"Get-Location") && rest.is_empty(){return Some(ReadCommand::Pwd)}
-    if eq(first,"Get-ChildItem"){
-        let(mut path,mut recursive,mut seen_name)=(".",false,false);
-        let mut has_path=false;
-        let mut i=0;
-        while i<rest.len(){
-            let t=rest[i];
-            if eq(t,"-LiteralPath"){
-                if has_path{return None}
-                i+=1;path=*rest.get(i)?;has_path=true;
-            }else if eq(t,"-Recurse"){
-                if recursive{return None}recursive=true;
-            }else if eq(t,"-Name"){
-                if seen_name{return None}seen_name=true;
-            }else if !has_path&&!t.starts_with('-'){
-                path=t;has_path=true;
-            }else{return None}
-            i+=1
-        }
-        return Some(ReadCommand::List(path,recursive))
-    }
+    if eq(first,"Get-ChildItem"){return parse_list(&tokens,None)}
     if eq(first,"Get-Content"){
         let(mut path,mut mode)=(None,FileMode::All);
         let mut i=0;
@@ -66,7 +133,7 @@ pub(super) fn parse(command:&str)->Option<ReadCommand<'_>> {
         return Some(ReadCommand::File(path?,mode))
     }
     if eq(first,"Select-String"){
-        let(mut path,mut pattern,mut simple)=(None,None,false);
+        let(mut path,mut pattern,mut simple,mut case_sensitive)=(None,None,false,false);
         let mut i=0;
         while i<rest.len(){
             let t=rest[i];
@@ -76,10 +143,12 @@ pub(super) fn parse(command:&str)->Option<ReadCommand<'_>> {
                 if pattern.is_some(){return None}i+=1;pattern=Some(*rest.get(i)?);
             }else if eq(t,"-SimpleMatch"){
                 if simple{return None}simple=true;
+            }else if eq(t,"-CaseSensitive"){
+                if case_sensitive{return None}case_sensitive=true;
             }else{return None}
             i+=1
         }
-        if simple{return Some(ReadCommand::File(path?,FileMode::Find(pattern?)))}
+        if simple{return Some(ReadCommand::File(path?,FileMode::Find(pattern?,case_sensitive)))}
     }
     // A single specified PowerShell command or a historical safe alias only.
     None
@@ -98,11 +167,12 @@ pub(super) fn render(op:&ReadCommand<'_>,path:&str)->String{
     match op{
         ReadCommand::Pwd=>"Get-Location".into(),
         ReadCommand::List(_,recursive)=>format!("Get-ChildItem -LiteralPath \"{path}\"{}",if *recursive{" -Recurse"}else{""}),
+        ReadCommand::FilteredList{pattern,files_only,modified,..}=>format!("Get-ChildItem -LiteralPath \"{path}\" -Filter \"{pattern}\"{}{}",if *files_only{" -File"}else{""},if *modified{" | Select-Object Name, LastWriteTime"}else{""}),
         ReadCommand::File(_,FileMode::All)=>format!("Get-Content -LiteralPath \"{path}\""),
         ReadCommand::File(_,FileMode::Head(n))=>format!("Get-Content -LiteralPath \"{path}\" -TotalCount {n}"),
         ReadCommand::File(_,FileMode::Tail(n))=>format!("Get-Content -LiteralPath \"{path}\" -Tail {n}"),
-        ReadCommand::File(_,FileMode::Find(term))=>format!("Select-String -LiteralPath \"{path}\" -Pattern \"{term}\" -SimpleMatch"),
-        ReadCommand::Search(term,_)=>format!("Get-ChildItem -LiteralPath \"{path}\" -Recurse -File | Select-String -Pattern \"{term}\" -SimpleMatch"),
+        ReadCommand::File(_,FileMode::Find(term,case_sensitive))=>format!("Select-String -LiteralPath \"{path}\" -Pattern \"{term}\" -SimpleMatch{}",if *case_sensitive{" -CaseSensitive"}else{""}),
+        ReadCommand::Search(term,_,case_sensitive)=>format!("Get-ChildItem -LiteralPath \"{path}\" -Recurse -File | Select-String -Pattern \"{term}\" -SimpleMatch{}",if *case_sensitive{" -CaseSensitive"}else{""}),
         // Compatibility-only operations are still parsed by the Rust allowlist.
         _=>super::legacy_render(op,path),
     }

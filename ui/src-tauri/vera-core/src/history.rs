@@ -87,6 +87,8 @@ pub enum SessionAction {
     RewindCancel{session_id:String,workspace:Option<std::path::PathBuf>,undo_token:String},
     RewindPreview{session_id:String,workspace:Option<std::path::PathBuf>,message_id:u64},
     RewindApply{session_id:String,workspace:Option<std::path::PathBuf>,message_id:u64,token:String,restore_files:bool},
+    ContextMarkers {session_id:String,epoch:String},
+    ContextSnapshot {session_id:String,epoch:String,checkpoint_id:String},
     ContextOriginal {session_id:String,epoch:String,message_id:u64},
     ContextPreview {session_id:String,epoch:String,text:String},
     ContextRollback {session_id:String,epoch:String,checkpoint_id:String},
@@ -716,6 +718,8 @@ impl History {
             }
             SessionAction::ContextState {session_id,workspace} => {let scope=self.enter(&session_id,workspace.as_deref())?; Ok(json!({"epoch":scope.epoch,"report":null,"checkpoint":self.checkpoint_for(&session_id,&scope)?}))},
             SessionAction::ContextEmpty|SessionAction::ContextPreview {..}|SessionAction::RewindPreview{..}|SessionAction::RewindApply{..}|SessionAction::RewindStart{..}|SessionAction::RewindState{..}|SessionAction::RewindCancel{..}=>Err("Kernel context is required".into()),
+            SessionAction::ContextMarkers {session_id,epoch}=>self.context_markers(&session_id,&epoch),
+            SessionAction::ContextSnapshot {session_id,epoch,checkpoint_id}=>self.context_snapshot(&session_id,&epoch,&checkpoint_id),
             SessionAction::ContextOriginal {session_id,epoch,message_id}=> self.original(&session_id,&epoch,i64::try_from(message_id).map_err(disk_error)?),
             SessionAction::ContextRollback {session_id,epoch,checkpoint_id}=> self.rollback(&session_id,&epoch,&checkpoint_id),
             SessionAction::Get { session_id } => {

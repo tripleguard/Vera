@@ -14,7 +14,7 @@ export const contextParts = ['instructions', 'tools', 'history', 'summary', 'cur
 export type ContextPart = typeof contextParts[number];
 export type ContextReport = {
     epoch: string; phase: string; model_name?: string; source: 'estimate' | 'usage';
-    input_tokens: number; estimate: number; window: number | null; configured_window: number;
+    input_tokens: number; estimate: number; window: number | null; configured_window: number; context_mode?: string;
     window_source: string; answer_reserve: number; margin: number; input_budget: number;
     tool_reserve: number; truncated: boolean; parts: Record<ContextPart, number>;
     task_id?: string; step?: number;
@@ -22,10 +22,11 @@ export type ContextReport = {
 export type Checkpoint = {
     id: string; previous_id: string | null; covers_through_id: number; partial: boolean;
     items: Array<{id: number; kind: string; quote: string}>;
+    summary?:string;
 };
 export type ContextOccupancy = {
     epoch:string; model_name:string; source:'estimate'; used_tokens:number;
-    window:number|null; configured_window:number; window_source:string; answer_reserve:number;
+    window:number|null; configured_window:number; context_mode?:string; window_source:string; answer_reserve:number;
     margin:number; truncated:boolean; overflow:boolean; parts:Record<ContextPart,number>;
 };
 export type ContextState = { epoch: string; occupancy?: ContextOccupancy | null; report: ContextReport | null; checkpoint: Checkpoint | null };

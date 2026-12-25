@@ -79,7 +79,7 @@ pub(crate) fn schema(input: &TurnInput, goal: &str, state: &Evidence) -> Value {
     }})
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 enum Source {
     Chat,
@@ -88,7 +88,7 @@ enum Source {
     Calculator,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Step {
     source: Source,

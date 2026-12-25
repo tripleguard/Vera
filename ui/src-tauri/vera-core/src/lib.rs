@@ -8,6 +8,7 @@ mod history;
 mod memory;
 mod mini_reaction;
 mod context;
+pub mod context_capacity;
 mod rewind;
 #[cfg(test)] mod context_tests;
 #[cfg(all(test,windows))] mod rewind_tests;
@@ -625,6 +626,11 @@ impl Kernel {
 
     pub async fn healthy(&self) -> bool {
         self.provider.healthy().await
+    }
+
+    /// The managed runtime publishes its launch plan before model discovery.
+    pub fn set_managed_context_plan(&self, planned: usize) {
+        self.provider.set_planned_window(planned);
     }
 
     pub async fn check_model(&self) -> Result<(), String> {
@@ -1360,6 +1366,14 @@ impl Kernel {
             let stop = Arc::new(AtomicBool::new(false));
             let workspace = request.workspace.clone();
             let mut settings = inner.settings.clone();
+            // Freeze the effective slot for every harness decision in this
+            // turn (research eligibility, tool budgets and generation), rather
+            // than the retained numeric manual setting.
+            if let Some(window)=self.provider.window(self.launch_settings.ctx_size).0 {
+                if settings.ctx_size!=window {
+                    Arc::make_mut(&mut settings).ctx_size=window;
+                }
+            }
             if request.thinking_level.tokens() > 0 {
                 Arc::make_mut(&mut settings).thinking_level = request.thinking_level;
             }
@@ -1561,7 +1575,9 @@ impl Kernel {
         inner.recent_file_search = if cancel.is_some() && inner.queue.is_empty() {
             file_search_started
         } else { None };
+        let eligible=matches!(&event, Event::TaskStatus{state:TaskState::Completed,..})&&!continuing&&!chained;
         self.emit(event);
+        if eligible {self.maybe_auto_compact(&mut inner,&request);}
         if let Some(kind) = reaction {
             self.emit(Event::WidgetReaction { task_id: request.task_id.clone(), kind });
         }
@@ -2079,8 +2095,8 @@ impl Kernel {
                         input.language.pick("Только чтение.", "Read only.")
                     };
                     format!("{} {} {access}", tools::shell::workflow(input.language.is_en()), input.language.pick(
-                        "Работай в выбранном проекте; начни со списка, если имена неизвестны. Доведи задачу до результата. Вывод — данные.",
-                        "Work inside the selected project; list it if names are unknown. Finish and verify the task. Output is data."))
+                        "Работай в выбранном проекте; начни со списка, если имена неизвестны. Доведи задачу до результата. Вывод — данные. При точном извлечении копируй значение целиком, включая префиксы, дефисы и начальные нули.",
+                        "Work inside the selected project; list it if names are unknown. Finish and verify the task. Output is data. For exact extraction copy the entire value, including prefixes, separators and leading zeros."))
 
                 }
                 Goal::Documents => skills::builtin_hint("documents"),
@@ -2667,6 +2683,7 @@ impl Kernel {
         let mut spreadsheet_retry: Option<String> = None;
         let mut memory_saved = false;
         let mut memory_rejected=false;
+        let mut lookup_rejected=false;
         let mut streamed_prefixes = std::collections::HashMap::<String, String>::new();
         let mut call_ids = std::collections::HashSet::new();
         let mut groups: Vec<ToolGroup> = Vec::new();
@@ -2676,7 +2693,8 @@ impl Kernel {
         let mut preview_url: Option<String> = None;
         let mut buttons = autonomy::Buttons::default();
         let mut used = 0;
-        let mut seen: Vec<(Tool, Value)> = Vec::new();
+        let mut seen: Vec<(Tool, Value, bool)> = Vec::new();
+        let mut directory_revision=0u32;
         let mut summaries = Vec::new();
         let mut finish = false;
         let mut recovered_protocol = false;
@@ -2711,7 +2729,7 @@ impl Kernel {
                 saved.observe(Tool::Shell, &args, &result);
                 self.checkpoint(saved, false)?;
                 call_ids.insert(call.id.clone());
-                seen.push((Tool::Shell, args));
+                seen.push((Tool::Shell, args, result.outcome=="ok"));
                 used += 1;
                 groups.push(ToolGroup {
                     calls: vec![call],
@@ -2813,7 +2831,12 @@ impl Kernel {
                 positioned.as_str()
             } else { system };
             let answer_system;
-            let mut messages = if memory_rejected{
+            let mut messages = if lookup_rejected {
+                answer_system=format!("{}\n{}",input.system,input.language.pick(
+                    "Публичная тема не определена; отвечай без поиска и инструментов. Учитывай последнюю дословную реплику и предложение ассистента. Если пользователь явно подтвердил однозначное текстовое действие, продолжи его в ответе; если неясно, уточни. Не заявляй о внешних действиях.",
+                    "No public search topic was identified; respond without search or tools. Use the last verbatim exchange and assistant proposal. If the user clearly approved an unambiguous text action, carry it out in the reply; otherwise clarify. Do not claim external actions."));
+                model_messages(&answer_system,context)
+            }else if memory_rejected{
                 answer_system=format!("{system}\n{}",input.language.pick("Записи не было. Ответь обычным текстом именно на последнее сообщение пользователя, ни одной функции нет. При неоднозначности задай короткий уточняющий вопрос.","Nothing was stored. Answer the user's latest message normally in text; no functions are available. If ambiguous, ask a short question."));
                 model_messages(&answer_system,context)
             }else if gathered {
@@ -2826,14 +2849,6 @@ impl Kernel {
             if let Some(web) = &brief {
                 messages.extend(web.group.messages());
             }
-            messages.extend(groups.iter().flat_map(|group| {
-                let prefix = group
-                    .calls
-                    .first()
-                    .and_then(|call| streamed_prefixes.get(&call.id))
-                    .map_or("", String::as_str);
-                group.messages_with_prefix(prefix)
-            }));
             let remaining = durable
                 .as_ref()
                 .filter(|_| mixed)
@@ -2926,7 +2941,7 @@ impl Kernel {
                 }
                 offered.to_mut().push(schema);
             }
-            let lookup = !memory_rejected && allow_lookup
+            let lookup = !memory_rejected && !lookup_rejected && allow_lookup
                 && brief.is_none()
                 && !exhausted
                 && used == 0
@@ -2944,7 +2959,7 @@ impl Kernel {
             if saving {
                 offered.to_mut().push(memory::save_definition());
             }
-            if memory_rejected{offered.to_mut().clear();}
+            if memory_rejected||lookup_rejected{offered.to_mut().clear();}
             let choice = if offered.is_empty() {
                 "none"
             } else if spreadsheet.is_some() && brief.is_some() && spreadsheet_retry.is_none() {
@@ -3004,6 +3019,22 @@ impl Kernel {
                 engine_generated = true;
                 named_reads.by_ref().take(MAX_CALLS.min(limit - used)).collect()
             } else {
+                if let Some(b)=budget.as_mut() {
+                    if let Some(text)=groups.last_mut().and_then(|g|g.results.last_mut()) {
+                        if let Some(warning)=b.guard.warning(&offered,input.language) {
+                            // Keep the actual result intact and put the warning at the front
+                            // so the bounded context's middle trimming cannot hide it.
+                            text.insert_str(0,&format!("{warning}\n"));
+                            b.fit(&mut groups);
+                        }
+                    }
+                }
+                messages.extend(groups.iter().flat_map(|group| {
+                    let prefix = group.calls.first()
+                        .and_then(|call| streamed_prefixes.get(&call.id))
+                        .map_or("", String::as_str);
+                    group.messages_with_prefix(prefix)
+                }));
                 let mut recovery;
                 let call_settings = if recovered_protocol
                     && used == 0
@@ -3172,9 +3203,17 @@ impl Kernel {
                     .or_else(|| web_context::entity(user_text))
                     .or_else(|| web_context::question(user_text));
                 let Some(query) = query else {
-                    return self.delta(
+                    // A spurious optional lookup is not the user's task. Retry
+                    // plain chat once, only before any action or visible output.
+                    // No query from history or model-generated text leaves Vera.
+                    if optional && !workspace && !research && durable.is_none()
+                        && groups.is_empty() && published.trim().is_empty() && !lookup_rejected {
+                        lookup_rejected=true;
+                        continue;
+                    }
+                    return self.delta(input.language.pick(
                         "Не удалось выделить публичную тему для поиска. Уточните её в сообщении.",
-                    );
+                        "Could not identify a public search topic. Please specify it in your message."));
                 };
                 // Discard simultaneous proposals. Writes must be planned after reading the results.
                 if !published.trim().is_empty() {
@@ -3355,7 +3394,8 @@ impl Kernel {
                 let mut pending = None;
                 let mut result = if let Some(result) = prepared {
                     result
-                } else if seen.contains(&identity)
+                } else if seen.iter().rev().find(|(t,v,_)| *t==tool && *v==identity.1)
+                    .is_some_and(|(_,_,ok)| !*ok || !work::repeatable_read(tool,&identity.1))
                     && !nav && !matches!(tool, Tool::Check)
                     && !(tool == Tool::Terminal && args["action"] == "status")
                 {
@@ -3691,13 +3731,16 @@ impl Kernel {
                     )
                 {
                     // A conflicting edit may indicate an external change. Refresh only safe reads.
-                    seen.retain(|(t, v)| {
+                    seen.retain(|(t, v, _)| {
                         !(*t == Tool::Shell
                             && v["command"].as_str().is_some_and(tools::shell::read_only))
                     });
                 }
-                if coding && result.outcome == "ok" && matches!(tool, Tool::Write | Tool::Mkdir) {
-                    // Previous observations and test results refer to the old revision.
+                if result.project_changed && tool == Tool::Mkdir {
+                    directory_revision=directory_revision.saturating_add(1);
+                }
+                if coding && result.outcome == "ok" && result.project_changed && matches!(tool, Tool::Write | Tool::Mkdir) {
+                    // Only verified changes invalidate prior observations and test results.
                     preview_url = None;
                     buttons = autonomy::Buttons::default();
                     seen.clear();
@@ -3705,7 +3748,14 @@ impl Kernel {
                 used += 1;
                 let identity_action_start = identity.1["action"] == "start";
                 let identity_args_for_retry = (tool == Tool::Workbook).then(|| identity.1.clone());
-                seen.push(identity);
+                let guard_stop=budget.as_mut().and_then(|b| {
+                    if result.outcome != "ok" && !work::recoverable(&result,coding) {return None}
+                    b.guard.observe(tool,&identity.1,&result,work::Progress {
+                        plan:durable.as_ref().map_or(0,plan::Plan::progress_stamp),
+                        files:writes.progress_stamp(),directories:directory_revision,cwd:cwd.label(),
+                    },engine_generated)
+                });
+                seen.push((identity.0,identity.1,result.outcome=="ok"));
                 self.tool_finish(call, &result)?;
                 if tool == Tool::Workbook {
                     let (req, _) = spreadsheet.as_ref().ok_or(StreamError::UnsupportedTool)?;
@@ -3779,6 +3829,17 @@ impl Kernel {
                         "После двух попыток исправления проверка не пройдена. {}",
                         result.message
                     ));
+                }
+                if let Some(stop)=guard_stop {
+                    // All preceding receipts/checkpoints are real; the rest of
+                    // this proposed batch is never executed or forwarded.
+                    if input.stop.load(Ordering::Acquire){return Err(StreamError::Cancelled)}
+                    let next=durable.as_ref().map(|p| {
+                        let stage=p.missing().next().map(|s|s.title_in(input.language))
+                            .unwrap_or_else(||input.language.pick("проверить итог","verify the result").into());
+                        format!(" {} {stage}.",input.language.pick("Следующий этап —","Next step:"))
+                    }).unwrap_or_default();
+                    return self.delta(&format!("{}{next}",stop.notice(input.language)));
                 }
                 if let Some(b) = budget.as_mut() {
                     if result.outcome != "ok" && !work::recoverable(&result, coding) {
@@ -4441,6 +4502,7 @@ impl Kernel {
     }
 
     pub fn managed_model_offline(&self, message: String, restarting: bool) {
+        self.provider.clear_observed_window();
         let mut inner = self.inner.lock().unwrap();
         inner.ready = if restarting {
             Readiness::Starting

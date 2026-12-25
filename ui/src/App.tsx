@@ -4,6 +4,7 @@ import { AutomationInbox } from './components/AutomationInbox';
 import { SettingsSelect, SettingsSwitch } from './components/SettingsControls';
 import { useInterfacePreferences, setInterfacePreference } from './services/interfacePreferences';
 import { SkillGlyph } from './components/SkillGlyph';
+import { CompactMarker, useMarkers, type SnapshotScope } from './components/CompactMarker';
 import { ContextMeter } from './components/ContextMeter';
 import { MessageRewindActions, MessageRewindCancel } from './components/MessageRewind';
 import { startRewind, loadRewindState, cancelRewind, type RewindResult } from './services/sessionRewind';
@@ -14,7 +15,7 @@ import { workspaceFolderError } from './services/workspaceFolderErrors';
 import { WorkspaceLogPanel, type LogEntry } from './components/WorkspaceLogPanel';
 import { addEntry, diagnosticText, TurnLogBuffer } from './services/modelJournal';
 import { WorkspaceFileMenu, WorkspaceFileNameDialog, type WorkspaceFileMenuPosition, type WorkspaceFileTarget } from './components/WorkspaceFileMenu';
-import { Component, useSyncExternalStore, useEffect, useState, useRef, useCallback, useMemo, useLayoutEffect, useId, memo, lazy, Suspense, type ReactNode } from 'react';
+import { Fragment, Component, useSyncExternalStore, useEffect, useState, useRef, useCallback, useMemo, useLayoutEffect, useId, memo, lazy, Suspense, type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ArrowLeft, HardDrive, Menu, X, ExternalLink, FolderOpen, FileText, FileStack, FilePlus2, Mic, MicOff, ArrowUp, Check, ChevronDown, ChevronRight, Pin, Trash2, Search, Plus, Save, PanelRight, PanelLeft, Volume2, Globe2, Minus, Maximize2, Minimize2, TerminalSquare, UploadCloud, Folder, File as FileIcon, RefreshCw, BookOpen, Wrench, Settings, Square } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
@@ -1581,11 +1582,16 @@ function SettingsModal({
                                             options={[{value:'balanced',label:tr("Сбалансированный")},{value:'economy',label:tr("Экономный")}]}
                                             onChange={value => handleChange('ui','performance_mode',value,'string')}/>
                                     </PreferenceRow>
-                                    <PreferenceRow label={tr("Размер контекста")} description={t('Число токенов, доступных модели. Изменение требует перезапуска.','Context tokens available to the model. Requires restart.')}>
+                                    {!config.model?.use_external_server && <PreferenceRow label={t('Выбор контекста','Context selection')} description={t('Авто учитывает модель и доступную память. Нужен перезапуск.','Auto considers the model and available memory. Requires restart.')}>
+                                        <SettingsSelect ariaLabel={t('Выбор контекста','Context selection')} value={config.model?.context_mode === 'auto' ? 'auto' : 'manual'}
+                                            options={[{value:'auto',label:t('Авто','Auto')},{value:'manual',label:t('Вручную','Manual')}]}
+                                            onChange={value => handleChange('model','context_mode',value,'string')}/>
+                                    </PreferenceRow>}
+                                    {(config.model?.use_external_server || config.model?.context_mode !== 'auto') && <PreferenceRow label={tr("Размер контекста")} description={t('Число токенов, доступных модели. Изменение требует перезапуска.','Context tokens available to the model. Requires restart.')}>
                                         <div className="settings-unit-control"><input aria-label={tr("Размер контекста")} type="number" min={1024} max={262144}
                                             value={config.model?.ctx_size ?? 8192} onChange={e => handleChange('model','ctx_size',e.target.value,'number')}
                                             className="settings-value-input"/><span>{t('токенов','tokens')}</span></div>
-                                    </PreferenceRow>
+                                    </PreferenceRow>}
                                 </PreferenceGroup>
                                 {!config.model?.use_external_server && <details id="settings-acceleration" className="settings-disclosure settings-group">
                                     <summary><span><strong>{tr("Устройство и KV-кэш")}</strong><small>{t('Движок, ускоритель и ресурсы llama.cpp','Engine, accelerator and llama.cpp resources')}</small></span></summary>
@@ -3181,6 +3187,10 @@ function ChatView({
     const rewoundScope=activePending&&!pendingMismatch?{session:activePending.session,workspace:workspacePath}:null;
     const activeRewindAttachment=rewoundScope?rewindAttachment:null;
     const hasDraftAttachment=!!attachedFile||!!activeRewindAttachment;
+    const timelineKey=JSON.stringify([activeSessionId,workspacePath,historyRevision]);
+    const [reportedScope,setReportedScope]=useState<SnapshotScope|null>(null);
+    const timelineScope=reportedScope?.key===timelineKey&&isSessionHydrated?reportedScope:null;
+    const compactMarkers=useMarkers(timelineScope);
     const rewindScopeKey=JSON.stringify([activeSessionId,workspacePath]);
     const rewindStateReady=!activeSessionId||rewindSyncKey===rewindScopeKey;
     const rewindCanCompose=rewindStateReady&&!rewindBusy&&!pendingMismatch&&!activePending?.result.recovering;
@@ -4797,16 +4807,17 @@ function ChatView({
                     {visibleMessages.map((msg, idx) => {
                         const absoluteIdx = messages.length - visibleMessages.length + idx;
                         const rowId = `${absoluteIdx}-${msg.role}`;
-                        return (
+                        return (<Fragment key={rowId}>
                             <MessageRow
-                                key={rowId}
                                 msg={msg}
                                 isLightMode={isLightMode}
                                 onImageOpen={handleImageOpen}
                                 onImageContextMenu={openImageContextMenu}
                                 onRewind={rewindEnabled ? chooseRewind : undefined}
                             />
-                        );
+                            {timelineScope&&msg.storedId&&compactMarkers?.get(msg.storedId)?.map(marker=><CompactMarker
+                                key={timelineScope.epoch+marker.id} scope={timelineScope} marker={marker}/>)}
+                        </Fragment>);
                     })}
                     {isStopping && (
                         <div className="vera-workspace-message-row thinking-status" role="status">{tr("Останавливаю ответ…")}</div>
@@ -4851,7 +4862,7 @@ function ChatView({
                 )}
                 {!composerAvailable&&isConnected&&showChatContext&&<ContextMeter key={JSON.stringify([activeSessionId,workspacePath,runtimeInfo.model_name,runtimeInfo.model_path,isConnected,isAgentReady,historyRevision])}
                     session={activeSessionId} workspace={workspacePath} model={runtimeInfo.model_name} connected={isConnected}
-                    activeTask={Boolean(activeTaskId)} emptyCompaction={emptyCompaction}/>}
+                    activeTask={Boolean(activeTaskId)} emptyCompaction={emptyCompaction} scopeKey={timelineKey} onScope={setReportedScope}/>}
                 {!composerAvailable&&activePending&&<div className="flex justify-end"><MessageRewindCancel
                     disabled={!!rewindBusy||!isConnected} busy={rewindBusy==='cancel'} onCancel={()=>void undoMessageRewind()}/></div>}
                 {composerAvailable && <>
@@ -4903,7 +4914,7 @@ function ChatView({
                 )}
                 {showChatContext && <ContextMeter key={JSON.stringify([activeSessionId,workspacePath,runtimeInfo.model_name,runtimeInfo.model_path,isConnected,isAgentReady,historyRevision])}
                     session={activeSessionId} workspace={workspacePath} model={runtimeInfo.model_name} connected={isConnected}
-                    activeTask={Boolean(activeTaskId)} emptyCompaction={emptyCompaction}/>}
+                    activeTask={Boolean(activeTaskId)} emptyCompaction={emptyCompaction} scopeKey={timelineKey} onScope={setReportedScope}/>}
                 {(rewindNotice||pendingMismatch||activePending?.result.recovering)&&<div className="rewind-inline-error" role="alert">
                     {rewindNotice||(pendingMismatch?tr('Откат в другой папке. Вернитесь в неё или отмените.','Rewind belongs to another workspace. Return there or cancel.'):
                         tr('Откат прерван. Повторите отмену.','Rewind interrupted. Retry cancellation.'))}

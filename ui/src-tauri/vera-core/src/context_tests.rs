@@ -103,7 +103,9 @@ impl Fake {
                     "{\"error\":{\"code\":\"invalid_temperature\"}}".to_owned()
                 } else {
                     let response = if sys == compaction::INSTRUCTION {
-                        if mode == 12 || mode == 14 {
+                        if mode == 17 {
+                            json!({"sources":[1],"summary":"The user requested synthetic questions and said not to change index.html, to use src/ui.rs and to keep limit 17."}).to_string()
+                        } else if mode == 12 || mode == 14 {
                             let id = payload["messages"][1]["content"]
                                 .as_str()
                                 .unwrap()
@@ -387,7 +389,7 @@ fn forty_eight_turns_two_verified_checkpoints_and_restart_use_real_http_payloads
             let source = second["messages"][1]["content"].as_str().unwrap();
             assert!(
                 source.contains("Prior verified checkpoint")
-                    && !source.contains("index.html")
+                    && source.contains("index.html")
                     && last["items"].to_string().contains("index.html")
                     && source.contains("violet-48")
             );
@@ -411,7 +413,7 @@ fn forty_eight_turns_two_verified_checkpoints_and_restart_use_real_http_payloads
             assert_eq!(list.iter().filter(|m| m["content"] == query).count(), 1);
             assert!(list.iter().any(|m| m["role"] == "user"
                 && m["content"].as_str().is_some_and(
-                    |s| s.contains("Historical checkpoint") && s.contains("index.html")
+                    |s| s.contains("index.html") && !s.contains("Verbatim evidence:")
                 )));
             assert!(!list
                 .iter()
@@ -456,6 +458,29 @@ fn five_one_and_fixed_byte_limits_are_gone_from_plain_workspace_attachment_and_o
  }
 })
 }
+
+#[test]
+fn invalid_update_preserves_the_prior_valid_prose_and_original_history() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async{
+        let fake=Fake::new();let dir=tempfile::tempdir().unwrap();let k=local(dir.path(),&fake);
+        let sid=create(&k);seed(&k,&sid,None,48,0);
+        fake.flags.store(17,Ordering::Release);
+        turn(&k,req(&sid,"prose-first","/compact",None)).await.unwrap();
+        let prior=state(&k,&sid,None)["checkpoint"].clone();
+        assert!(prior["summary"].is_string());
+        assert!(prior["summary"].as_str().unwrap().contains("index.html"));
+        seed(&k,&sid,None,26,48);
+        let history=count(&k,&sid);
+        fake.flags.store(12,Ordering::Release); // valid source IDs, no coherent prose
+        assert!(turn(&k,req(&sid,"prose-invalid-update","/сжать",None)).await.is_err());
+        assert_eq!(state(&k,&sid,None)["checkpoint"],prior);
+        assert_eq!(count(&k,&sid),history);
+        let inspected=k.session(SessionAction::ContextSnapshot{session_id:sid.clone(),epoch:state(&k,&sid,None)["epoch"].as_str().unwrap().into(),checkpoint_id:prior["id"].as_str().unwrap().into()}).unwrap();
+        assert_eq!(inspected["reference"],prior["summary"]);
+        assert_eq!(inspected["fallback"],false);
+    })
+}
+
 #[test]
 fn stale_epochs_cancelled_incomplete_and_invalid_checkpoints_never_publish() {
     tokio::runtime::Builder::new_current_thread()
@@ -1010,7 +1035,7 @@ fn older_prefix_is_bounded_by_tokens_and_can_be_advanced_in_steps_on_small_slots
     scope = h.scope_now(&sid).unwrap().unwrap();
     let next = h.cut(&sid, scope, &small, 2048).unwrap().unwrap();
     assert!(next.rows.first().unwrap().0.id > cp.covers_through_id);
-    assert!(!next.source.contains("index.html"));
+    assert!(next.source.contains("index.html")); // prior verified anchors now inform the next handoff
     assert!(next
         .old
         .as_ref()
@@ -1074,7 +1099,7 @@ fn real_qwen_regressions_bounded_source_only_compaction_and_one_local_retry() {
                 .as_array()
                 .unwrap();
             assert!(eligible.contains(&json!(1)) && eligible.contains(&json!(3)));
-            assert!(prompt["max_tokens"].as_u64().unwrap() <= 160);
+            assert!(prompt["max_tokens"].as_u64().unwrap() <= 1024);
             assert!(checkpoint["items"]
                 .as_array()
                 .unwrap()

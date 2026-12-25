@@ -13,9 +13,11 @@ pub(crate) const OS_NAME:&str=platform::NAME;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Args{command:String}
-#[derive(Clone,Copy,PartialEq,Eq)]
-enum FileMode<'a>{All,Head(usize),Tail(usize),Lines,Range(usize,usize),Find(&'a str)}
-enum ReadCommand<'a>{List(&'a str,bool),Pwd,Search(&'a str,&'a str),File(&'a str,FileMode<'a>)}
+#[derive(Clone,Copy,PartialEq,Eq,Hash)]
+enum FileMode<'a>{All,Head(usize),Tail(usize),Lines,Range(usize,usize),Find(&'a str,bool)}
+enum ReadCommand<'a>{List(&'a str,bool),Pwd,Search(&'a str,&'a str,bool),File(&'a str,FileMode<'a>),
+    #[cfg(windows)] FilteredList{path:&'a str,pattern:&'a str,files_only:bool,modified:bool},
+}
 fn valid(command:&str)->bool{
     !command.is_empty()&&command.len()<=512&&!command.chars().any(|c|c.is_control()||matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
 }
@@ -50,8 +52,8 @@ fn parse_legacy(command:&str)->Option<ReadCommand<'_>>{
         ["head",p]=>File(p,FileMode::Head(10)),
         ["tail",p]=>File(p,FileMode::Tail(10)),
         ["wc","-l",p]=>File(p,FileMode::Lines),
-        ["grep","-r"|"-rn"|"-nr"|"-R"|"-Rn"|"-rF"|"-rnF",term,p]=>Search(term,p),
-        ["grep",term,p]|["grep","-n",term,p]=>File(p,FileMode::Find(term)),
+        ["grep","-r"|"-rn"|"-nr"|"-R"|"-Rn"|"-rF"|"-rnF",term,p]=>Search(term,p,true),
+        ["grep",term,p]|["grep","-n",term,p]=>File(p,FileMode::Find(term,true)),
         ["sed","-n",range,p]=>{
             let expr=range.strip_suffix('p')?;
             let (a,b)=expr.split_once(',').unwrap_or((expr,expr));
@@ -67,6 +69,23 @@ fn parse(command:&str)->Option<ReadCommand<'_>>{
     platform::parse(command).or_else(||parse_legacy(command))
 }
 pub(crate) fn read_only(command:&str)->bool{parse(command.trim()).is_some()}
+/// A semantic key only for the known literal read grammar. Never normalize
+/// arbitrary executable programs or conflate paths differing in case.
+pub(crate) fn read_stamp(command:&str)->Option<u64>{
+    use std::hash::{DefaultHasher,Hash,Hasher};
+    let op=parse(command.trim())?;
+    let mut h=DefaultHasher::new();
+    let path=|p:&str|  {let normalized=p.replace('\\',"/");normalized.strip_prefix("./").unwrap_or(&normalized).to_owned()};
+    match op {
+        ReadCommand::Pwd=>0u8.hash(&mut h),
+        ReadCommand::List(p,r)=>{1u8.hash(&mut h);path(p).hash(&mut h);r.hash(&mut h);}
+        ReadCommand::Search(term,p,case_sensitive)=>{2u8.hash(&mut h);term.hash(&mut h);path(p).hash(&mut h);case_sensitive.hash(&mut h);}
+        #[cfg(windows)] ReadCommand::FilteredList{path:p,pattern,files_only,modified}=>{4u8.hash(&mut h);path(p).hash(&mut h);pattern.hash(&mut h);files_only.hash(&mut h);modified.hash(&mut h);}
+        ReadCommand::File(p,mode)=>{3u8.hash(&mut h);path(p).hash(&mut h);mode.hash(&mut h);}
+    }
+    Some(h.finish())
+}
+
 pub(crate) fn file_read(command:&str)->Option<&str>{
     if let ReadCommand::File(p,_)=parse(command.trim())?{Some(p.strip_prefix("./").unwrap_or(p))}else{None}
 }
@@ -89,13 +108,14 @@ pub(crate) fn read_command(path:&str)->String{platform::render(&ReadCommand::Fil
 fn legacy_render(op:&ReadCommand<'_>,path:&str)->String{
     match op{
         ReadCommand::Pwd=>"pwd".into(),
+        #[cfg(windows)] ReadCommand::FilteredList{..}=>windows::render(op,path),
         ReadCommand::List(_,r)=>format!("ls{} \"{path}\"",if *r{" -R"}else{""}),
-        ReadCommand::Search(t,_)=>format!("grep -rn {t} \"{path}\""),
+        ReadCommand::Search(t,_,_)=>format!("grep -rn {t} \"{path}\""),
         ReadCommand::File(_,FileMode::All)=>format!("cat \"{path}\""),
         ReadCommand::File(_,FileMode::Head(_))=>format!("head \"{path}\""),
         ReadCommand::File(_,FileMode::Tail(_))=>format!("tail \"{path}\""),
         ReadCommand::File(_,FileMode::Lines)=>format!("wc -l \"{path}\""),
-        ReadCommand::File(_,FileMode::Find(t))=>format!("grep -n {t} \"{path}\""),
+        ReadCommand::File(_,FileMode::Find(t,_))=>format!("grep -n {t} \"{path}\""),
         ReadCommand::File(_,FileMode::Range(a,b))=>format!("sed -n '{a},{b}p' \"{path}\""),
     }
 }
@@ -103,7 +123,8 @@ pub(crate) fn relocate(command:&str,map:impl Fn(&str)->Option<String>)->Option<S
     let op=parse(command)?;
     let p=match &op{
         ReadCommand::Pwd=>return Some(cwd_text().into()),
-        ReadCommand::List(p,_)|ReadCommand::Search(_,p)|ReadCommand::File(p,_)=>*p,
+        ReadCommand::List(p,_)|ReadCommand::Search(_,p,_)|ReadCommand::File(p,_)=>*p,
+        #[cfg(windows)] ReadCommand::FilteredList{path,..}=>*path,
     };
     let path=map(p)?;
     // A model's old literal arguments remain compatible; newly generated
@@ -133,8 +154,9 @@ fn bounded(mut text:String)->String{
 }
 // Recursive search uses the same pinned local handles as the bounded file reader.
 #[cfg(windows)]
-fn search(base: &Path, term: &str, stop: &AtomicBool) -> ToolResult {
+fn search(base: &Path, term: &str, case_sensitive: bool, stop: &AtomicBool) -> ToolResult {
     use std::io::Read;
+    let needle = if case_sensitive { term.to_owned() } else { term.to_lowercase() };
     let mut stack = vec![(base.to_owned(), 0)];
     let mut bytes = 0;
     let mut count = 0;
@@ -201,7 +223,7 @@ fn search(base: &Path, term: &str, stop: &AtomicBool) -> ToolResult {
             let Ok(text) = std::str::from_utf8(&data) else {
                 continue;
             };
-            for (i, line) in text.lines().enumerate().filter(|(_, l)| l.contains(term)) {
+            for (i, line) in text.lines().enumerate().filter(|(_, l)| if case_sensitive { l.contains(&needle) } else { l.to_lowercase().contains(&needle) }) {
                 let rel = path
                     .strip_prefix(base)
                     .unwrap()
@@ -271,6 +293,60 @@ fn list(base:&Path,recursive:bool,stop:&AtomicBool)->ToolResult{
     ToolResult::ok(bounded(out))
 }
 #[cfg(windows)]
+fn valid_filter(pattern:&str)->bool{
+    !pattern.is_empty()&&pattern.len()<=128&&!pattern.starts_with('.')
+        &&pattern.chars().all(|c|c.is_alphanumeric()||"._- *?".contains(c))
+}
+// A simple case-insensitive filename glob, not a path, regex or shell program.
+#[cfg(windows)]
+fn matches_filter(pattern:&str,name:&str)->bool{
+    let p=pattern.to_lowercase().chars().collect::<Vec<_>>();
+    let n=name.to_lowercase().chars().collect::<Vec<_>>();
+    let(mut pi,mut ni,mut star,mut matched)=(0usize,0usize,None,0usize);
+    while ni<n.len(){
+        if pi<p.len()&&(p[pi]=='?'||p[pi]==n[ni]){pi+=1;ni+=1;}
+        else if pi<p.len()&&p[pi]=='*'{star=Some(pi);pi+=1;matched=ni;}
+        else if let Some(i)=star{matched+=1;ni=matched;pi=i+1;}
+        else{return false}
+    }
+    while pi<p.len()&&p[pi]=='*'{pi+=1;}
+    pi==p.len()
+}
+#[cfg(windows)]
+fn filtered_list(base:&Path,pattern:&str,files_only:bool,modified:bool,stop:&AtomicBool)->ToolResult{
+    if !valid_filter(pattern){return invalid()}
+    let Ok(_pins)=local_path::pin_directory_tree(base)else{return invalid()};
+    let Ok(entries)=std::fs::read_dir(base)else{return invalid()};
+    let mut rows=Vec::new();let mut partial=false;
+    for (i,entry) in entries.enumerate(){
+        if stop.load(Ordering::Acquire){return ToolResult::error("cancelled","Отменено.")}
+        if i>=512{partial=true;break}
+        let Ok(e)=entry else{partial=true;continue};
+        let Some(name)=e.file_name().to_str().map(str::to_owned)else{continue};
+        if !matches_filter(pattern,&name)||resolve(base,&name).is_none(){continue}
+        let Ok(t)=e.file_type()else{partial=true;continue};
+        if t.is_symlink()||(!t.is_dir()&&!t.is_file())||(files_only&&!t.is_file()){continue}
+        let m=if modified {
+            e.metadata().ok().and_then(|m|m.modified().ok())
+                .map(|time|chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339_opts(chrono::SecondsFormat::Secs,true))
+                .unwrap_or_else(||"unknown".into())
+        }else{String::new()};
+        rows.push((name,t.is_dir(),m));
+    }
+    rows.sort_unstable_by(|a,b|a.0.cmp(&b.0));
+    let mut result=String::from("exit=0\n");
+    if rows.is_empty(){result.push_str("Совпадений нет.\n");}
+    for (name,is_dir,mtime) in rows{
+        result.push_str(&name);if is_dir{result.push('/');}
+        if modified{result.push_str("\tLastWriteTimeUtc=");result.push_str(&mtime);}
+        result.push('\n');
+        if result.len()>=1600{partial=true;break}
+    }
+    if partial{result.push_str("\n[проверена часть файлов]")}
+    ToolResult::ok(bounded(result))
+}
+
+#[cfg(windows)]
 fn file(base:&Path,rel:&str,mode:FileMode<'_>,stop:&AtomicBool)->ToolResult{
     use std::io::Read;
     let Some(path)=resolve(base,rel)else{return invalid()};
@@ -286,9 +362,10 @@ fn file(base:&Path,rel:&str,mode:FileMode<'_>,stop:&AtomicBool)->ToolResult{
         FileMode::Tail(n)=>{let lines=text.split_inclusive('\n').collect::<Vec<_>>();lines[lines.len().saturating_sub(n)..].concat()}
         FileMode::Lines=>format!("{}\n",text.bytes().filter(|b|*b==b'\n').count()),
         FileMode::Range(a,b)=>text.split_inclusive('\n').skip(a-1).take(b-a+1).collect(),
-        FileMode::Find(term)=>{
+        FileMode::Find(term,case_sensitive)=>{
+            let needle=if case_sensitive{term.to_owned()}else{term.to_lowercase()};
             let mut out=String::new();
-            for (i,l) in text.lines().enumerate(){if stop.load(Ordering::Acquire){return ToolResult::error("cancelled","Отменено.")}if l.contains(term){out.push_str(&format!("{}:{}\n",i+1,l));if out.len()>1600{break}}}
+            for (i,l) in text.lines().enumerate(){if stop.load(Ordering::Acquire){return ToolResult::error("cancelled","Отменено.")}if if case_sensitive{l.contains(&needle)}else{l.to_lowercase().contains(&needle)}{out.push_str(&format!("{}:{}\n",i+1,l));if out.len()>1600{break}}}
             if out.is_empty(){return ToolResult::ok("Совпадений нет.".into())}out
         }
     };
@@ -310,8 +387,10 @@ fn execute_with(args:serde_json::Value,root:&Path,_extended:bool,stop:&AtomicBoo
     match parse(raw){
         Some(ReadCommand::Pwd)=>ToolResult::ok(format!("exit=0\n{}\n",root.display())),
         Some(ReadCommand::List(rel,r))=>resolve(&root,rel).map_or_else(invalid,|p|list(&p,r,stop)),
+        Some(ReadCommand::FilteredList{path,pattern,files_only,modified})=>resolve(&root,path)
+            .map_or_else(invalid,|p|filtered_list(&p,pattern,files_only,modified,stop)),
         Some(ReadCommand::File(rel,m))=>file(&root,rel,m,stop),
-        Some(ReadCommand::Search(t,rel))=>resolve(&root,rel).map_or_else(invalid,|p|search(&p,t,stop)),
+        Some(ReadCommand::Search(t,rel,case_sensitive))=>resolve(&root,rel).map_or_else(invalid,|p|search(&p,t,case_sensitive,stop)),
         // Never turn an invalid read or navigation into a raw shell command.
         None=>invalid(),
     }
@@ -376,6 +455,57 @@ mod tests {
             let r=read(root.path(),cmd);assert_eq!(r.outcome,"ok","{cmd}: {}",r.message);assert!(r.message.contains(expected),"{cmd}: {}",r.message)
         }
         assert!(!read(root.path(),"Get-Content -LiteralPath 'src/text file.txt' -Tail 1").message.contains("first"));
+    }
+
+    #[test]
+    fn native_filtered_list_is_literal_bounded_and_never_runs_a_pipeline(){
+        let root=tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("src")).unwrap();
+        for name in ["alpha.TXT","beta.txt","notes.md",".hidden.txt"]{
+            std::fs::write(root.path().join("src").join(name),"private file body").unwrap();
+        }
+        std::fs::create_dir(root.path().join("src/folder.txt")).unwrap();
+        let filtered=read(root.path(),"Get-ChildItem -LiteralPath src -Filter *.txt -File | Select-Object Name, LastWriteTime");
+        assert_eq!(filtered.outcome,"ok","{}",filtered.message);
+        assert!(filtered.message.contains("alpha.TXT")&&filtered.message.contains("beta.txt"));
+        assert!(filtered.message.contains("LastWriteTimeUtc="));
+        for unwanted in ["notes.md",".hidden.txt","folder.txt","private file body"]{
+            assert!(!filtered.message.contains(unwanted),"{unwanted}");
+        }
+        assert!(read(root.path(),"Get-ChildItem -LiteralPath src -Filter 'b?ta.txt'").message.contains("beta.txt"));
+        for bad in [
+            "Get-ChildItem -Filter '../*.txt'",
+            "Get-ChildItem -Filter 'C:/Windows/*'",
+            "Get-ChildItem -Filter '[x].txt'",
+            "Get-ChildItem -Filter *.txt | Remove-Item",
+            "Get-ChildItem -Filter *.txt | Select-Object FullName",
+            "Get-ChildItem -Filter *.txt | Select-Object Name; Write-Output x",
+            "Get-ChildItem -LiteralPath ../ -Filter *.txt",
+        ]{
+            assert_eq!(read(root.path(),bad).outcome,"error","{bad}");
+        }
+        assert!(root.path().join("src/alpha.TXT").exists());
+    }
+
+    #[test]
+    fn powershell_search_uses_literal_case_and_current_path(){
+        let root=tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("src")).unwrap();
+        std::fs::write(root.path().join("src/id.txt"),"Build identifier: ZETA-42").unwrap();
+        let command="Get-ChildItem -Recurse -File | Select-String -Pattern build -SimpleMatch";
+        let found=read(root.path(),command);
+        assert_eq!(found.outcome,"ok","{}",found.message);
+        assert!(found.message.contains("ZETA-42"));
+        assert!(read(root.path(),"Select-String -LiteralPath src/id.txt -Pattern build -SimpleMatch").message.contains("ZETA-42"));
+        assert!(!read(root.path(),"Get-ChildItem -File -Recurse | Select-String -CaseSensitive -SimpleMatch -Pattern build").message.contains("ZETA-42"));
+        assert!(!read(root.path(),"grep -rn build src").message.contains("ZETA-42"));
+        assert_ne!(read_stamp(command),read_stamp("Get-ChildItem -Recurse -File | Select-String -Pattern build -SimpleMatch -CaseSensitive"));
+        for bad in [
+            "Get-ChildItem -LiteralPath ../ -Recurse -File | Select-String -Pattern build -SimpleMatch",
+            "Get-ChildItem -Recurse | Select-String -Pattern build -SimpleMatch",
+            "Get-ChildItem -Recurse -File | Select-String -Pattern build",
+            "Get-ChildItem -Recurse -File | Select-String -Pattern build -SimpleMatch | Remove-Item",
+        ]{assert_eq!(read(root.path(),bad).outcome,"error","{bad}");}
     }
 
     #[test]

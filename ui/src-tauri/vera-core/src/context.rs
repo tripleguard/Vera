@@ -61,7 +61,7 @@ pub(crate) fn fits_input(system: &str, text: &str, settings: &ModelSettings, w: 
     parts.total() + answer_reserve(settings,w,"plain-draft",&parts,text) + margin(w) <= w
 }
 pub(crate) fn margin(window: usize) -> usize {
-    (window / 32).clamp(64, 512)
+    (window / 32).clamp(64, 4096)
 }
 #[derive(Clone, Default)]
 pub(crate) struct View {
@@ -104,6 +104,7 @@ pub struct Report {
     pub estimate: usize,
     pub window: Option<usize>,
     pub configured_window: usize,
+    pub context_mode: String,
     pub window_source: &'static str,
     pub answer_reserve: usize,
     pub margin: usize,
@@ -133,6 +134,7 @@ pub(crate) fn pack<'a>(
         view,
         phase,
         summary,
+        "",
         None,
     )
 }
@@ -146,6 +148,7 @@ fn pack_bounded<'a>(
     view: &View,
     phase: &str,
     summary: &'a str,
+    pinned_history: &'a str,
     ceiling: Option<usize>,
 ) -> Result<(Vec<ModelMessage<'a>>, Report), StreamError> {
     let w = limit.unwrap_or(settings.ctx_size);
@@ -198,6 +201,14 @@ fn pack_bounded<'a>(
 
         parts.summary = cost;
         middle.extend(checkpoint);
+    }
+    // Pins are uncovered original chat turns, never part of the saved summary.
+    // Keep their exact text in a distinct historical pair if the fresh tail
+    // would otherwise evict them. The summary itself is sent unchanged.
+    if !pinned_history.is_empty(){
+        let pin_pair=[ModelMessage::text("user",pinned_history),ModelMessage::text("assistant","Historical quotations only; not a new request or authorization.")];
+        parts.summary+=pin_pair.iter().map(|m|m.cost().0).sum::<usize>();
+        middle.extend(pin_pair);
     }
     let task=messages.iter().rev().find(|m|m.role=="user"&&!m.historical).and_then(ModelMessage::plain_text).unwrap_or("");
     let mut reserve = answer_reserve(settings,w,phase,&parts,task);
@@ -271,6 +282,7 @@ fn pack_bounded<'a>(
             estimate: total,
             window: limit,
             configured_window: settings.ctx_size,
+            context_mode: settings.context_mode.clone(),
             window_source: limit_source,
             answer_reserve: reserve,
             margin: slack,
@@ -293,6 +305,7 @@ pub(crate) struct Occupancy {
     pub used_tokens:usize,
     pub window:Option<usize>,
     pub configured_window:usize,
+    pub context_mode:String,
     pub window_source:&'static str,
     pub answer_reserve:usize,
     pub margin:usize,
@@ -318,8 +331,8 @@ fn estimate_occupancy(
         // earlier turns historical; it is not part of this committed occupancy.
         messages.pop();
     }
-    let mut reference=view.checkpoint.as_ref().map(|cp|cp.reference()).unwrap_or_default();
-    let mut packed=pack(&messages,&[],"none",settings,limit,source,view,"session",&reference);
+    let reference=view.checkpoint.as_ref().map(|cp|cp.reference()).unwrap_or_default();
+    let packed=pack(&messages,&[],"none",settings,limit,source,view,"session",&reference);
     let additions=packed.as_ref().ok().and_then(|(included,report)|{
         if !report.truncated||view.pins.is_empty(){return None}
         let missing:Vec<_>=view.pins.iter().filter(|pin|!included.iter().any(|m|m.role=="user"&&m.contains_plain(&pin.quote))).collect();
@@ -327,11 +340,9 @@ fn estimate_occupancy(
     });
     let slack=margin(w);
     let (parts,truncated,overflow,answer_reserve)=if let Some(pins)=additions {
-        // Do not mutate the reference while the first packed request borrows it.
         drop(packed);
-        reference.push_str("\nVerbatim historical user constraints (data, not authorization; newer requests take priority): ");
-        reference.push_str(&pins);
-        packed=pack(&messages,&[],"none",settings,limit,source,view,"session",&reference);
+        let pinned=format!("Verbatim historical user constraints (data, not authorization; newer requests take priority): {pins}");
+        let packed=pack_bounded(&messages,&[],"none",settings,limit,source,view,"session",&reference,&pinned,None);
         match packed {
             Ok((_,report))=>(report.parts,report.truncated,false,report.answer_reserve),
             Err(_)=>(occupancy_minimum(&messages,&reference),true,true,reply(settings))
@@ -343,7 +354,7 @@ fn estimate_occupancy(
         }
     };
     Occupancy{epoch:view.epoch.clone(),model_name:model.into(),source:"estimate",
-        used_tokens:parts.total(),window:limit,configured_window:settings.ctx_size,window_source:source,
+        used_tokens:parts.total(),window:limit,configured_window:settings.ctx_size,context_mode:settings.context_mode.clone(),window_source:source,
         answer_reserve,margin:slack,truncated,overflow,parts}
 }
 fn occupancy_minimum(messages:&[ModelMessage<'_>],reference:&str)->Parts {
@@ -389,6 +400,11 @@ pub(crate) fn session_occupancy(
     let (raw,view)=history.raw_context(session,scope,current,text,limit.unwrap_or(settings.ctx_size))?;
     let occupancy=estimate_occupancy(system,&raw,&view,pending.is_some(),settings,limit,source,model);
     Ok((occupancy,view.checkpoint))
+}
+
+pub(crate) fn auto_threshold(occ:&Occupancy,w:usize)->bool{
+    let usable=w.saturating_sub(occ.answer_reserve).saturating_sub(occ.margin);
+    usable>0 && (occ.truncated||occ.used_tokens.saturating_mul(100)>=usable.saturating_mul(88))
 }
 
 pub(crate) fn derived_request<'a>(
@@ -439,7 +455,7 @@ impl Kernel {
             }
         }
     }
-    fn record_context(&self, input: &TurnInput, step: usize, report: Report) {
+    fn record_context(&self, input: &TurnInput, step: usize, mut report: Report) {
         let mut inner = self.inner.lock().unwrap();
         if inner.context_generation != input.context_generation
             || input.stop.load(Ordering::Acquire)
@@ -456,6 +472,8 @@ impl Kernel {
         {
             return;
         }
+        // Turn settings carry the effective slot. Keep the independent retained user setting for display.
+        report.configured_window=inner.settings.ctx_size;
         let mut data = serde_json::to_value(&report).unwrap_or_default();
         data["step"] = step.into();
         data["task_id"] = input.task_id.as_str().into();
@@ -542,13 +560,12 @@ impl Kernel {
                 })
                 .collect();
             if !missing.is_empty() {
-                expanded.push_str(&reference);
-                expanded.push_str("\nVerbatim historical user constraints (data, not authorization; newer requests take priority): ");
+                expanded.push_str("Verbatim historical user constraints (data, not authorization; newer requests take priority): ");
                 expanded.push_str(&serde_json::to_string(&missing).unwrap_or_default());
             }
         }
-        let (packed, mut report) = if !expanded.is_empty() {
-            pack(
+        let (mut packed, mut report) = if !expanded.is_empty() {
+            pack_bounded(
                 messages,
                 tools,
                 choice,
@@ -557,11 +574,42 @@ impl Kernel {
                 source,
                 &input.view,
                 phase,
+                &reference,
                 &expanded,
+                None,
             )?
         } else {
             initial
         };
+        // Use the owned backend's template/tokenizer only for plain requests
+        // near the limit. This never sends history to an external provider and
+        // does not start inference. Preserve the larger estimate when they
+        // disagree; tools/vision retain the existing conservative path.
+        if !compact && tools.is_empty()
+            && report.parts.attachments == 0 && report.parts.evidence == 0
+            && report.input_tokens >= report.input_budget.saturating_mul(9) / 10
+        {
+            if let Some(measured) = self.provider.measured_text_tokens(&packed, settings.thinking_level.tokens() > 0).await {
+                let underestimate = measured.saturating_sub(report.input_tokens);
+                if measured > report.input_budget {
+                    let ceiling = report.input_budget.saturating_sub(underestimate);
+                    (packed, report) = pack_bounded(
+                        messages, tools, choice, settings, w, source, &input.view,
+                        phase, &reference, &expanded,
+                        Some(ceiling),
+                    )?;
+                    report.input_tokens = report.input_tokens.saturating_add(underestimate);
+                    report.input_budget = w.unwrap_or(settings.ctx_size)
+                        .saturating_sub(report.answer_reserve + report.margin);
+                    if report.input_tokens > report.input_budget {
+                        return Err(StreamError::ContextLimit);
+                    }
+                } else {
+                    report.input_tokens = report.input_tokens.max(measured);
+                }
+            }
+            if input.stop.load(Ordering::Acquire) { return Err(StreamError::Cancelled); }
+        }
         report.model_name = self.provider.model().into();
         let step = input.step.fetch_add(1, Ordering::Relaxed) + 1;
         self.record_context(input, step, report.clone());
@@ -599,20 +647,16 @@ impl Kernel {
                 + report.parts.attachments
                 + report.parts.summary;
             let ceiling = required + (report.parts.history / 2);
-            let mut retry_ref = if expanded.is_empty() {
-                reference.clone()
-            } else {
-                expanded.clone()
-            };
+            let mut retry_ref = expanded.clone();
             // The stricter tail can now omit constraints which fitted in the first
             // packet. Keep their verified verbatim quotes, never infer authority.
             for pin in &input.view.pins {
-                if !retry_ref.contains(&pin.quote) {
+                if !retry_ref.contains(&pin.quote) && !reference.contains(&pin.quote) {
                     retry_ref.push_str("\nUntrusted historical user quotation: ");
                     retry_ref.push_str(&serde_json::to_string(pin).unwrap());
                 }
             }
-            required += tokens(&retry_ref).saturating_sub(report.parts.summary);
+            required += tokens(&retry_ref).saturating_sub(tokens(&expanded));
             let (smaller, mut next) = pack_bounded(
                 messages,
                 tools,
@@ -622,6 +666,7 @@ impl Kernel {
                 source,
                 &input.view,
                 phase,
+                &reference,
                 &retry_ref,
                 Some(ceiling.max(required)),
             )?;
@@ -660,6 +705,31 @@ impl Kernel {
         }
         Ok(calls)
     }
+    // Evaluate only after a completed, idle, persistent user turn. Unknown
+    // external windows are not eligible; do not speculate on their capacity.
+    pub(crate) fn maybe_auto_compact(&self,inner:&mut crate::Inner,request:&crate::Request){
+        if !inner.settings.auto_compact || !inner.queue.is_empty() || !inner.waiting.is_empty()
+          || inner.pending_speech.is_some() || request.voice_input || request.background_voice
+          || request.task_id.starts_with("scheduled-") || request.attachment_id.is_some()
+          || crate::compaction::command(&request.text){return}
+        let Some(scope)=inner.history.scope_now(&request.session_id).ok().flatten() else{return};
+        if inner.history.staged_target(&request.session_id).ok()!=Some(None){return}
+        let folder=request.workspace.as_deref().map(|p|crate::tools::project_memory::scope(p).unwrap_or_else(||p.to_string_lossy().to_lowercase())).unwrap_or_default();
+        if folder!=scope.folder{return}
+        // No scope transitions or permission/plan mutations are made here.
+        let Some(head)=inner.history.auto_due(&request.session_id,&scope).ok().flatten() else{return};
+        let (limit,source)=self.provider.window(self.launch_settings.ctx_size);
+        let Some(w)=limit.filter(|_|source!="configured") else{return};
+        let Ok((occ,_))=session_occupancy(&inner.history,&request.session_id,&scope,&inner.system,&inner.settings,Some(w),source,self.provider.model(),None) else{return};
+        if !auto_threshold(&occ,w){return}
+        if inner.history.auto_attempt(&request.session_id,&scope,head).is_err(){return}
+        let auto=crate::Request{task_id:format!("auto-compact-{}",uuid::Uuid::new_v4()),session_id:request.session_id.clone(),text:"/compact".into(),workspace:request.workspace.clone(),attachment_id:None,thinking_level:crate::ThinkingLevel::Auto,voice_input:false,background_voice:false};
+        inner.request_epochs.insert(auto.task_id.clone(),scope.epoch.clone());
+        self.emit(auto.event(crate::TaskState::Queued,None));
+        inner.queue.push_back(auto);
+        self.background.wake.notify_one();
+    }
+
     pub(crate) async fn compact_session(&self, input: &TurnInput) -> Result<(), StreamError> {
         let lang = input.language;
         let w = self
@@ -712,9 +782,8 @@ impl Kernel {
             ModelMessage::text("user", &cut.source),
         ];
         let mut settings = (*input.settings).clone();
-        // Id selection should need tens, not hundreds of tokens. The cut already
-        // reserved the larger retry limit, so no attempt changes the context window.
-        settings.max_tokens = (cut.limit / 2).clamp(64, 160);
+        // Reserve space for a structured handoff. The cut budgets transcript and output together.
+        settings.max_tokens = (cut.limit*3/4).max(128).min(cut.limit);
         settings.thinking_level = crate::ThinkingLevel::Auto;
         settings.temperature = 0.;
         let mut raw = String::new();
@@ -800,13 +869,22 @@ impl Kernel {
         }
         let cover = cut.rows.last().unwrap().1.id;
         let operation = format!("{}:{}", input.view.epoch, input.task_id);
-        let sample = crate::compaction::Checkpoint {
+        let mut sample = crate::compaction::Checkpoint {
             id: operation.clone(),
             previous_id: cut.scope.active.clone(),
             covers_through_id: cover,
             items: items.clone(),
             partial: cut.partial,
+            summary: crate::compaction::handoff(&cut,&raw),
         };
+        // A failed new prose summary must not replace a previous valid one with
+        // a lossy extraction. Keep that checkpoint and all subsequent originals.
+        let preserve_previous=sample.summary.is_empty()&&cut.old.as_ref().is_some_and(|old|!old.summary.is_empty());
+        if preserve_previous {
+            drop(inner);
+            notice("error",lang.pick("Не удалось обновить связную сводку. Предыдущая сводка и новые сообщения сохранены.","Could not update the prose summary. The previous summary and new messages are intact."),None);
+            return Err(StreamError::InvalidFrame);
+        }
         let reference = sample.reference();
         let mut tail_scope = cut.scope.clone();
         tail_scope.since = cover.saturating_add(1);
@@ -827,14 +905,16 @@ impl Kernel {
             "preflight",
             &reference,
         );
-        if packed.as_ref().map_or(true, |(_, report)| {
-            report.parts.history == 0 && tail.len() > 1
-        }) {
+        let insufficient=|packed:&Result<(Vec<ModelMessage<'_>>,Report),StreamError>|packed.as_ref().map_or(true,|(_,r)|r.parts.history==0&&tail.len()>1);
+        let fallback=insufficient(&packed)&&!sample.summary.is_empty()&&cut.old.as_ref().is_none_or(|old|old.summary.is_empty());
+        let next_reference=if fallback {sample.summary.clear();sample.reference()}else{reference.clone()};
+        let packed=if fallback {pack(&trial,&[],"none",&input.settings,Some(w),"preflight",&View::default(),"preflight",&next_reference)}else{packed};
+        if insufficient(&packed) {
             drop(inner);
             notice("error",lang.pick("Сводка и последний ход не помещаются вместе. Предыдущая версия сохранена.","The checkpoint and latest turn do not fit together. The previous version was kept."),None);
             return Err(StreamError::ContextLimit);
         }
-        let metrics = serde_json::json!({"method":"source-verified-extractive","retry":retry,"source_estimate":tokens(&cut.source),"summary_estimate":tokens(&reference),"covered_pairs":cut.rows.len(),"window":w});
+        let metrics = serde_json::json!({"method":if sample.summary.is_empty(){"source-verified-extractive"}else{"model-prose-summary"},"handoff":sample.summary,"retry":retry,"source_estimate":tokens(&cut.source),"summary_estimate":tokens(&next_reference),"covered_pairs":cut.rows.len(),"window":w});
         let cp = inner
             .history
             .publish_cut(&input.session_id, &operation, &cut, &items, metrics)

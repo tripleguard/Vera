@@ -136,6 +136,67 @@ impl Fit {
 }
 
 impl ManagedLlama {
+    fn context_retry_file(&self) -> PathBuf {
+        self.profile.join("llama-context-fallback.json")
+    }
+
+    pub(super) fn context_retry_cap(&self, devices: Option<&str>, host: Option<vera_core::context_capacity::HostMemory>, gpu: Option<u64>) -> Option<usize> {
+        // A small feedback record avoids repeating an allocation failure on
+        // every launch. A changed memory bucket, runtime, model or user profile
+        // invalidates it; it never raises the plan.
+        let mut hash = DefaultHasher::new();
+        self.context_window().hash(&mut hash);
+        self.engine_label().hash(&mut hash);
+        self.economy_context.hash(&mut hash);
+        self.checkpoints.hash(&mut hash);
+        for pair in self.args.windows(2) {
+            if pair[0] != "--port" { pair[1].hash(&mut hash); }
+        }
+        for path in [self.weights.as_path(), self.exe()] {
+            path.hash(&mut hash);
+            let meta=path.metadata().ok()?;
+            meta.len().hash(&mut hash);
+            meta.modified().ok()?.hash(&mut hash);
+        }
+        self.projector_on_gpu.hash(&mut hash);
+        if let Some(path)=&self.projector {
+            path.hash(&mut hash);
+            let meta=path.metadata().ok()?;
+            meta.len().hash(&mut hash);
+            meta.modified().ok()?.hash(&mut hash);
+        }
+        // Bucket dynamic memory in 1 GiB bands, while keeping the adapter name.
+        const GIB: u64=1024*1024*1024;
+        let host=host?;
+        (host.physical/GIB).hash(&mut hash);
+        (host.commit/GIB).hash(&mut hash);
+        gpu.map(|n|n/GIB).hash(&mut hash);
+        for line in devices.unwrap_or("").lines() {
+            line.rsplit_once(" MiB, ").map_or(line,|(id,_)|id).hash(&mut hash);
+        }
+        let key=hash.finish();
+        *self.context_fallback_key.lock().unwrap()=Some(key);
+        let file=File::open(self.context_retry_file()).ok()?;
+        if file.metadata().ok()?.len()>1024 {return None;}
+        let record: (u64,usize)=serde_json::from_reader(file.take(1024)).ok()?;
+        (record.0==key && [1024,2048,4096,8192,16384,32768,65536].contains(&record.1)
+            && record.1<self.context_window()).then_some(record.1)
+    }
+
+    pub(super) fn remember_context_retry_cap(&self) {
+        if !self.context_retry_used.load(std::sync::atomic::Ordering::Acquire) { return; }
+        let Some(key)=*self.context_fallback_key.lock().unwrap() else {return;};
+        let file=self.context_retry_file();
+        let save=|| -> Option<()> {
+            let mut temp=tempfile::NamedTempFile::new_in(file.parent()?).ok()?;
+            serde_json::to_writer(&mut temp,&(key,self.context_window())).ok()?;
+            temp.flush().ok()?;
+            temp.persist(file).ok()?;
+            Some(())
+        };
+        let _=save();
+    }
+
     pub(super) fn fit_file(&self) -> PathBuf {
         self.profile.join("llama-fit.json")
     }
@@ -152,6 +213,9 @@ impl ManagedLlama {
         }
         let mut hash = DefaultHasher::new();
         self.checkpoints.hash(&mut hash);
+        // Context is chosen before fit lookup. Do not reuse the placement
+        // fitted for a different KV size or a startup memory fallback.
+        self.context_window().hash(&mut hash);
         if compact_reserve {
             super::TEXT_RESERVE_MIB.hash(&mut hash);
         }

@@ -7,9 +7,9 @@ use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Stdio},
-    sync::Mutex,
+    sync::{Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}},
 };
-use vera_core::{ModelSettings, GGUF_INVALID_PATH, GGUF_NOT_FOUND};
+use vera_core::{context_capacity::{self, ModelCapacity}, ModelSettings, GGUF_INVALID_PATH, GGUF_NOT_FOUND};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 // Leave the larger llama.cpp default reserve for economy and vision workloads.
@@ -60,6 +60,14 @@ pub struct ManagedLlama {
     profile: PathBuf,
     args: Vec<String>,
     auto_text: bool,
+    capacity: ModelCapacity,
+    auto_context: bool,
+    economy_context: bool,
+    q8_cache: bool,
+    planned_context: AtomicUsize,
+    context_retry_used: AtomicBool,
+    context_fallback_key: Mutex<Option<u64>>,
+    startup_verified: AtomicBool,
     checkpoints: usize,
     reservation: Mutex<Option<TcpListener>>,
     owned: Mutex<Option<Process>>,
@@ -141,6 +149,22 @@ impl ManagedLlama {
             .collect::<String>();
         let auto_text =
             !economy && projector.is_none() && matches!(engine, Engine::Vulkan | Engine::Cuda);
+        let auto_context = settings.context_mode == "auto";
+        let mut capacity = ModelCapacity::read(&weights,auto_context).unwrap_or_default();
+        // A projector also owns resources even when the next prompt is text.
+        // Include its file size in both independent estimates conservatively.
+        if let Some(projector) = &projector {
+            if let Ok(meta)=projector.metadata() {
+                capacity.weight_bytes=capacity.weight_bytes.saturating_add(meta.len());
+            } else {
+                capacity.kv_bytes_per_token_f16=None;
+            }
+        }
+        let economy_context = economy;
+        let q8_cache = settings.kv_cache == "q8_0";
+        let initial = context_capacity::plan(
+            &capacity, auto_context, settings.ctx_size, context_capacity::host_available(),
+            None, q8_cache, economy_context);
         let runtime = Self {
             endpoint: format!("http://127.0.0.1:{port}/v1"),
             model,
@@ -158,6 +182,14 @@ impl ManagedLlama {
             profile: profile.to_path_buf(),
             args: model_args(settings, port, economy),
             auto_text,
+            capacity,
+            auto_context,
+            economy_context,
+            q8_cache,
+            planned_context: initial.planned.into(),
+            context_retry_used: false.into(),
+            context_fallback_key: Mutex::new(None),
+            startup_verified: false.into(),
             checkpoints: if economy { 2 } else { 4 },
             reservation: Mutex::new(Some(listener)),
             owned: Mutex::new(None),
@@ -192,6 +224,25 @@ impl ManagedLlama {
             devices = None;
         }
         vera_core::perf::mark("probe_end", 0, None);
+        if self.auto_context {
+            let host = context_capacity::host_available();
+            let gpu = devices.as_deref().and_then(discrete_free);
+            let plan = context_capacity::plan(&self.capacity, true, self.context_window(),
+                host, gpu, self.q8_cache, self.economy_context);
+            // Until larger real vision fixtures are verified, keep auto vision
+            // runs at most 32K; do not penalize every multimodal user to 8K.
+            let planned=if self.projector.is_some() {plan.planned.min(32_768)}else{plan.planned};
+            self.planned_context.store(planned, Ordering::Release);
+            // Retry caps are only reused with matching model/runtime/launch
+            // settings and comparable current free memory on this device.
+            let cached = self.context_retry_cap(devices.as_deref(), host, gpu);
+            if let Some(cap) = cached {
+                self.planned_context.store(cap.min(planned), Ordering::Release);
+                vera_core::perf::mark("context_fallback_cache",0,Some(self.context_window()));
+            }
+            vera_core::perf::mark(plan.reason, 0, Some(planned));
+        }
+        vera_core::perf::mark("planned_context", 0, Some(self.context_window()));
         let (layers, compact_reserve) = self.placement(devices.as_deref());
         vera_core::perf::mark(if layers.is_some() {"fit_hit"} else {"fit_auto"}, 0, layers.map(|v| v as usize));
         // Keep the ephemeral port reserved through the device probe.
@@ -204,6 +255,10 @@ impl ManagedLlama {
         drop(reservation);
         *owned = Some(self.launch_with_fallback(layers, compact_reserve)?);
         Ok(())
+    }
+
+    pub(super) fn context_window(&self) -> usize {
+        self.planned_context.load(Ordering::Acquire)
     }
 
     pub fn engine_label(&self) -> &'static str {
@@ -223,6 +278,7 @@ impl ManagedLlama {
         let mut engine = self.engine.lock().unwrap();
         if let Some(next) = engine.fallback() {
             *engine = next;
+            *self.context_fallback_key.lock().unwrap()=None;
             true
         } else {
             false
@@ -284,6 +340,15 @@ impl ManagedLlama {
             }
         };
         let cpu = *self.engine.lock().unwrap() == Engine::Cpu;
+        // A backend fallback may remove GPU capacity before the first successful
+        // launch. Never *increase* the slot on restart-after-crash or during a turn.
+        if cpu && self.auto_context && !self.startup_verified.load(Ordering::Acquire) {
+            let planned = context_capacity::plan(&self.capacity, true, self.context_window(),
+                context_capacity::host_available(), None, self.q8_cache,
+                self.economy_context).planned.min(self.context_window());
+            self.planned_context.store(planned, Ordering::Release);
+        }
+        set("--ctx-size", self.context_window().to_string());
         if cpu {
             set("--n-gpu-layers", "0".into());
             set("--fit", "off".into());
@@ -321,7 +386,7 @@ impl ManagedLlama {
             command
                 .arg("--mmproj")
                 .arg(projector)
-                .args(["--image-max-tokens", &self.image_tokens.to_string()]);
+                .args(["--image-max-tokens", &self.image_tokens.min((self.context_window()/4).clamp(128,1024)).to_string()]);
             if cpu || !self.projector_on_gpu {
                 command.arg("--no-mmproj-offload");
             }
@@ -369,6 +434,29 @@ impl ManagedLlama {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
+    pub fn retry_smaller_context(&self) -> Result<bool, String> {
+        if !self.auto_context || self.startup_verified.load(Ordering::Acquire)
+            || self.context_retry_used.load(Ordering::Acquire) || self.context_window() <= 2048
+        {
+            return Ok(false);
+        }
+        let mut owned = self.owned.lock().unwrap();
+        let Some(process) = owned.as_mut() else { return Ok(false); };
+        if process.child.try_wait().map_err(crate::err)?.is_none() { return Ok(false); }
+        let mut log = String::new();
+        let path = self.profile.join("logs/llama-server.rust.log");
+        if File::open(path).and_then(|f|f.take(MAX_LOG_BYTES as u64).read_to_string(&mut log)).is_err()
+            || !startup_memory_error(&log) { return Ok(false); }
+        self.context_retry_used.store(true, Ordering::Release);
+        let smaller = (self.context_window()/2).min(8192).max(2048);
+        // This is a retry before readiness, not during execution.
+        drop(owned.take());
+        self.planned_context.store(smaller, Ordering::Release);
+        vera_core::perf::mark("context_memory_fallback",0,Some(smaller));
+        *owned = Some(self.launch_with_fallback(None, false)?);
+        Ok(true)
+    }
+
     pub fn retry_auto_fit(&self) -> Result<bool, String> {
         let mut owned = self.owned.lock().unwrap();
         if !owned
@@ -395,6 +483,8 @@ impl ManagedLlama {
     }
 
     pub fn model_ready(&self) {
+        self.startup_verified.store(true, Ordering::Release);
+        self.remember_context_retry_cap();
         vera_core::perf::mark("model_ready", 0, None);
         let exe = self.exe().to_owned();
         let profile = if self.cuda.as_ref() == Some(&exe) {
@@ -441,6 +531,33 @@ impl ManagedLlama {
         let process = self.owned.lock().unwrap().take();
         drop(process);
     }
+}
+
+// Only a recognized discrete adapter can justify a larger auto context. Do
+// not sum devices or count shared iGPU memory twice, and don't assume a multi-
+// GPU placement from a diagnostic list.
+fn discrete_free(devices: &str) -> Option<u64> {
+    let mut rows = devices.lines().map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "Available devices:");
+    let line = rows.next()?;
+    if rows.next().is_some() || !line.to_ascii_lowercase().contains("nvidia") { return None; }
+    line.rsplit_once(" MiB, ")?.1.strip_suffix(" MiB free)")?
+        .parse::<u64>().ok()?.checked_mul(1024*1024)
+}
+fn startup_memory_error(log: &str) -> bool {
+    let lower = log.to_ascii_lowercase();
+    ["out of memory", "error_out_of_device_memory", "error_out_of_host_memory",
+     "failed to allocate memory", "failed to allocate buffer", "not enough memory",
+     "failed to allocate kv cache"].iter().any(|part| lower.contains(part))
+}
+
+#[test]
+fn auto_context_probe_and_failure_classification() {
+    assert_eq!(discrete_free("Available devices:\n  Vulkan0: NVIDIA GPU (8192 MiB, 6900 MiB free)"),Some(6900*1024*1024));
+    assert!(discrete_free("Available devices:\n  Vulkan0: AMD iGPU (8192 MiB, 6900 MiB free)").is_none());
+    assert!(discrete_free("Vulkan0: NVIDIA GPU (8192 MiB, 6900 MiB free)\nVulkan1: NVIDIA GPU (8192 MiB, 6900 MiB free)").is_none());
+    assert!(startup_memory_error("ggml_backend_alloc_ctx_tensors: failed to allocate buffer"));
+    assert!(!startup_memory_error("unsupported model architecture"));
 }
 
 fn bounded_log(mut input: impl Read, log: File) {

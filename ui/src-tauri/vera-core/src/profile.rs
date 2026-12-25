@@ -48,6 +48,8 @@ pub struct ModelSettings {
     pub vision_projector_path: Option<PathBuf>,
     pub vision_projector_offload: String,
     pub ctx_size: usize,
+    pub context_mode: String,
+    pub auto_compact: bool,
     pub server_port: u16,
     pub device: String,
     pub kv_cache: String,
@@ -76,6 +78,9 @@ impl Default for ModelSettings {
             vision_projector_path: None,
             vision_projector_offload: "cpu".into(),
             ctx_size: 8192,
+            // Legacy profiles with any explicit value remain manual.
+            context_mode: "manual".into(),
+            auto_compact: false,
             server_port: 29741,
             device: "auto".into(),
             kv_cache: "f16".into(),
@@ -103,6 +108,7 @@ impl ModelSettings {
             serde_json::from_value(config.get("model").cloned().unwrap_or_else(|| json!({})))
                 .map_err(|error| format!("Некорректные настройки модели: {error}"))?;
         if !(1024..=262_144).contains(&model.ctx_size)
+            || !matches!(model.context_mode.as_str(), "manual" | "auto")
             || model.max_tokens > crate::context::MAX_REPLY_TOKENS
             || model.device.len() > 128
             || model.device.chars().any(char::is_control)
@@ -123,6 +129,7 @@ impl ModelSettings {
     pub(crate) fn same_server(&self, other: &Self) -> bool {
         self.path == other.path
             && self.ctx_size == other.ctx_size
+            && self.context_mode == other.context_mode
             && self.server_port == other.server_port
             && self.device == other.device
             && self.kv_cache == other.kv_cache
@@ -475,6 +482,19 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_context_migrates_as_manual_and_mode_requires_restart() {
+        for n in [1024,2048,4096,8192,16384,32768,65536,131072,262144] {
+            let manual=ModelSettings::from_config(&json!({"model":{"ctx_size":n}})).unwrap();
+            assert_eq!(manual.context_mode,"manual");
+            assert_eq!(manual.ctx_size,n);
+            let auto=ModelSettings::from_config(&json!({"model":{"ctx_size":n,"context_mode":"auto"}})).unwrap();
+            assert_eq!(auto.ctx_size,n);
+            assert!(!manual.same_server(&auto));
+        }
+        assert!(ModelSettings::from_config(&json!({"model":{"context_mode":"bad"}})).is_err());
+    }
 
     #[test]
     fn resource_mode_preserves_other_ui_settings() {

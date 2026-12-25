@@ -42,3 +42,12 @@
     .ctx-shelf { flex-wrap: wrap; }
     .ctx-notice { flex: 1 1 120px; }
 }
+
+.compact-marker{width:min(100%,var(--chat-content-width,760px));margin:4px auto 12px;font-size:13px;color:var(--vera-muted,currentColor)}
+.compact-marker-toggle{display:flex;align-items:center;justify-content:center;gap:12px;width:100%;background:none;border:0;color:inherit;cursor:pointer;font:inherit;padding:4px}
+.compact-marker-toggle:before,.compact-marker-toggle:after{content:'';height:1px;background:currentColor;opacity:.2;flex:1}
+.compact-marker-toggle:focus-visible{outline:none}.compact-marker-toggle:focus-visible span,.compact-marker-summary summary:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.compact-marker-summary{padding:5px 14px;user-select:text}.compact-marker-summary ul{list-style:disc;padding-inline-start:18px;margin:4px 0 8px}.compact-marker-summary li,.compact-marker-summary pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.compact-summary-text{margin:5px 0;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;line-height:1.55}
+.ctx-notice-sr{position:absolute!important;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);pointer-events:none}
+.ctx-notice-sr button{display:none}

@@ -645,7 +645,11 @@ async fn start_kernel(
 async fn wait_for_model(kernel: &Kernel, process: &ManagedLlama) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(300);
     loop {
+        kernel.set_managed_context_plan(process.context_window());
         if !process.alive() {
+            if process.retry_smaller_context()? {
+                continue;
+            }
             if process.retry_auto_fit()? {
                 continue;
             }

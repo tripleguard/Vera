@@ -2451,6 +2451,174 @@ test('Harness compacts long tool exchanges, recovers from missing file and stops
     }finally{await app?.stop();await fixture.close();}
 });
 
+
+// The same failed strategy alternates with a successful directory listing.
+// A queued call after the stop must not run, and there is no final LLM retry.
+test('Harness guardrail stops alternating no-progress cycles and skips queued tail', {timeout:95000},async t=>{
+    for(const [lang,ctx,batch] of [['ru',8192,true],['en',2048,false]]){
+        await t.test(lang,async()=>{
+            let app,workspace,round=0,actions=0,warningReceived=false,recovery=false;
+            const provider=await mockProvider(({payload,response})=>{
+                function reply(text){
+                    response.writeHead(200,{'Content-Type':'text/event-stream'});
+                    response.end(Buffer.concat([frame(text),Buffer.from('data: [DONE]\n\n')]));
+                    return true;
+                }
+                if(recovery){
+                    const observation=payload.messages.findLast(m=>m.role==='tool');
+                    if(observation){
+                        assert.match(observation.content,/NEW-VERIFIED-FILE/);
+                        assert.doesNotMatch(observation.content,/Цикл без прогресса|Cycle without progress/);
+                        return reply('Recovered with a new read');
+                    }
+                    toolStream(response,'recovery','shell',{command:'Get-Content tail.txt'});
+                    return true;
+                }
+                round++;
+                assert.ok(payload.tools?.some(t=>t.function.name==='shell'),'The guard never requests a separate analysis');
+                assert.ok(!payload.tools.some(t=>['project_write','project_mkdir','powershell'].includes(t.function.name)));
+                const tools=payload.messages.filter(m=>m.role==='tool');
+                const warned=tools.some(m=>/Цикл без прогресса|Cycle without progress/.test(m.content));
+                if(warned)warningReceived=true;
+                const calls=[];
+                for(let k=0;k<(batch?2:1);k++){
+                    const command=(actions++%2===0)?'Set-Location absent-folder':'Set-Location @/; Get-ChildItem';
+                    calls.push({index:k,id:'cycle-'+actions,type:'function',function:{name:'shell',arguments:JSON.stringify({command})}});
+                }
+                if(batch&&warned){
+                    calls.push({index:calls.length,id:'unexecuted-tail',type:'function',function:{name:'shell',arguments:JSON.stringify({command:'Get-Content tail.txt'})}});
+                }
+                response.writeHead(200,{'Content-Type':'text/event-stream'});
+                response.end('data: '+JSON.stringify({choices:[{delta:{tool_calls:calls},finish_reason:'tool_calls'}]})+'\n\ndata: [DONE]\n\n');
+                return true;
+            });
+            try{
+                app=await appFor(provider.endpoint,'fixture',undefined,async d=>{
+                    await seedExternal(d,provider.endpoint,'fixture');
+                    const cfgPath=path.join(dataPath(d),'config.json');
+                    const cfg=JSON.parse(await fs.readFile(cfgPath,'utf8'));
+                    cfg.model.ctx_size=ctx; cfg.model.max_tokens=256;
+                    cfg.interface={language:lang};
+                    await fs.writeFile(cfgPath,JSON.stringify(cfg));
+                    workspace=path.join(d,'workspace');await fs.mkdir(workspace);
+                    await fs.writeFile(path.join(workspace,'tail.txt'),'OLD-TAIL-SECRET-FIXTURE');
+                });
+                const chat=await app.view('chat');
+                await chat.evaluate('localStorage.setItem("vera_workspace_directory",'+JSON.stringify(workspace)+')');
+                const goal=lang==='ru'?'Изучи рабочую папку проекта и опиши структуру.':'Inspect the project workspace and describe its structure.';
+                const row=await nextAnswer(app,chat,goal,0,25000);
+                const receipts=JSON.parse(row.metadata_json).tool_receipts;
+                t.diagnostic(JSON.stringify({lang,ctx,batch,round,warningReceived,receipts:receipts.map(r=>[r.id,r.outcome,r.error_code]),answer:row.content}));
+                assert.ok(warningReceived,'Warning was present in a real next tool result');
+                assert.match(row.content,lang==='ru'?/цикл из 2 действий.*Работа не завершена/is:/2-action cycle.*Work is incomplete/is);
+                assert.ok(receipts.length>=6&&receipts.length<=8,'Stopped well before general action budget');
+                assert.ok(receipts.some(r=>r.outcome==='ok')&&receipts.some(r=>r.error_code==='file_missing'));
+                assert.ok(!receipts.some(r=>r.id==='unexecuted-tail'),'Did not execute queued action after stop');
+                assert.doesNotMatch(JSON.stringify(provider.calls.map(c=>c.payload.messages)),/OLD-TAIL-SECRET-FIXTURE/);
+                // New task in the same session can read the file, with no loop state inherited.
+                recovery=true;
+                await fs.writeFile(path.join(workspace,'tail.txt'),'NEW-VERIFIED-FILE');
+                const result=await nextAnswer(app,chat,lang==='ru'?'Прочитай tail.txt в рабочей папке проекта':'Read tail.txt in the project workspace.',row.id,20000);
+                assert.match(result.content,/Recovered with a new read/);
+            }finally{await app?.stop();await provider.close();}
+        });
+    }
+});
+
+
+test('Harness guardrail detects larger cycle containing duplicate successful reads',{timeout:50000},async t=>{
+    let app,workspace,round=0;
+    const provider=await mockProvider(({payload,response})=>{
+        assert.ok(payload.tools?.some(t=>t.function.name==='shell'));
+        const command=(round++%3===2)?'Get-ChildItem':'Get-Content stable.txt';
+        toolStream(response,'nested-cycle-'+round,'shell',{command});
+        return true;
+    });
+    try{
+        app=await appFor(provider.endpoint,'fixture',undefined,async d=>{
+            workspace=path.join(d,'workspace');await fs.mkdir(workspace);
+            await fs.writeFile(path.join(workspace,'stable.txt'),'UNCHANGED');
+        });
+        const chat=await app.view('chat');
+        await chat.evaluate('localStorage.setItem("vera_workspace_directory",'+JSON.stringify(workspace)+')');
+        const row=await nextAnswer(app,chat,'Изучи рабочую папку проекта и проведи обзор структуры.',0,20000);
+        const receipts=JSON.parse(row.metadata_json).tool_receipts;
+        t.diagnostic(JSON.stringify({round,receipts:receipts.length,answer:row.content}));
+        assert.match(row.content,/цикл из 3 действий.*Работа не завершена/is);
+        assert.equal(round,9);
+        assert.equal(receipts.length,9);
+        assert.ok(receipts.every(r=>r.outcome==='ok'));
+        assert.ok(provider.calls.some(c=>c.payload.messages.some(m=>m.role==='tool'&&m.content.includes('Цикл без прогресса'))));
+    }finally{await app?.stop();await provider.close();}
+});
+
+test('Harness guardrail steers invalid folder creation to the actually offered typed tool',{timeout:70000},async t=>{
+    let app,workspace,round=0,warned=false;
+    const provider=await mockProvider(({payload,response})=>{
+        round++;
+        if(warned){
+            response.writeHead(200,{'Content-Type':'text/event-stream'});
+            response.end(Buffer.concat([frame('Папка готова'),Buffer.from('data: [DONE]\n\n')]));
+            return true;
+        }
+        const observations=payload.messages.filter(m=>m.role==='tool');
+        if(observations.some(m=>m.content.includes('Цикл без прогресса'))){
+            assert.ok(payload.tools.some(t=>t.function.name==='project_mkdir'));
+            assert.ok(observations.some(m=>/Цикл без прогресса.*project_mkdir/.test(m.content)));
+            warned=true;toolStream(response,'correct-mkdir','project_mkdir',{path:'generated'});return true;
+        }
+        const command=round%2===1?'mkdir generated':'Get-ChildItem';
+        toolStream(response,'mkdir-cycle-'+round,'shell',{command});return true;
+    });
+    try{
+        app=await appFor(provider.endpoint,'fixture',undefined,async d=>{
+            workspace=path.join(d,'workspace');await fs.mkdir(workspace);
+            await fs.writeFile(path.join(workspace,'README.txt'),'Synthetic existing project');
+        });
+        const chat=await app.view('chat');
+        await chat.evaluate('localStorage.setItem("vera_workspace_directory",'+JSON.stringify(workspace)+')');
+        const row=await nextAnswer(app,chat,'Создай папку generated в текущем проекте.',0,25000);
+        const receipts=JSON.parse(row.metadata_json).tool_receipts;
+        t.diagnostic(JSON.stringify({warned,round,receipts:receipts.map(r=>[r.name,r.error_code]),reply:row.content}));
+        assert.ok(warned);
+        assert.equal(receipts.filter(r=>r.name==='project_mkdir'&&r.outcome==='ok').length,1);
+        assert.ok((await fs.stat(path.join(workspace,'generated'))).isDirectory());
+        assert.doesNotMatch(row.content,/Работа не завершена/);
+    }finally{await app?.stop();await provider.close();}
+});
+
+test('Harness guardrail allows a repeated successful read when the real data changes',{timeout:50000},async()=>{
+    let app,workspace,n=0;
+    const provider=await mockProvider(({payload,response})=>{
+        n++;
+        if(n===1){
+            toolStream(response,'first-read','shell',{command:'Get-Content a.txt'});return true;
+        }
+        if(n===2){
+            assert.match(payload.messages.findLast(m=>m.role==='tool').content,/REVISION-A/);
+            require('node:fs').writeFileSync(path.join(workspace,'a.txt'),'REVISION-B');
+            toolStream(response,'second-read','shell',{command:'Get-Content a.txt'});return true;
+        }
+        assert.match(payload.messages.findLast(m=>m.role==='tool').content,/REVISION-B/);
+        assert.doesNotMatch(JSON.stringify(payload.messages),/Цикл без прогресса/);
+        response.writeHead(200,{'Content-Type':'text/event-stream'});
+        response.end(Buffer.concat([frame('REVISION-B подтверждена.'),Buffer.from('data: [DONE]\n\n')]));
+        return true;
+    });
+    try{
+        app=await appFor(provider.endpoint,'fixture',undefined,async d=>{
+            workspace=path.join(d,'workspace');await fs.mkdir(workspace);
+            await fs.writeFile(path.join(workspace,'a.txt'),'REVISION-A');
+        });
+        const chat=await app.view('chat');
+        await chat.evaluate('localStorage.setItem("vera_workspace_directory",'+JSON.stringify(workspace)+')');
+        const row=await nextAnswer(app,chat,'Изучи рабочую папку проекта и проверь содержимое.',0,20000);
+        assert.match(row.content,/REVISION-B/);
+        assert.equal(n,3);
+        assert.ok(JSON.parse(row.metadata_json).tool_receipts.every(r=>r.outcome==='ok'));
+    }finally{await app?.stop();await provider.close();}
+});
+
 test('Harness verifies a rendered script, repairs the page and respects shell consent', {timeout: 95000}, async ()=>{
     const marker='DOM-'+require('node:crypto').randomInt(100000,999999);
     const steps=[
@@ -3237,7 +3405,8 @@ test('Workspace agent discovers an unknown file using native shell', { timeout: 
         t.diagnostic(await until(()=>chat.evaluate("document.querySelector('.vera-workspace-log-list')?.textContent.slice(-900)"),'tool diagnostics'));
         t.diagnostic(JSON.stringify({ms:Date.now()-start,answer:result.content.slice(0,200),calls}));
         assert.ok(result.content.includes(marker));
-        assert.ok(calls.length >= 2 && calls.every(c => ['shell','bash'].includes(c.name)));
+        // A single scoped text search can locate AND read the identifying line.
+        assert.ok(calls.length >= 1 && calls.every(c => ['shell','bash'].includes(c.name)&&c.outcome==='ok'));
     } finally { await app.stop(); }
 });
 
@@ -5263,6 +5432,46 @@ test('Rust WebView2 memory tool batches facts and never confirms a failed write'
     } finally { await app?.stop(); await fixture.close(); }
 });
 
+
+test('Rejected optional web lookup resumes the exact dialogue once without web access',{timeout:65000},async t=>{
+    for(const [lang,request,proposal,confirm,result] of [
+        ['ru','Предложи английскую подпись и спроси, вывести ли её в следующем ответе.','Предлагаю Locally Compiled. Вывести отдельной строкой?','Хорошо, используй этот вариант.','Locally Compiled'],
+        ['en','Propose a short label and wait for confirmation.','I suggest Built locally. Shall I print that label?','Okay, use that option.','Built locally'],
+    ]){
+        await t.test(lang,async()=>{
+            let app,confirmCalls=0;
+            const web=await webFixture();
+            const provider=await mockProvider(({response,payload,text})=>{
+                function reply(content){response.writeHead(200,{'Content-Type':'text/event-stream'});response.end(Buffer.concat([frame(content),Buffer.from('data: [DONE]\n\n')]));return true}
+                if(text===request)return reply(proposal);
+                if(text!==confirm)return false;
+                const prior=payload.messages.findIndex(m=>m.role==='user'&&m.content===request);
+                assert.ok(prior>=0);assert.equal(payload.messages[prior+1].content,proposal);
+                assert.equal(payload.messages.filter(m=>m.role==='user'&&m.content===confirm).length,1);
+                confirmCalls++;
+                if(confirmCalls===1){
+                    assert.ok(payload.tools?.some(x=>x.function.name==='web_search'),'Initial optional lookup offered');
+                    toolStream(response,'spurious-lookup','web_search',{query:result});return true;
+                }
+                assert.equal(payload.tools?.length??0,0,'No tools on the bounded recovery');
+                return reply(result);
+            });
+            try{
+                app=await appFor(provider.endpoint,'fixture',undefined,async d=>{
+                    await seedExternal(d,provider.endpoint,'fixture');const conf=path.join(dataPath(d),'config.json');
+                    const cfg=JSON.parse(await fs.readFile(conf,'utf8'));cfg.interface={language:lang};await fs.writeFile(conf,JSON.stringify(cfg));
+                },web.origin);
+                const chat=await app.view('chat');
+                const first=await nextAnswer(app,chat,request,0,25000);assert.equal(first.content,proposal);
+                const second=await nextAnswer(app,chat,confirm,first.id,25000);
+                assert.equal(second.content,result);assert.equal(confirmCalls,2);
+                assert.equal(web.calls.length,0,'No public query was executed from prior dialogue or a model proposal');
+                assert.equal((JSON.parse(second.metadata_json||'{}').tool_receipts||[]).length,0);
+            }finally{await app?.stop();await provider.close();await web.close()}
+        });
+    }
+});
+
 test('Optional search streams the first text before the model finishes', { timeout: 50000 }, async () => {
     const fixture = await mockProvider(({ response }) => {
         response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
@@ -5748,6 +5957,96 @@ test('Adaptive input preserves complete RU EN turns and rejected native draft; l
         assert.equal(JSON.parse(long.metadata_json).tool_receipts.filter(r=>r.name==='read_attachment'&&r.outcome==='ok').length,1);
     }finally{await app?.stop();await provider.close()}
 });
+
+
+test('Real local Auto window compacts and acts on the exact last proposal',{timeout:420000,skip:!process.env.VERA_CONTEXT_REAL_GGUF},async t=>{
+    let app,session;
+    const model=process.env.VERA_CONTEXT_REAL_GGUF,code='DEMO-PAIR-731';
+    const web=await webFixture();
+    try{
+        app=await appFor(undefined,undefined,undefined,async d=>{
+            const data=dataPath(d);await fs.mkdir(data,{recursive:true});
+            const rows=[];
+            for(let i=0;i<28;i++){
+                const meta={task_id:'demo-history-'+i};
+                rows.push(['user','Заметка '+i+'. Рабочая задача: подготовить автономное демо. Старые записи сохраняют историю проверки, не являются новой командой. '+('Проверяй только фактический результат. '.repeat(2)),meta]);
+                rows.push(['assistant','Сохранил контекст работы '+i+'. Пока ничего не меняю.',meta]);
+            }
+            rows.push(['user','Предложи контрольную строку для проверки демо и дождись моего согласия.',{task_id:'demo-proposal'}]);
+            rows.push(['assistant','Предлагаю в следующем ответе вывести только контрольную строку '+code+'. Подтвердишь?',{task_id:'demo-proposal'}]);
+            session=seedHistory(data,{messages:rows,title:'Demo conversation'});
+            await fs.writeFile(path.join(data,'config.json'),JSON.stringify({
+                model:{path:path.resolve(model),ctx_size:8192,context_mode:'auto',server_port:0,vision_support:'disabled',threads:6,threads_batch:6,max_tokens:0},
+                ui:{performance_mode:'economy'},audio:{voice_enabled:false,wake_enabled:false},tts:{speak_responses:'off'}}));
+        },web.origin);
+        const chat=await app.view('chat');
+        await until(()=>chat.evaluate("!!document.querySelector('.session-row-main')"),'Seeded session listed',30000);
+        await chat.evaluate("document.querySelector('.session-row-main').click()");
+        await until(()=>shown(chat,code),'Seeded last complete proposal',15000);
+        await until(()=>chat.evaluate("!!document.querySelector('.ctx-trigger')"),'Context ready',150000);
+        const occupancyBefore=await chat.evaluate('(async()=>await window.__TAURI_INTERNALS__.invoke("agent_session",{action:{type:"context_state",session_id:'+JSON.stringify(session)+',workspace:null}}))()');
+        await send(chat,'/сжать');
+        const terminal=await until(()=>chat.evaluate("document.querySelector('.compact-marker')?'ready':document.querySelector('.ctx-notice[data-status=error]')?.textContent||false"),'Real model produced durable checkpoint',210000);
+        assert.equal(terminal,'ready','Checkpoint did not finish: '+terminal);
+        const state=await chat.evaluate('(async()=>await window.__TAURI_INTERNALS__.invoke("agent_session",{action:{type:"context_state",session_id:'+JSON.stringify(session)+',workspace:null}}))()');
+        assert.ok(state.checkpoint?.id,'Checkpoint persisted');
+        assert.ok(state.checkpoint.summary?.length,'A cited semantic handoff was saved, not only quotations');
+        assert.ok(state.occupancy?.window>=1024&&state.occupancy.window<=8192,'Economy Auto planner bounded by verified slot');
+        if(process.env.VERA_CONTEXT_EXPECT_WINDOW)assert.equal(state.occupancy.window,Number(process.env.VERA_CONTEXT_EXPECT_WINDOW),'Known memory configuration keeps its verified 8K slot');
+        assert.ok(state.occupancy.used_tokens<occupancyBefore.occupancy.used_tokens,'The real checkpoint reduced the context estimate');
+        t.diagnostic(JSON.stringify({hasSemanticHandoff:!!state.checkpoint.summary?.length,beforeTokens:occupancyBefore.occupancy.used_tokens,occupancy:state.occupancy}));
+        const before=savedMessages(app.directory,session).at(-1).id;
+        const answer=await nextAnswer(app,chat,'да, сделай так',before,90000);
+        const report=await chat.evaluate('(async()=>await window.__TAURI_INTERNALS__.invoke("agent_session",{action:{type:"context_state",session_id:'+JSON.stringify(session)+',workspace:null}}))()');
+        const matchedProposal=answer.content.includes(code);
+        t.diagnostic(JSON.stringify({matchedProposal,answer:answer.content,phase:report.report?.phase,receipts:(JSON.parse(answer.metadata_json||'{}').tool_receipts||[]).map(r=>({name:r.name,outcome:r.outcome}))}));
+        let variantStandalone=true;
+        if(process.env.VERA_CONTEXT_FOLLOWUP_VARIANT==='1'){
+            const proposal=await nextAnswer(app,chat,'Предложи короткую английскую подпись со смыслом «Собрано локально» и спроси, выводить ли её отдельной строкой в следующем ответе.',answer.id,90000);
+            const approved=await nextAnswer(app,chat,'Хорошо, используй этот вариант.',proposal.id,90000);
+            // Compare the actual proposed English label, not a prescribed
+            // translation such as "Built locally". Format is reported separately.
+            const proposedLabel=proposal.content.match(/\*\*([A-Za-z][A-Za-z -]{2,48})\*\*/)?.[1]
+                ?? proposal.content.match(/\b[A-Za-z]+(?:[ -][A-Za-z]+){1,5}\b/)?.[0];
+            const semantic=!!proposedLabel&&approved.content.toLowerCase().includes(proposedLabel.toLowerCase());
+            const standalone=!!proposedLabel&&approved.content.trim().replace(/^\*\*|\*\*$/g,'').toLowerCase()===proposedLabel.toLowerCase();
+            t.diagnostic(JSON.stringify({secondProposal:proposal.content,secondConfirmation:approved.content,semantic,standalone,webRequests:web.calls.length}));
+            assert.ok(semantic,'A different short confirmation preserved the actual preceding label');
+            variantStandalone=standalone;
+        }
+        assert.ok(matchedProposal,'Model followed immediately preceding proposal, not old history');
+        assert.equal(answer.content.trim(),code,'The first confirmed text action must return just the proposed code');
+        assert.equal(web.calls.length,0,'The real demonstration did not query the public web or need its local fixture');
+        assert.ok(variantStandalone,'The second confirmed text action must produce the proposed label as a standalone line, not promise a future response');
+    }finally{await app?.stop();await web.close()}
+});
+
+test('Provider rejects an incomplete multi-call batch before any file mutation',{timeout:70000},async()=>{
+    let app,root,count=0;
+    const provider=await mockProvider(({response,payload})=>{
+        assert.ok(payload.tools?.some(t=>t.function.name==='project_write'));
+        count++;
+        const calls=[
+            {index:0,id:'atomic-one',type:'function',function:{name:'project_write',arguments:JSON.stringify({path:'alpha.txt',content:'ALPHA'})}},
+            {index:1,id:'atomic-two',type:'function',function:{name:'project_write',arguments:'{'}}
+        ];
+        response.writeHead(200,{'Content-Type':'text/event-stream'});
+        response.end('data: '+JSON.stringify({choices:[{index:0,delta:{tool_calls:calls},finish_reason:'tool_calls'}]})+'\n\ndata: [DONE]\n\n');
+        return true;
+    });
+    try{
+        app=await appFor(provider.endpoint,'fixture',undefined,async d=>{root=path.join(d,'project');await fs.mkdir(root)});
+        const chat=await app.view('chat');
+        await chat.evaluate('localStorage.setItem("vera_workspace_directory",'+JSON.stringify(root)+');window.dispatchEvent(new Event("vera-workspace-directory-changed"));true');
+        await send(chat,'Создай в проекте alpha.txt и beta.txt с текстом ALPHA и BETA.');
+        await until(()=>shown(chat,'Некорректный ответ модели'),'Malformed batch failed closed',35000);
+        assert.equal(count,1);
+        assert.deepEqual(await fs.readdir(root),[],'A valid first call in a malformed batch must not mutate the project');
+        const session=await chat.evaluate('localStorage.getItem("vera_active_session_id")');
+        assert.ok(!savedMessages(app.directory,session).some(m=>m.role==='assistant'));
+    }finally{await app?.stop();await provider.close()}
+});
+
 test('Harness creates explicit split HTML CSS JS rather than a single HTML artifact',{timeout:70000},async()=>{
     const contents={
         'index.html':'<!doctype html><link rel="stylesheet" href="style.css"><main>Split fixture</main><script src="app.js"></script>',

@@ -37,7 +37,7 @@ pub(crate) const MAX_READ_BATCH: usize = 12;
 pub(crate) const MAX_NAMED_PATHS: usize = 12;
 pub(crate) const MAX_ARGUMENT_BYTES: usize = 2048;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Tool {
     Workbook,
     Shell,
@@ -556,6 +556,8 @@ pub(crate) struct ToolResult {
     pub error_code: Option<&'static str>,
     pub started: bool,
     pub reference: Option<String>,
+    /// Verified mutation by the scoped Rust project writer, not a model claim.
+    pub(crate) project_changed: bool,
 }
 
 impl ToolResult {
@@ -585,6 +587,7 @@ impl ToolResult {
             error_code: None,
             started: true,
             reference: None,
+            project_changed: false,
         }
     }
 
@@ -603,6 +606,7 @@ impl ToolResult {
             error_code: Some(code),
             started: false,
             reference: None,
+            project_changed: false,
         }
     }
 

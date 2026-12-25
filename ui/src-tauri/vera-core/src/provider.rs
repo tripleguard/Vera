@@ -12,7 +12,10 @@ use std::{
     time::Duration,
 };
 
-const MAX_SSE_FRAME: usize = 64 * 1024;
+// A valid ordinary batch can carry four 24 KiB arguments in one event;
+// JSON escaping and framing must fit without changing any per-call limit.
+const MAX_SSE_FRAME: usize = 256 * 1024;
+const MAX_MODEL_LIST_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ModelMessage<'a> {
@@ -119,6 +122,7 @@ pub(crate) struct Provider {
     llama_cpp:AtomicBool,
     managed: bool,
     slot: std::sync::atomic::AtomicUsize,
+    planned_slot: std::sync::atomic::AtomicUsize,
 }
 
 impl Provider {
@@ -149,6 +153,7 @@ impl Provider {
             llama_cpp:AtomicBool::new(false),
             managed,
             slot:0.into(),
+            planned_slot: 0.into(),
         })
     }
 
@@ -158,19 +163,69 @@ impl Provider {
 
     pub(crate) fn known_llama(&self)->bool{self.managed||self.llama_cpp.load(Ordering::Acquire)}
     pub(crate) fn external(&self)->bool{!self.managed}
-    pub fn window(&self,launch:usize)->(Option<usize>,&'static str) {
-        let v=self.slot.load(Ordering::Acquire);
-        if v>0 {(Some(v),"slot")} else if self.managed {(Some(launch),"managed-launch")} else {(None,"configured")}
+    pub(crate) fn set_planned_window(&self, planned: usize) {
+        if self.managed {
+            self.planned_slot.store(planned, Ordering::Release);
+            self.clear_observed_window();
+        }
+    }
+    pub(crate) fn clear_observed_window(&self) {
+        self.slot.store(0, Ordering::Release);
+    }
+    pub fn window(&self, launch: usize) -> (Option<usize>, &'static str) {
+        let planned = self.planned_slot.load(Ordering::Acquire);
+        let observed = self.slot.load(Ordering::Acquire);
+        if observed > 0 {
+            // Never expand the effective window beyond a known planner cap;
+            // n_ctx may have been rounded upward by the server.
+            if planned > 0 && observed > planned {
+                (Some(planned), "planned-cap")
+            } else {
+                (Some(observed), "slot")
+            }
+        } else if self.managed {
+            (Some(if planned > 0 { planned } else { launch }), "managed-launch")
+        } else {
+            (None, "configured")
+        }
     }
     async fn read_slot(&self,base:&reqwest::Url){
         if !self.managed{return}
+        self.clear_observed_window();
         // Never send llama.cpp-specific discovery calls to an arbitrary external provider.
         if let Ok(Ok(Some(n)))=tokio::time::timeout(Duration::from_millis(900),async{
             let mut r=self.http.get(base.join("/props").unwrap()).send().await?.error_for_status()?;
             let mut data=Vec::new();while let Some(chunk)=r.chunk().await? {if data.len()+chunk.len()>65536{return Ok(None)}data.extend(chunk);}
             let v:Value=serde_json::from_slice(&data).unwrap_or_default();
             Ok::<_,reqwest::Error>(v.pointer("/default_generation_settings/n_ctx").and_then(Value::as_u64).and_then(|n|usize::try_from(n).ok()).filter(|n|(256..=4_194_304).contains(n)))
-        }).await {self.slot.store(n,Ordering::Release)}
+        }).await {self.slot.store(n,Ordering::Release); crate::perf::mark("observed_context",0,Some(n));}
+    }
+
+    /// Near a boundary only: ask this owned llama-server to render/tokenize the
+    /// *text-only* conversation without inference. Different templates, image
+    /// costs and tool options can differ, so the result is a conservative input
+    /// hint; actual usage remains authoritative and unsupported builds fall back.
+    pub(crate) async fn measured_text_tokens(&self, messages: &[ModelMessage<'_>], thinking: bool) -> Option<usize> {
+        if !self.managed || messages.iter().any(|m| matches!(&m.content, Some(Content::Parts(_))) || m.tool_calls.is_some() || m.tool_call_id.is_some()) { return None; }
+        let base = self.base.as_ref().ok()?;
+        async fn bounded(response: reqwest::Response) -> Option<Value> {
+            let mut response = response.error_for_status().ok()?;
+            let mut data = Vec::new();
+            while let Some(chunk) = response.chunk().await.ok()? {
+                if data.len().saturating_add(chunk.len()) > 2 * 1024 * 1024 { return None; }
+                data.extend_from_slice(&chunk);
+            }
+            serde_json::from_slice(&data).ok()
+        }
+        tokio::time::timeout(Duration::from_millis(900), async {
+            let payload = serde_json::json!({"messages": messages, "chat_template_kwargs":{"enable_thinking":thinking}, "add_generation_prompt":true});
+            let templated = bounded(self.http.post(base.join("/apply-template").ok()?).json(&payload).send().await.ok()?).await?;
+            let prompt = templated.get("prompt")?.as_str()?;
+            let payload = serde_json::json!({"content":prompt, "add_special":true, "parse_special":true, "with_pieces":false});
+            let result = bounded(self.http.post(base.join("/tokenize").ok()?).json(&payload).send().await.ok()?).await?;
+            let tokens = result.get("tokens")?.as_array()?;
+            (!tokens.is_empty() && tokens.iter().all(|v| v.as_u64().is_some())).then_some(tokens.len())
+        }).await.ok().flatten()
     }
     pub fn advertised_vision(&self) -> Option<bool> {
         match self.advertised_vision.load(Ordering::Acquire) {
@@ -232,7 +287,7 @@ impl Provider {
             .await
             .map_err(|_| "Не удалось прочитать список моделей")?
         {
-            if body.len() + bytes.len() > MAX_SSE_FRAME {
+            if body.len() + bytes.len() > MAX_MODEL_LIST_BYTES {
                 return Err("Слишком большой список моделей".into());
             }
             body.extend(bytes);
@@ -348,7 +403,7 @@ impl Provider {
             options["stream_options"]=serde_json::json!({"include_usage":true});
             if guided && !ids.is_empty(){
                 let item=if ids.len()<=512{serde_json::json!({"type":"integer","enum":ids})}else{serde_json::json!({"type":"integer"})};
-                let schema=serde_json::json!({"type":"object","properties":{"sources":{"type":"array","items":item,"minItems":1,"maxItems":4}},"required":["sources"],"additionalProperties":false});
+                let schema=serde_json::json!({"type":"object","properties":{"sources":{"type":"array","items":item,"minItems":1,"maxItems":4},"summary":{"type":"string"}},"required":["sources","summary"],"additionalProperties":false});
                 options["response_format"]=serde_json::json!({"type":"json_schema","json_schema":{"name":"vera_checkpoint_sources","strict":true,"schema":schema}});
             }
         }
@@ -374,7 +429,7 @@ impl Provider {
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.starts_with("text/event-stream"))
+            .is_some_and(is_event_stream)
         {
             return Err(StreamError::InvalidFrame);
         }
@@ -411,6 +466,10 @@ impl Provider {
         crate::perf::mark("tool_calls", request.id, Some(calls.len()));
         Ok((calls,decoder.prompt_tokens))
     }
+}
+
+fn is_event_stream(value: &str) -> bool {
+    value.split(';').next().is_some_and(|kind|kind.trim().eq_ignore_ascii_case("text/event-stream"))
 }
 
 fn provider_url(url: &str, managed: bool) -> Result<reqwest::Url, &'static str> {
@@ -539,6 +598,11 @@ struct Sse {
     pending: String,
     line: Vec<u8>,
     data: Vec<u8>,
+    saw_line: bool,
+    skip_lf: bool,
+    data_seen: bool,
+    error_event: bool,
+    failure: Option<StreamError>,
     stopped: bool,
     expects_calls: bool,
     allow_calls: bool,
@@ -550,6 +614,8 @@ struct Delta {
     reasoning_content: Option<String>,
     reasoning: Option<String>,
     content: Option<String>,
+    // A deprecated unadvertised function_call cannot authorize a tool.
+    function_call: Option<Value>,
     #[serde(default)]
     tool_calls: Option<Vec<CallDelta>>,
 }
@@ -586,6 +652,7 @@ fn valid_protocol_id(value: &str) -> bool {
 
 #[derive(Deserialize)]
 struct Choice {
+    index: Option<usize>,
     #[serde(default)]
     delta: Delta,
     finish_reason: Option<String>,
@@ -595,6 +662,16 @@ struct Choice {
 struct Frame {
     #[serde(default)] choices: Vec<Choice>,
     usage:Option<Value>,
+    error:Option<Value>,
+}
+
+// A provider may report a failure inside an otherwise HTTP-200 SSE stream.
+// Do not expose its body or accept the preceding partial batch.
+fn stream_failure(error: &Value) -> StreamError {
+    let context=|value:&Value| matches!(value.as_str(),
+        Some("context_length_exceeded" | "exceed_context_size_error"));
+    if context(&error["code"]) || context(&error["type"]) {StreamError::ContextLimit}
+    else {StreamError::Transport}
 }
 
 // A forced end of reasoning can be followed by more analysis in content
@@ -729,6 +806,9 @@ impl Sse {
         if !self.allow_calls {
             return Err(StreamError::UnsupportedTool);
         }
+        if delta.index.is_none() && self.calls.len()>1 {
+            return Err(StreamError::InvalidFrame);
+        }
         let index = delta.index.unwrap_or(0);
         if index >= MAX_READ_BATCH || delta.kind.is_some_and(|kind| kind != "function") {
             return Err(StreamError::InvalidFrame);
@@ -767,70 +847,105 @@ impl Sse {
 
     fn push(
         &mut self,
+        bytes: &[u8],
+        emit: &mut impl FnMut(&str) -> Result<(), StreamError>,
+    ) -> Result<bool, StreamError> {
+        if let Some(error)=self.failure {return Err(error)}
+        let result=self.push_bytes(bytes,emit);
+        // A poisoned stream must never produce a usable partial batch, even
+        // if a caller accidentally asks finish after a decoder error.
+        if let Err(error)=result {self.failure=Some(error);}
+        result
+    }
+
+    fn push_bytes(
+        &mut self,
         mut bytes: &[u8],
         emit: &mut impl FnMut(&str) -> Result<(), StreamError>,
     ) -> Result<bool, StreamError> {
-        // Keep UTF-8 bytes intact until a complete SSE event is assembled.
+        // SSE: UTF-8 with optional initial BOM, LF/CRLF/CR line endings.
+        // CRLF may straddle HTTP chunks. Preserve bytes until the full event.
         while !bytes.is_empty() {
-            let end = bytes.iter().position(|&byte| byte == b'\n');
-            let line = &bytes[..end.unwrap_or(bytes.len())];
-            if self.line.len() + line.len() + self.data.len() > MAX_SSE_FRAME {
+            if self.skip_lf {
+                self.skip_lf=false;
+                if bytes[0]==b'\n' {bytes=&bytes[1..];if bytes.is_empty(){break}}
+            }
+            let end=bytes.iter().position(|&b| b==b'\r'||b==b'\n');
+            let line=&bytes[..end.unwrap_or(bytes.len())];
+            if self.line.len()+line.len()+self.data.len()>MAX_SSE_FRAME {
                 return Err(StreamError::TooLarge);
             }
             self.line.extend_from_slice(line);
-            let Some(end) = end else { break };
-            bytes = &bytes[end + 1..];
-            if self.line.last() == Some(&b'\r') {
-                self.line.pop();
+            let Some(end)=end else{break};
+            self.skip_lf=bytes[end]==b'\r';
+            bytes=&bytes[end+1..];
+            if !self.saw_line {
+                self.saw_line=true;
+                if self.line.starts_with(&[0xef,0xbb,0xbf]) {self.line.drain(..3);}
             }
-            if self.line.is_empty() && !self.data.is_empty() {
-                if self.data == b"[DONE]" {
-                    return Ok(true);
+            if self.line.is_empty() {
+                if self.error_event {return Err(StreamError::Transport)}
+                self.error_event=false;
+                if self.data_seen {
+                    self.data_seen=false;
+                    if self.data.trim_ascii()==b"[DONE]" {self.data.clear();return Ok(true)}
+                    // Keep compatibility with empty heartbeat data events.
+                    if !self.data.trim_ascii().is_empty() {
+                        let frame:Frame=serde_json::from_slice(&self.data).map_err(|_|StreamError::InvalidFrame)?;
+                        self.data.clear();
+                        self.frame(frame,emit)?;
+                    } else {self.data.clear();}
                 }
-                let frame: Frame =
-                    serde_json::from_slice(&self.data).map_err(|_| StreamError::InvalidFrame)?;
-                self.data.clear();
-                if let Some(n)=frame.usage.as_ref().and_then(|u|u.get("completion_tokens")).and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()) {self.completion_tokens=Some(n);}
-                if let Some(n)=frame.usage.as_ref().and_then(|u|u.get("prompt_tokens")).and_then(Value::as_u64).and_then(|n|usize::try_from(n).ok()).filter(|n|*n>0) {self.prompt_tokens=Some(n);}
-                if let Some(choice) = frame.choices.into_iter().next() {
-                    if self.stopped {
-                        return Err(StreamError::InvalidFrame);
-                    }
-                    for delta in choice.delta.tool_calls.into_iter().flatten() {
-                        self.add_call(delta)?;
-                    }
-                    if let Some(part) = choice.delta.reasoning_content.or(choice.delta.reasoning) {
-                        self.reasoning_part(&part);
-                    }
-                    if let Some(text) = choice.delta.content {
-                        self.content_part(&text, emit)?;
-                    }
-                    match choice.finish_reason.as_deref() {
-                        Some("stop") => self.stopped = true,
-                        Some("length") => return Err(StreamError::OutputLimit),
-                        Some("tool_calls") if self.allow_calls => {
-                            self.stopped = true;
-                            self.expects_calls = true;
-                        }
-                        Some("tool_calls") => return Err(StreamError::UnsupportedTool),
-                        Some(_) => return Err(StreamError::InvalidFrame),
-                        None => {}
-                    }
+            } else if let Some(data)=self.line.strip_prefix(b"data:").or_else(||(self.line==b"data").then_some(&[][..])) {
+                let fragment=data.strip_prefix(b" ").unwrap_or(data);
+                if self.data.len()+fragment.len()+usize::from(self.data_seen)>MAX_SSE_FRAME {
+                    return Err(StreamError::TooLarge);
                 }
-            } else if let Some(data) = self.line.strip_prefix(b"data:") {
-                if !self.data.is_empty() {
-                    self.data.push(b'\n');
-                }
-                self.data
-                    .extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
+                if self.data_seen {self.data.push(b'\n')}
+                self.data_seen=true;
+                self.data.extend_from_slice(fragment);
+            } else if let Some(kind)=self.line.strip_prefix(b"event:") {
+                self.error_event=kind.strip_prefix(b" ").unwrap_or(kind)==b"error";
             }
             self.line.clear();
         }
         Ok(false)
     }
 
+    fn frame(
+        &mut self,
+        frame: Frame,
+        emit: &mut impl FnMut(&str) -> Result<(), StreamError>,
+    ) -> Result<(), StreamError> {
+        if let Some(error)=frame.error.as_ref(){return Err(stream_failure(error))}
+        if let Some(n)=frame.usage.as_ref().and_then(|u|u.get("completion_tokens")).and_then(Value::as_u64).and_then(|v|usize::try_from(v).ok()){self.completion_tokens=Some(n);}
+        if let Some(n)=frame.usage.as_ref().and_then(|u|u.get("prompt_tokens")).and_then(Value::as_u64).and_then(|n|usize::try_from(n).ok()).filter(|n|*n>0){self.prompt_tokens=Some(n);}
+        // Vera requests one choice. Never merge tool fragments across choices.
+        if frame.choices.len()>1{return Err(StreamError::InvalidFrame)}
+        if let Some(choice)=frame.choices.into_iter().next(){
+            if self.stopped || choice.index.is_some_and(|i|i!=0){return Err(StreamError::InvalidFrame)}
+            if choice.delta.function_call.is_some(){return Err(StreamError::UnsupportedTool)}
+            let calls=choice.delta.tool_calls.unwrap_or_default();
+            if calls.len()>1 && calls.iter().any(|c|c.index.is_none()){return Err(StreamError::InvalidFrame)}
+            for delta in calls{self.add_call(delta)?;}
+            if let Some(part)=choice.delta.reasoning_content.or(choice.delta.reasoning){self.reasoning_part(&part);}
+            if let Some(text)=choice.delta.content{self.content_part(&text,emit)?;}
+            match choice.finish_reason.as_deref(){
+                Some("stop")=>self.stopped=true,
+                Some("length")=>return Err(StreamError::OutputLimit),
+                Some("tool_calls") if self.allow_calls=>{self.stopped=true;self.expects_calls=true;}
+                Some("tool_calls"|"function_call")=>return Err(StreamError::UnsupportedTool),
+                Some("content_filter")=>return Err(StreamError::Incomplete),
+                Some(_)=>return Err(StreamError::InvalidFrame),
+                None=>{}
+            }
+        }
+        Ok(())
+    }
+
     fn finish(&self, done: bool) -> Result<Vec<ToolCall>, StreamError> {
-        if !done && !(self.stopped && self.line.is_empty() && self.data.is_empty()) {
+        if let Some(error)=self.failure{return Err(error)}
+        if !done && !(self.stopped && self.line.is_empty() && self.data.is_empty() && !self.data_seen && !self.error_event) {
             return Err(StreamError::Incomplete);
         }
         if self.expects_calls && self.calls.is_empty() {
@@ -839,6 +954,9 @@ impl Sse {
         for (index, call) in self.calls.iter().enumerate() {
             if !valid_protocol_id(&call.id)
                 || !valid_protocol_id(&call.function.name)
+                // Validate every complete argument envelope before *any* call
+                // reaches authorization/dispatch, including a small batch.
+                || !serde_json::from_str::<Value>(&call.function.arguments).is_ok_and(|v|v.is_object())
                 || self.calls[..index]
                     .iter()
                     .any(|previous| previous.id == call.id)
@@ -858,6 +976,72 @@ impl Sse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observed_window_is_not_stale_or_above_plan() {
+        let managed = Provider::new("http://127.0.0.1:29741/v1","test".into(),None,true).unwrap();
+        for w in [2048,4096,8192,16384,32768,65536,131072] {
+            managed.set_planned_window(w);
+            assert_eq!(managed.window(8192),(Some(w),"managed-launch"));
+            managed.slot.store(w/2,Ordering::Release);
+            assert_eq!(managed.window(8192),(Some(w/2),"slot"));
+            managed.slot.store(w*2,Ordering::Release);
+            assert_eq!(managed.window(8192),(Some(w),"planned-cap"));
+            managed.clear_observed_window();
+            assert_eq!(managed.window(8192),(Some(w),"managed-launch"));
+        }
+        let external=Provider::new("http://127.0.0.1:29741/v1","test".into(),None,false).unwrap();
+        external.set_planned_window(65536);
+        assert_eq!(external.window(8192),(None,"configured"));
+    }
+
+    #[test]
+    fn tokenizer_measures_rendered_text_only_on_owned_loopback() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            for (path, reply) in [("/apply-template",r#"{"prompt":"rendered"}"#),("/tokenize",r#"{"tokens":[1,2,3]}"#)] {
+                let start = std::time::Instant::now();
+                let (mut stream,_) = loop {
+                    match listener.accept() {
+                        Ok(s) => break s,
+                        Err(e) if e.kind()==std::io::ErrorKind::WouldBlock && start.elapsed()<Duration::from_secs(4) => std::thread::sleep(Duration::from_millis(4)),
+                        Err(e) => panic!("expected {path}: {e}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.starts_with(&format!("POST {path} ")), "{line}");
+                let mut len=0;
+                loop {
+                    line.clear(); reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() { break; }
+                    if let Some(s)=line.to_ascii_lowercase().strip_prefix("content-length:") { len=s.trim().parse().unwrap(); }
+                }
+                let mut bytes=vec![0;len];reader.read_exact(&mut bytes).unwrap();
+                let body: Value=serde_json::from_slice(&bytes).unwrap();
+                if path=="/apply-template" { assert_eq!(body["messages"][0]["content"],"hello"); }
+                else { assert_eq!(body["content"],"rendered"); }
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
+            }
+        });
+        let endpoint=format!("http://{address}/v1");
+        let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let external=Provider::new(&endpoint,"test".into(),None,false).unwrap();
+            let message=[ModelMessage::text("user","hello")];
+            assert_eq!(external.measured_text_tokens(&message,false).await,None);
+            let managed=Provider::new(&endpoint,"test".into(),None,true).unwrap();
+            assert_eq!(managed.measured_text_tokens(&[ModelMessage::image("img","data:...")],false).await,None);
+            assert_eq!(managed.measured_text_tokens(&message,false).await,Some(3));
+        });
+        server.join().unwrap();
+    }
 
     #[test]
     fn extended_batches_are_bounded_and_read_only() {
@@ -1039,6 +1223,125 @@ mod tests {
         // A stream may not resume action or content after its terminal frame.
         let invalid=serde_json::json!({"choices":[{"delta":{"content":"late"},"finish_reason":null}]});
         assert_eq!(s.push(format!("data: {invalid}\n\n").as_bytes(),&mut|_|Ok(())),Err(StreamError::InvalidFrame));
+    }
+
+
+    fn event(decoder:&mut Sse, value:Value)->Result<bool,StreamError>{
+        decoder.push(format!("data: {value}\n\n").as_bytes(),&mut |_|Ok(()))
+    }
+
+    #[test]
+    fn standard_sse_bom_cr_crlf_and_empty_heartbeat_chunks(){
+        for separator in ["\n","\r","\r\n"] {
+            let mut s=Sse::default();
+            let mut output=String::new();
+            let wire=format!("\u{feff}: keepalive{separator}data:{separator}{separator}data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"Привет 🧪\"}}}}]}}{separator}{separator}data: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}{separator}{separator}data: [DONE]{separator}{separator}");
+            let mut done=false;
+            for byte in wire.bytes(){done|=s.push(&[byte],&mut|text|{output.push_str(text);Ok(())}).unwrap();}
+            assert!(done);assert_eq!(s.finish(done).unwrap().len(),0);assert_eq!(output,"Привет 🧪");
+        }
+        assert!(is_event_stream("Text/Event-Stream; charset=utf-8"));
+        assert!(!is_event_stream("text/event-streaming"));
+        assert!(!is_event_stream("application/json"));
+    }
+
+    #[test]
+    fn interleaved_structured_calls_keep_ids_arguments_and_usage(){
+        let mut s=Sse::new(true);
+        let frames=[
+            serde_json::json!({"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":null,"content":null},"finish_reason":null}]}),
+            serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_A","type":"function","function":{"name":"project_","arguments":""}},{"index":1,"id":"call_B","type":"function","function":{"name":"shell","arguments":"{\"command\":"}}]}}]}),
+            serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_B","function":{"name":"shell","arguments":"\"Get-ChildItem\""}},{"index":0,"function":{"name":"write","arguments":"{\"path\":\"file.txt\","}}]}}]}),
+            serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"content\":\"Привет\"}"}},{"index":1,"function":{"arguments":"}"}}]}}]}),
+            serde_json::json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+            serde_json::json!({"choices":[],"usage":{"prompt_tokens":119,"completion_tokens":83}})
+        ];
+        for frame in frames{
+            let wire=format!("data: {frame}\n\n");
+            for fragment in wire.as_bytes().chunks(3){s.push(fragment,&mut |_|Ok(())).unwrap();}
+        }
+        assert!(s.push(b"data: [DONE]\n\n",&mut |_|Ok(())).unwrap());
+        let calls=s.finish(true).unwrap();
+        assert_eq!(calls.len(),2);
+        assert_eq!(calls[0].id,"call_A");assert_eq!(calls[0].function.name,"project_write");
+        assert_eq!(serde_json::from_str::<Value>(&calls[0].function.arguments).unwrap(),serde_json::json!({"path":"file.txt","content":"Привет"}));
+        assert_eq!(calls[1].id,"call_B");assert_eq!(calls[1].function.name,"shell");
+        assert_eq!(serde_json::from_str::<Value>(&calls[1].function.arguments).unwrap(),serde_json::json!({"command":"Get-ChildItem"}));
+        assert_eq!(s.prompt_tokens,Some(119));assert_eq!(s.completion_tokens,Some(83));
+    }
+
+    #[test]
+    fn error_inside_sse_poisoned_even_after_complete_argument_envelopes(){
+        for (error,expected) in [
+            (serde_json::json!({"error":{"code":"upstream_error","message":"Synthetic failure"}}),StreamError::Transport),
+            (serde_json::json!({"error":{"code":"context_length_exceeded"}}),StreamError::ContextLimit)
+        ]{
+            let mut s=Sse::new(true);
+            event(&mut s,serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"write_1","type":"function","function":{"name":"project_write","arguments":"{\"path\":\"safe.txt\",\"content\":\"x\"}"}}]}}]})).unwrap();
+            assert_eq!(event(&mut s,error),Err(expected));
+            assert_eq!(s.push(b"data: [DONE]\n\n",&mut |_|Ok(())),Err(expected));
+            assert_eq!(s.finish(true),Err(expected));
+        }
+        let mut s=Sse::new(true);
+        assert_eq!(s.push(b"event: error\ndata: failed\n\n",&mut |_|Ok(())),Err(StreamError::Transport));
+        assert_eq!(s.finish(true),Err(StreamError::Transport));
+    }
+
+    #[test]
+    fn every_small_batch_argument_must_be_a_complete_json_object(){
+        for malformed in ["", "{", "null", "[]", "\"string\"", "{}{}", "{\"path\":"] {
+            let mut s=Sse::new(true);
+            event(&mut s,serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[
+                {"index":0,"id":"good","function":{"name":"project_write","arguments":"{\"path\":\"no-partial.txt\",\"content\":\"x\"}"}},
+                {"index":1,"id":"bad","function":{"name":"shell","arguments":malformed}}
+            ]},"finish_reason":"tool_calls"}]})).unwrap();
+            assert!(s.push(b"data: [DONE]\n\n",&mut |_|Ok(())).unwrap());
+            assert_eq!(s.finish(true),Err(StreamError::InvalidFrame),"{malformed}");
+        }
+    }
+
+    #[test]
+    fn reject_multiple_or_wrong_choices_ambiguous_indices_and_retired_call_shape(){
+        for frame in [
+            serde_json::json!({"choices":[{"index":1,"delta":{"content":"wrong"}}]}),
+            serde_json::json!({"choices":[{"index":0,"delta":{}},{"index":1,"delta":{}}]}),
+            serde_json::json!({"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"shell","arguments":"{}"}},{"id":"b","function":{"name":"shell","arguments":"{}"}}]}}]})
+        ]{
+            let mut s=Sse::new(true);
+            assert_eq!(event(&mut s,frame),Err(StreamError::InvalidFrame));
+            assert_eq!(s.finish(true),Err(StreamError::InvalidFrame));
+        }
+        for frame in [
+            serde_json::json!({"choices":[{"delta":{"function_call":{"name":"shell","arguments":"{}"}}}]}),
+            serde_json::json!({"choices":[{"delta":{},"finish_reason":"function_call"}]})
+        ]{
+            let mut s=Sse::new(true);
+            assert_eq!(event(&mut s,frame),Err(StreamError::UnsupportedTool));
+        }
+        let mut s=Sse::new(true);
+        assert_eq!(event(&mut s,serde_json::json!({"choices":[{"finish_reason":"content_filter"}]})),Err(StreamError::Incomplete));
+        let mut s=Sse::new(true);
+        assert_eq!(event(&mut s,serde_json::json!({"choices":[{"finish_reason":"length"}]})),Err(StreamError::OutputLimit));
+    }
+
+    #[test]
+    fn ordinary_four_write_batch_fits_one_bounded_event_but_limits_remain(){
+        let arguments=serde_json::json!({"path":"sample.js","content":"x\"\\\n".repeat(2900)}).to_string();
+        assert!(arguments.len()<24576);
+        let calls=(0..4).map(|i|serde_json::json!({"index":i,"id":format!("call_{i}"),"type":"function","function":{"name":"project_write","arguments":arguments}})).collect::<Vec<_>>();
+        let frame=serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":calls},"finish_reason":"tool_calls"}]});
+        let wire=format!("data: {frame}\n\n");
+        assert!(wire.len()>64*1024 && wire.len()<MAX_SSE_FRAME,"{}",wire.len());
+        let mut s=Sse::new(true);
+        for fragment in wire.as_bytes().chunks(721){s.push(fragment,&mut |_|Ok(())).unwrap();}
+        assert_eq!(s.finish(false).unwrap().len(),4);
+        let mut s=Sse::new(true);
+        let too_big=format!("data: {}","x".repeat(MAX_SSE_FRAME));
+        assert_eq!(s.push(too_big.as_bytes(),&mut |_|Ok(())),Err(StreamError::TooLarge));
+        assert_eq!(s.finish(true),Err(StreamError::TooLarge));
+        let too_big_arg=serde_json::json!({"path":"a.js","content":"x".repeat(24576)}).to_string();
+        let mut s=Sse::new(true);
+        assert_eq!(event(&mut s,serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"huge","function":{"name":"project_write","arguments":too_big_arg}}]}}]})),Err(StreamError::TooLarge));
     }
 
     #[test]

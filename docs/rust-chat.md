@@ -1,6 +1,6 @@
 # Чат Vera на Rust
 
-[Контекст сессии, счётчик и ручное сжатие / Session context and manual compaction](session-context.md)
+[Контекст сессии, счётчик и сжатие / Session context and compaction](session-context.md)
 
 Библиотека `vera-core` управляет чатом, обращается к локальной модели и сохраняет историю в SQLite. Tauri связывает ядро с окном чата, панелью истории, рабочей панелью и ConPTY. С версии 1.1.3 это штатный режим Vera. [Установщик и откат](rust-distribution.md) · [Модель и профиль](rust-model-storage.md)
 
@@ -56,6 +56,16 @@ npm --prefix ui run test:rust-chat
 ```
 
 Тест с GGUF запускает собственный `llama-server`, загружает модель с диска, использует CPU и контекст 8192, затем завершает запущенный сервер. Остальные проверки используют временные файлы и фикстуры. Приложение в режиме Rust не запускает FastAPI.
+
+## Протокол локальной модели / Local model protocol
+
+При приёме OpenAI-совместимого SSE-потока Vera принимает стандартные окончания строк, разделённые фрагменты UTF-8 и аргументов, usage-only события и однозначные индексы параллельных вызовов. Каждый SSE-блок ограничен 256 КиБ; индивидуальные и суммарные лимиты инструментов неизменны. До исполнения любого вызова проверяется, что аргументы **всех** вызовов пакета являются полными JSON-объектами. Ошибка потока или неоднозначный пакет исключает частичное выполнение.
+
+Vera's local OpenAI-compatible stream parser supports standard SSE line endings, split UTF-8 and argument fragments, usage-only events and indexed parallel calls. Each SSE event is limited to 256 KiB; per-tool and aggregate call limits remain unchanged. All argument envelopes in a batch must be complete JSON objects before any tool executes. Stream errors or ambiguous batches cannot partially execute. This does not establish compatibility with an unverified remote provider.
+
+Неудачное предложение необязательного веб-поиска в обычном чате больше не прерывает диалог: если в запросе нет подтверждённой публичной темы и ещё ничего не выполнено или не опубликовано, допускается один ответ без инструментов. Данные прежнего разговора не отправляются в поиск. Если пользователь ясно подтвердил текстовое предложение, Вера продолжает его; разрешения на реальные действия остаются неизменными.
+
+A rejected optional web lookup in plain chat can be retried once without tools if no public topic can be grounded in the current request and no action or reply has started. It never submits a query taken from prior dialogue. Clear confirmation of a text proposal can then continue the conversation; actual action permissions do not change.
 
 ## Контракты ядра и интерфейса
 

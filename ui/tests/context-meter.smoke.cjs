@@ -218,10 +218,10 @@ test('Native persisted context: old chat, restart, tool-only and assistant answe
         const compressed=await until(async()=>{const v=await meterTokens(chat);return v<afterAnswer?v:false;},'Compacted history reduces unified occupancy');
         await exists(chat,'.ctx-checkpoint');
         await click(chat,'.ctx-checkpoint > button');
-        await click(chat,'.ctx-ref[aria-label="Show original #1"]');
-        await until(async()=> (await text(chat,'.ctx-original')).includes(fact),'Exact original from this session');
-        await click(chat,'.ctx-ref[aria-label="Show original #2"]');
-        await until(async()=> (await text(chat,'.ctx-original .ctx-receipts')).includes('project_read · completed'),'Recorded tool name and outcome');
+        assert.ok((await text(chat,'.ctx-checkpoint .compact-summary-text')).includes(fact),'Exact fallback quote');
+        const savedState=await nativeOccupancy();
+        const original=await chat.evaluate('window.__TAURI_INTERNALS__.invoke("agent_session",{action:{type:"context_original",session_id:'+q(session)+',epoch:'+q(savedState.epoch)+',message_id:2}})');
+        assert.equal(original.receipts[0].name,'project_read');
         await capture(chat,'context-compacted-en');
         assert.deepEqual(readMessages(data,session),before,'Compaction keeps all original records');
         await collapse(chat);
@@ -265,5 +265,97 @@ test('Native persisted context: old chat, restart, tool-only and assistant answe
         await exists(chat,'.ctx-notice[data-status="unchanged"]','Old alias still works');
         assert.equal(calls.length,2);
         assert.deepEqual(readMessages(data,session),before);
+    }finally{if(app)await app.stop();server.closeAllConnections();await new Promise(r=>server.close(r));}
+});
+
+test('Checkpoint markers: two durable summaries, native keyboard, exact model text, branch fence and restart', {timeout:160000},async()=>{
+    const { DatabaseSync }=require('node:sqlite');
+    const directory=await createSmokeDirectory('vera-recorded-summary-'),data=path.join(directory,'Vera','data');
+    const session='summary-library-test',calls=[];
+    const server=http.createServer(async(req,res)=>{
+        if(req.method==='GET'&&req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'fixture'}]}));
+        if(req.method!=='POST'||req.url!=='/v1/chat/completions')return res.writeHead(404).end();
+        const chunks=[];for await(const b of req)chunks.push(b);
+        const payload=JSON.parse(Buffer.concat(chunks).toString('utf8'));calls.push(payload);
+        const root=String(payload.messages[0]?.content),source=String(payload.messages.at(-1)?.content);
+        const checkpoint=root.includes('session checkpoint');
+        const chosen=source.match(/#(\d+) USER /g)?.at(-1)?.match(/\d+/)?.[0];
+        const answer=checkpoint?JSON.stringify({sources:[Number(chosen)],summary:source.includes('Prior verified checkpoint')?"Пользователь готовит автономное HTML-демо с одной страницей и кнопкой «Начать» без внешних ресурсов. CSS и скрипт должны быть в demo.html; основной index.html нельзя менять. Дополнительная проверка сборки описана в журнале, но её фактический результат требует подтверждения. Следует проверить локальное открытие и работу кнопки, а затем собрать замечания.":"Пользователь попросил подготовить автономное HTML-демо с экраном запуска без подключения к сети. Для первой версии согласовали одну страницу с кнопкой «Начать», CSS и скриптом в том же файле demo.html, а основной index.html менять нельзя. Создание файла пока не подтверждено. Далее нужно открыть локальный предпросмотр, проверить действие кнопки и собрать замечания."}):'План согласован.';
+        res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8'});
+        res.write('data: '+JSON.stringify({choices:[{delta:{content:answer}}]})+'\n\n');
+        res.end('data: [DONE]\n\n');
+    });
+    server.listen(0,'127.0.0.1');await once(server,'listening');
+    const endpoint='http://127.0.0.1:'+server.address().port+'/v1';
+    const opt={directory,args:['--rust-chat'],environment:d=>({VERA_RUST_CHAT_PROFILE:d,VERA_RUST_CHAT_URL:endpoint,VERA_RUST_CHAT_MODEL:'fixture'})};
+    const boot='localStorage.setItem("vera_active_session_id",'+q(session)+');';
+    const notes=['Демо должно работать без интернета.','Для первой версии выбрали один экран.','Список замечаний оставляем в конце документа.','Сначала проверим запуск на чистой установке.'];
+    const rows=[];for(let n=0;n<26;n++){const meta={task_id:'seed-'+n};
+        const prompt=n===0?notes[0]:n===1?notes[1]:n===2?'Кнопку «Начать», CSS и JS помести в один HTML-файл.':n===3?'Не менять index.html, создай отдельный demo.html, не подключай сеть.':n===4?'После создания файла проверь открытие и действие кнопки; пока не утверждаю, что файл готов.':n===5?'После локального предпросмотра собери замечания.':n===20?'На первом экране оставим только кнопку «Начать».':n===24?'Что проверим перед показом?':n===25?'Хорошо. Тогда сначала проверяем запуск на чистой установке.':notes[n%4]+' Пункт '+(n+1)+'.';
+        const answer=n===24?'Проверим, что демо открывается без интернета и все кнопки работают.':n===25?'Договорились. После проверки соберём замечания в один список.':'Записано. Проверяем изменения в отдельной копии проекта. Присылать черновики пока не нужно.';
+        rows.push(['user',prompt,meta],['assistant',answer,meta]);}
+    let app,chat;
+    const start=async(seed)=>{app=await desktop(boot,{...opt,seed});chat=await app.view('chat');await readyMeter(chat);};
+    const get=async action=>chat.evaluate('(async()=>await window.__TAURI_INTERNALS__.invoke("agent_session",{action:'+q(action)+'}))()');
+    const typeCommand=async cmd=>{await type(chat,cmd);await key(chat,'Enter',13);await exists(chat,'.ctx-notice[data-status="ready"]');};
+    const nmarkers=n=>wait(chat,'document.querySelectorAll(".compact-marker").length==='+n,'Exactly '+n+' visible checkpoint marker(s)');
+    const button=n=>'[data-checkpoint="'+n+'"] .compact-marker-toggle',wrapper=id=>'[data-checkpoint="'+id+'"]';
+    const details=async id=>{const s=wrapper(id);await exists(chat,s+' .compact-summary-text');return text(chat,s+' .compact-summary-text');};
+    try{
+        await start(async()=>{await fs.mkdir(data,{recursive:true});await fs.writeFile(path.join(data,'config.json'),JSON.stringify({interface:{language:'ru'},model:{use_external_server:true,external_api_url:endpoint,external_model:'fixture',ctx_size:8192,max_tokens:256},audio:{voice_enabled:false},tts:{speak_responses:'off'}}));seedHistory(data,{id:session,title:'План демо',messages:rows});});
+        await typeCommand('/сжать');await nmarkers(1);
+        const cp1=await get({type:'context_state',session_id:session,workspace:null});const id1=cp1.checkpoint.id;
+        await chat.evaluate('document.querySelector('+q(button(id1))+').focus()');await key(chat,'Enter',13);
+        const one=await details(id1);assert.ok(one.includes('без подключения к сети')&&one.includes('index.html')&&one.includes('demo.html'));
+        assert.ok(cp1.checkpoint.summary?.length,'A model-written handoff, not a list of quotes');
+        const firstNode=wrapper(id1)+' .compact-summary-text';
+        const copied=await chat.evaluate('(()=>{const el=document.querySelector('+q(firstNode)+'),r=new Range();r.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(r);const result=s.toString();s.removeAllRanges();return result})()');
+        assert.equal(copied,cp1.checkpoint.summary);
+        assert.equal(one,cp1.checkpoint.summary);
+        assert.equal(await chat.evaluate('document.querySelector('+q(wrapper(id1))+').querySelectorAll("dl,ul,ol,h2,h3,details,pre").length'),0,'The marker contains only prose');
+        await chat.evaluate('document.querySelector('+q(wrapper(id1))+').scrollIntoView({block:"center"});true');
+        if(process.env.VERA_CONTEXT_SCREENSHOTS){
+            await chat.evaluate('document.activeElement?.blur();true');await capture(chat,'vera-inline-checkpoint-ru');
+            const bounds=await chat.evaluate('(()=>{const b=document.querySelector('+q(wrapper(id1))+').getBoundingClientRect();return {x:Math.max(0,b.x-18),y:Math.max(0,b.y-82),width:Math.min(innerWidth-b.x+18,b.width+36),height:Math.min(innerHeight-b.y+82,b.height+110),scale:1}})()');
+            const shot=await chat.command('Page.captureScreenshot',{format:'png',clip:bounds});await fs.writeFile(path.join(process.env.VERA_CONTEXT_SCREENSHOTS,'vera-inline-checkpoint-detail.png'),Buffer.from(shot.data,'base64'));
+        }
+        await click(chat,button(id1));assert.equal(await chat.evaluate('document.querySelector('+q(button(id1))+').getAttribute("aria-expanded")'),'false');
+        assert.equal(calls.length,1,'Viewing/collapsing was local');
+        await type(chat,'да, сделай так');await click(chat,'.composer-send');
+        await wait(chat,'document.querySelector(".vera-workspace-messages")?.textContent.includes("План согласован.")','Next model turn committed');
+        assert.ok(calls.at(-1).messages.some(m=>m.content===one),'Reference equals verbatim included provider text');
+        const followup=calls.at(-1).messages;
+        const lastUser=rows.at(-2)[1],lastAssistant=rows.at(-1)[1];
+        const pairUser=followup.findIndex(m=>m.role==='user'&&m.content===lastUser);
+        assert.ok(pairUser>=0,'Previous exact user proposal remains in full');
+        assert.deepEqual(followup[pairUser+1],{role:'assistant',content:lastAssistant},'The complete preceding pair stays adjacent after compression');
+        assert.equal(followup.at(-1).role,'user');assert.equal(followup.at(-1).content,'да, сделай так');
+        assert.equal(followup.filter(m=>m.role==='user'&&m.content==='да, сделай так').length,1);
+
+        await app.stop();app=null;
+        const db=new DatabaseSync(path.join(data,'vera.db'));try{
+            const insert=db.prepare('INSERT INTO messages(session_id,role,content,created_at,kind,metadata_json) VALUES(?,?,?,?,?,?)');
+            for(let n=0;n<18;n++)for(const [role,body] of [['user','Новая проверка сборки номер '+n+'.'],['assistant','Результат дополнительной проверки внесён в отдельный список с пояснениями.']])
+                insert.run(session,role,body,Date.now()/1000,'text',JSON.stringify({task_id:'next-'+n}));
+        }finally{db.close();}
+        await start();await nmarkers(1);await click(chat,button(id1));assert.equal(await details(id1),one);
+        await typeCommand('/compact');await nmarkers(2);
+        const cp2=await get({type:'context_state',session_id:session,workspace:null}),id2=cp2.checkpoint.id;assert.notEqual(id2,id1);
+        await click(chat,button(id2));const two=await details(id2);assert.notEqual(two,one);assert.ok(cp2.checkpoint.summary?.length);assert.equal(two,cp2.checkpoint.summary);assert.ok(two.includes("Дополнительная проверка сборки"));
+        if(await chat.evaluate('document.querySelector('+q(button(id1))+').getAttribute("aria-expanded")')==="false")await click(chat,button(id1));
+        assert.equal(await details(id1),one);
+        const denied=async action=>{try{await get(action);return false;}catch{return true;}};
+        assert.ok(await denied({type:'context_snapshot',session_id:'unrelated-session',epoch:cp2.epoch,checkpoint_id:id2}));
+        const count=calls.length;await app.stop();app=null;await start();await nmarkers(2);
+        await chat.evaluate('window.__TAURI_INTERNALS__.invoke("agent_profile",{action:{type:"set_language",language:"en"}})');await chat.command('Page.reload',{ignoreCache:true});await nmarkers(2);
+        assert.equal(await text(chat,button(id2)),'Context compacted');
+        for(const [id,expected] of [[id1,one],[id2,two]]){await click(chat,button(id));assert.equal(await details(id),expected);}
+        const latest=readMessages(data,session).filter(m=>m.role==='user').at(-1).id;
+        await click(chat,'[data-message-id="'+latest+'"] .message-edit-button');await exists(chat,'.rewind-cancel-button');await nmarkers(0);
+        assert.ok(await denied({type:'context_snapshot',session_id:session,epoch:cp2.epoch,checkpoint_id:id2}));
+        await click(chat,'.rewind-cancel-button');await nmarkers(2);
+        await open(chat);await click(chat,'.ctx-checkpoint > button');await click(chat,'.ctx-checkpoint .ctx-actions button');await click(chat,'.ctx-checkpoint .ctx-actions button');await nmarkers(1);
+        assert.ok(await denied({type:'context_snapshot',session_id:session,epoch:cp2.epoch,checkpoint_id:id2}));
+        assert.equal(calls.length,count,'Inspection and restart require no inference');
     }finally{if(app)await app.stop();server.closeAllConnections();await new Promise(r=>server.close(r));}
 });

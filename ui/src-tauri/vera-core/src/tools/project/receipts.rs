@@ -40,6 +40,20 @@ impl Writes {
         self.0.push((name.to_owned(), fingerprint(text.as_bytes())));
     }
 
+    /// Order-independent latest verified file revisions; no additional disk reads.
+    pub(crate) fn progress_stamp(&self) -> u64 {
+        let revisions=self.0.iter().fold(0u64,|acc,(path,version)| {
+            let mut hash=DefaultHasher::new();
+            path.hash(&mut hash);
+            version.hash(&mut hash);
+            acc ^ hash.finish()
+        });
+        let mut hash=DefaultHasher::new();
+        self.0.len().hash(&mut hash);
+        revisions.hash(&mut hash);
+        hash.finish()
+    }
+
     pub async fn verify(&self, root: &Path) -> Result<(), String> {
         if self.0.is_empty() {
             return Ok(());

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub(crate) enum Stage {
     Inquiry(research::Step),
     Report(String),
@@ -152,6 +152,28 @@ impl Plan {
         self.stages
             .iter()
             .filter(|s| **s != Stage::Answer && !self.checked.contains(s))
+    }
+    /// Only verified stages are progress; action counters and journal wording are not.
+    pub(crate) fn progress_stamp(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        // Pending or rephrased, unverified plan steps are not evidence.
+        // Make the set order independent; invalidating a receipt changes the key.
+        let mut count=0usize;
+        let mut completed=0u64;
+        let mut sum=0u64;
+        for stage in self.stages.iter().filter(|s|self.checked.contains(s)) {
+            let mut hash=DefaultHasher::new();
+            stage.hash(&mut hash);
+            let fingerprint=hash.finish();
+            completed ^= fingerprint;
+            sum=sum.wrapping_add(fingerprint);
+            count+=1;
+        }
+        let mut hash=DefaultHasher::new();
+        count.hash(&mut hash);
+        completed.hash(&mut hash);
+        sum.hash(&mut hash);
+        hash.finish()
     }
     pub fn view(&self) -> Value {
         let mut steps:Vec<_>=self.stages.iter().map(|stage|serde_json::json!({"title":stage.title_in(self.language),"done":self.checked.contains(stage)})).collect();
@@ -693,13 +715,19 @@ mod tests {
             last_read: None,
         };
         let ok = ToolResult::ok("exit=0".into());
+        let empty=p.progress_stamp();
+        p.stages.push(Stage::File("unverified.txt".into()));
+        assert_eq!(p.progress_stamp(),empty);
+        p.stages.pop();
         p.observe(Tool::Shell, &serde_json::json!({"command":"ls"}), &ok);
+        assert_eq!(p.progress_stamp(),empty);
         assert_eq!(p.missing().count(), 2);
         p.observe(
             Tool::Shell,
             &serde_json::json!({"command":"cat ./a.txt"}),
             &ok,
         );
+        assert_ne!(p.progress_stamp(),empty);
         assert_eq!(p.missing().count(), 1);
         p.observe(
             Tool::Shell,

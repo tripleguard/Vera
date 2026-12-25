@@ -1,9 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Archive, ChevronDown, ChevronRight, RotateCcw, X } from 'lucide-react';
-import { fmt, intlLocale, tr, useVeraLocale } from '../services/i18n';
+import { intlLocale, tr, useVeraLocale } from '../services/i18n';
 import {
-    contextParts, loadContext, loadContextOriginal, rollbackContext, watchContext,
-    type Checkpoint, type ContextEvent, type ContextOriginal, type ContextPart, type ContextOccupancy, type ContextState,
+    contextParts, loadContext, rollbackContext, watchContext,
+    type Checkpoint, type ContextEvent, type ContextPart, type ContextOccupancy, type ContextState,
 } from '../services/sessionContext';
 import './contextMeter.css';
 
@@ -12,9 +12,6 @@ const titles: Record<ContextPart, [string, string]> = {
     history: ['История', 'Conversation'], summary: ['Сводка', 'Summary'],
     current: ['Текущая реплика', 'Current message'], evidence: ['Результаты инструментов', 'Tool results'],
     attachments: ['Вложения', 'Attachments'],
-};
-const outcomeTitles: Record<string,[string,string]> = {
-    ok:['выполнено','completed'],partial:['частично','partial'],error:['ошибка','failed'],needs_input:['нужно уточнение','needs input'],cancelled:['отменено','cancelled'],
 };
 const number = (value: number) => value.toLocaleString(intlLocale());
 const validNumber = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -26,24 +23,11 @@ function CheckpointView({ checkpoint: cp, session, epoch, onRollback, busy }: {
     checkpoint: Checkpoint; session: string; epoch: string; busy: boolean; onRollback: (state: ContextState) => void;
 }) {
     const [expanded, setExpanded] = useState(false);
-    const [selected, setSelected] = useState<number | null>(null);
-    const [original, setOriginal] = useState<ContextOriginal | null>(null);
-    const [error, setError] = useState<'original' | 'undo' | null>(null);
+    const [error, setError] = useState<'undo' | null>(null);
     const [confirm, setConfirm] = useState(false);
     const [undoing, setUndoing] = useState(false);
-    const ticket = useRef(0);
     const live = useRef(true);
-    useEffect(() => { live.current = true; return () => { live.current = false; ticket.current++; }; }, []);
-    const show = async (id: number) => {
-        const run = ++ticket.current;
-        setOriginal(null); setError(null);
-        if (selected === id) { setSelected(null); return; }
-        setSelected(id);
-        try {
-            const result = await loadContextOriginal(session, epoch, id);
-            if (live.current && ticket.current === run && result.id === id) setOriginal(result);
-        } catch { if (live.current && ticket.current === run) setError('original'); }
-    };
+    useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
     const undo = async () => {
         if (undoing || !confirm || busy) return;
         setUndoing(true); setError(null);
@@ -56,30 +40,16 @@ function CheckpointView({ checkpoint: cp, session, epoch, onRollback, busy }: {
     return <section className="ctx-checkpoint" aria-label={tr('Сводка сессии','Session summary')}>
         <button type="button" className="ctx-disclosure" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
             <Archive size={14} aria-hidden="true"/><strong>{tr('Сводка сессии','Session summary')}</strong>
-            <span className="ctx-ref-count">{number(cp.items.length)}</span>
             {expanded ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
         </button>
         {expanded && <div>
             <p className="ctx-sub">{cp.partial
                 ? tr('Краткая выборка из истории. Оригиналы сообщений сохранены.', 'This summary covers selected details. Original messages are preserved.')
                 : tr('Краткая сводка. Оригиналы сообщений сохранены.', 'A short summary. Original messages are preserved.')}</p>
-            <ul className="ctx-quotes">{cp.items.map((item, index) => <li key={item.id + ':' + index}>
-                <span>{item.quote}</span>{' '}
-                <button type="button" className="ctx-ref" aria-expanded={selected === item.id}
-                    aria-label={fmt('Показать оригинал №{0}', [item.id], 'Show original #{0}')}
-                    onClick={() => void show(item.id)}>#{item.id}</button>
-                {selected === item.id && <div className="ctx-original" data-original-id={item.id}>
-                    {error === 'original' ? tr('Не удалось открыть оригинал.','Could not open the original.') : original
-                        ? <><b>{original.role === 'user' ? tr('Вы','You') : tr('Вера','Vera')}</b><p>{original.text}</p>
-                            {original.truncated && <small>{tr('Показана выдержка.','Showing an excerpt.')}</small>}
-                            {Array.isArray(original.receipts) && original.receipts.length > 0 && <div className="ctx-receipts">
-                                <b>{tr('Записанные действия','Recorded actions')}</b>
-                                <ul>{original.receipts.slice(0,32).map((receipt,i) => typeof receipt?.name === 'string' && typeof receipt.outcome === 'string'
-                                    ? <li key={i}><code>{receipt.name}</code>{' · '}{outcomeTitles[receipt.outcome] ? tr(...outcomeTitles[receipt.outcome]) : receipt.outcome}</li> : null)}</ul>
-                            </div>}</>
-                        : tr('Загружаем…','Loading…')}
-                </div>}
-            </li>)}</ul>
+            {cp.summary?<p className="compact-summary-text">{cp.summary}</p>:<>
+                <small>{tr("Резервная выборка цитат","Extractive fallback")}</small>
+                <p className="compact-summary-text">{cp.items.map(item=>item.quote.trim()).filter(Boolean).map(q=>/[.!?]$/u.test(q)?q:q+'.').join(' ')}</p>
+            </>}
             {confirm && <p className="ctx-sub">{tr('Вернуть предыдущую сводку? История чата останется без изменений.',
                 'Restore the previous summary? Your chat history will not change.')}</p>}
             <div className="ctx-actions">
@@ -95,13 +65,15 @@ function CheckpointView({ checkpoint: cp, session, epoch, onRollback, busy }: {
     </section>;
 }
 
-export function ContextMeter({session,workspace,model,connected,activeTask,emptyCompaction}:{
-    session:string|null;workspace:string;model:string;connected:boolean;activeTask:boolean;emptyCompaction:number;
+export function ContextMeter({session,workspace,model,connected,activeTask,emptyCompaction,scopeKey,onScope}:{
+    session:string|null;workspace:string;model:string;connected:boolean;activeTask:boolean;emptyCompaction:number;scopeKey:string;onScope:(scope:import('./CompactMarker').SnapshotScope|null)=>void;
 }) {
     useVeraLocale();
     // Display one reconstructed, session-scoped occupancy, never the transient usage
     // of a particular generation. Every persisted turn and restart uses the same packer.
     const [state,setState]=useState<ContextState|null>(null);
+    const active=state?.checkpoint?.id, epoch=state?.epoch;
+    useEffect(()=>{onScope(session&&epoch&&active?{key:scopeKey,session,epoch,active}:null);},[session,scopeKey,epoch,active,onScope]);
     const [notice,setNotice]=useState<{status:string;message:string}|null>(null);
     const [failed,setFailed]=useState(false);
     const [retry,setRetry]=useState(0);
@@ -195,7 +167,7 @@ export function ContextMeter({session,workspace,model,connected,activeTask,empty
     const label=tr('Контекст','Context');
     const queueing=notice?.status==='queued';
     return <div ref={host} className="ctx-shelf">
-        {notice&&<div className="ctx-notice" role="status" data-status={notice.status}>
+        {notice&&<div className={notice.status==='ready'?'ctx-notice ctx-notice-sr':'ctx-notice'} role="status" data-status={notice.status}>
             <span>{notice.message}</span>
             <button type="button" aria-label={tr('Скрыть уведомление','Dismiss notice')} onClick={()=>setNotice(null)}><X size={12}/></button>
         </div>}
@@ -222,8 +194,11 @@ export function ContextMeter({session,workspace,model,connected,activeTask,empty
                     <dl className="ctx-stats">
                         {windowSize===null&&<>
                             <dt>{tr('Окно модели','Model window')}</dt><dd>{tr('Неизвестно','Unknown')}</dd>
-                            {validNumber(occupancy.configured_window)&&<><dt>{tr('Настроено в Вере','Configured in Vera')}</dt><dd>{number(occupancy.configured_window)}</dd></>}
                         </>}
+                        {windowSize!==null&&occupancy.window_source!=='slot'&&<>
+                            <dt>{tr('Окно модели','Model window')}</dt><dd>{tr('Расчётное','Estimated')}</dd>
+                        </>}
+                        {(windowSize===null || occupancy.context_mode==='auto' || windowSize!==occupancy.configured_window)&&<><dt>{tr('Настроено в Вере','Configured in Vera')}</dt><dd>{windowSize!==null&&occupancy.context_mode==='auto'?tr('Авто','Auto'):number(occupancy.configured_window)}</dd></>}
                         <dt>{tr('Резерв генерации','Generation reserve')}</dt><dd>{number(occupancy.answer_reserve)}</dd>
                         {windowSize!==null&&<><dt>{tr('Свободно с учётом резерва','Available after reserve')}</dt><dd>≈{number(Math.max(0,windowSize-occupancy.used_tokens-occupancy.answer_reserve-occupancy.margin))}</dd></>}
                     </dl>

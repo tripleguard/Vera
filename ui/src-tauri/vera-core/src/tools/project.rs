@@ -75,6 +75,25 @@ mod tests {
     }
     #[cfg(windows)]
     #[test]
+    fn verified_mutation_distinguishes_noop_directory_and_same_length_edit(){
+        use serde_json::json;
+        let d=tempfile::tempdir().unwrap();
+        let stop=AtomicBool::new(false);
+        let dir=json!({"path":"src"});
+        let first=change(d.path(),dir.clone(),true,&stop);
+        let again=change(d.path(),dir,true,&stop);
+        assert_eq!(first.outcome,"ok");assert!(first.project_changed);
+        assert_eq!(again.outcome,"ok");assert!(!again.project_changed);
+        let created=change(d.path(),json!({"path":"src/a.txt","content":"alpha"}),false,&stop);
+        let same=change(d.path(),json!({"path":"src/a.txt","old":"alpha","content":"alpha"}),false,&stop);
+        let changed=change(d.path(),json!({"path":"src/a.txt","old":"alpha","content":"bravo"}),false,&stop);
+        assert!(created.project_changed);assert_eq!(same.outcome,"ok");assert!(!same.project_changed);
+        assert!(changed.project_changed);assert_eq!(fs::read_to_string(d.path().join("src/a.txt")).unwrap(),"bravo");
+        stop.store(true,Ordering::Release);
+        assert!(!change(d.path(),json!({"path":"src/a.txt","old":"bravo","content":"alpha"}),false,&stop).project_changed);
+    }
+    #[cfg(windows)]
+    #[test]
     fn scoped_edits() {
         use serde_json::json;
         let d = tempfile::tempdir().unwrap();
@@ -526,6 +545,7 @@ pub(crate) fn record_change(
         dest.parent().unwrap()
     };
     let mut parent = root.to_owned();
+    let mut created_directory = false;
     let Ok(parts) = target.strip_prefix(root) else {
         return invalid();
     };
@@ -534,8 +554,9 @@ pub(crate) fn record_change(
             return ToolResult::error("cancelled", "Отменено.");
         }
         parent.push(part);
-        if !parent.exists() && fs::create_dir(&parent).is_err() {
-            return invalid();
+        if !parent.exists() {
+            if fs::create_dir(&parent).is_err() { return invalid(); }
+            created_directory=true;
         }
         let Ok(handle) = local_path::pin_directory(&parent) else {
             return invalid();
@@ -543,7 +564,9 @@ pub(crate) fn record_change(
         pins.push(handle);
     }
     if dir {
-        return ToolResult::ok(format!("Папка {rel} готова."));
+        let mut result=ToolResult::ok(format!("Папка {rel} готова."));
+        result.project_changed=created_directory;
+        return result;
     }
     let conflict = || {
         ToolResult::error(
@@ -653,6 +676,9 @@ pub(crate) fn record_change(
         );
     }
     let size = data.len();
+    let changed=created_directory || existing.as_deref()!=Some(data.as_str());
     record(&rel, existing, data);
-    ToolResult::ok(format!("Записан и проверен {rel}, {size} байт."))
+    let mut result=ToolResult::ok(format!("Записан и проверен {rel}, {size} байт."));
+    result.project_changed=changed;
+    result
 }
