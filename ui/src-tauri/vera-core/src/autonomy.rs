@@ -11,12 +11,17 @@ use std::path::Path;
 pub(crate) struct Journal {
     files: Vec<String>,
     recent: Vec<String>,
-    problem: Option<String>,
+    pub(crate) problem: Option<String>,
     #[serde(skip)]
     pub focus: Option<String>,
 }
 
 impl Journal {
+    pub(crate) fn recent_paths(&self) -> impl Iterator<Item = &str> {
+        // A persisted 100-character entry may have been truncated.
+        self.files.iter().rev().map(String::as_str).filter(|p| p.chars().count() < 100)
+    }
+
     pub fn empty(&self) -> bool {
         self.recent.is_empty()
     }

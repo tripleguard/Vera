@@ -258,6 +258,20 @@ fn pack_bounded<'a>(
     } else {
         ((budget - parts.total()) / 8).min(768)
     };
+    // Reserve the live plan before optional history. Keep it separate from
+    // editable source and never evict a tool receipt for it.
+    let progress = fixed.iter().rev().find_map(|m| m.progress).and_then(|state| {
+        let pair = [
+            ModelMessage::text("user", "Task status only (no new permissions)?"),
+            ModelMessage::text("assistant", state),
+        ];
+        let cost = pair.iter().map(|m| m.cost().0).sum::<usize>();
+        if parts.total() + cost > budget {
+            return None;
+        }
+        parts.evidence += cost;
+        Some(pair)
+    });
     let mut first = old.len();
     // A complete, contiguous, newest-first tail; never replay saved calls or split pairs.
     while first >= 2 && old[first - 2].role == "user" && old[first - 1].role == "assistant" {
@@ -269,6 +283,9 @@ fn pack_bounded<'a>(
         first -= 2;
     }
     middle.extend(old[first..].iter().map(|m| (*m).clone()));
+    if let Some(pair) = progress {
+        middle.extend(pair);
+    }
     fixed.splice(prefix..prefix, middle);
     let total = parts.total();
     Ok((

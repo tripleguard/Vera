@@ -50,12 +50,19 @@ impl Budget {
         self.start.elapsed() >= Duration::from_secs(30 * 60)
     }
 
-    pub fn observe(&mut self, result: &ToolResult, used: usize) -> String {
+    pub fn observe(&mut self, result: &ToolResult, used: usize, source_read: bool) -> String {
         self.stalls = if result.outcome == "ok" {
             0
         } else {
             self.stalls + 1
         };
+        // Models can copy the entire observation into a replacement. Keep
+        // successful editable text free of status, step and exit-code labels.
+        if source_read && result.outcome == "ok" {
+            if let Some(source) = result.message.strip_prefix("exit=0\n") {
+                return source.to_owned();
+            }
+        }
         let left = self.steps.saturating_sub(used);
         let status = result.error_code.unwrap_or(result.outcome);
         let mut text = format!(
@@ -297,13 +304,13 @@ mod tests {
         let mut b = Budget::new(&ModelSettings::default(), "", &[]);
         let err = ToolResult::error("file_missing", "x");
         for i in 1..=2 {
-            b.observe(&err, i);
+            b.observe(&err, i, false);
         }
-        b.observe(&ToolResult::ok("ok".into()), 3);
-        b.observe(&err, 4);
+        assert_eq!(b.observe(&ToolResult::ok("exit=0\ncode".into()), 3, true), "code");
+        b.observe(&err, 4, false);
         assert!(!b.finish(4));
-        b.observe(&err, 5);
-        b.observe(&err, 6);
+        b.observe(&err, 5, false);
+        b.observe(&err, 6, false);
         assert!(b.finish(6));
         b.start -= Duration::from_secs(1801);
         assert!(b.expired());

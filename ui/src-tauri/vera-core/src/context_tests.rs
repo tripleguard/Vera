@@ -649,6 +649,7 @@ fn exact_tail_grouping_budget_sources_and_oversize_never_truncate_the_current_re
         ModelMessage::calls(&c2),
         ModelMessage::result("latest", "fresh receipt"),
     ]);
+    m.last_mut().unwrap().progress = Some("Next: verify");
     let (packed, r) = pack(
         &m,
         &[],
@@ -662,9 +663,18 @@ fn exact_tail_grouping_budget_sources_and_oversize_never_truncate_the_current_re
     )
     .unwrap();
     assert!(r.truncated);
-    assert_eq!(packed.len(), 4);
-    assert_eq!(packed[2].tool_calls.unwrap()[0].id, "latest");
-    assert_eq!(packed[3].tool_call_id, Some("latest"));
+    assert_eq!(packed.len(), 6);
+    assert_eq!(packed[4].tool_calls.unwrap()[0].id, "latest");
+    assert_eq!(packed[5].tool_call_id, Some("latest"));
+    assert_eq!(packed[2].plain_text(), Some("Next: verify"));
+    assert_eq!(packed[3].plain_text(), Some("current"));
+    assert_eq!(packed[5].plain_text(), Some("fresh receipt"));
+    assert_eq!(m.last().unwrap().plain_text(), Some("fresh receipt"));
+    m.last_mut().unwrap().progress = Some(&huge);
+    let (plain, smaller) = pack(&m, &[], "none", &set, Some(8192), "slot",
+        &context::View::default(), "final", "").unwrap();
+    assert_eq!(plain[3].plain_text(), Some("fresh receipt"));
+    assert!(smaller.parts.evidence < r.parts.evidence);
 }
 
 #[test]

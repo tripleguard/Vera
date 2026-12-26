@@ -153,6 +153,45 @@ impl Plan {
             .iter()
             .filter(|s| **s != Stage::Answer && !self.checked.contains(s))
     }
+    /// The original goal is already pinned as the current user turn. Project
+    /// only the live delta, never previous prompts, tool bodies or permissions.
+    pub(crate) fn active_state(&self, nested: bool, limit: usize) -> String {
+        let lang = self.language;
+        let mut pending = self.missing();
+        let next = pending.next();
+        let action = match next {
+            Some(Stage::Output(path)) => format!("project_write {}{path}", if nested { "@/" } else { "" }),
+            Some(stage) => stage.title_in(lang),
+            None => Stage::Answer.title_in(lang),
+        };
+        let mut state = format!("{} {:?}.", lang.pick("Далее", "Next"), action);
+        // Never turn an abbreviated path into a different write target.
+        if crate::context::tokens(&state) > limit {
+            return String::new();
+        }
+        let mut add = |label: &str, value: &str| {
+            let part = format!(" {label} {value:?}.");
+            if crate::context::tokens(&state) + crate::context::tokens(&part) <= limit {
+                state.push_str(&part);
+            }
+        };
+        if let Some(hint) = self.journal.problem.as_deref() {
+            add(lang.pick("После ошибки", "Recovery"), hint);
+        }
+        if self.checked.contains(&Stage::Edit) {
+            for path in self.journal.recent_paths().take(3) {
+                add(lang.pick("Запись", "Written"), path);
+            }
+        }
+        for stage in self.checked.iter().rev().take(3) {
+            add(lang.pick("Подтверждено", "Verified"), &stage.title_in(lang));
+        }
+        for stage in pending.take(2) {
+            add(lang.pick("Затем", "Later"), &stage.title_in(lang));
+        }
+        state
+    }
+
     /// Only verified stages are progress; action counters and journal wording are not.
     pub(crate) fn progress_stamp(&self) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
@@ -729,6 +768,9 @@ mod tests {
         );
         assert_ne!(p.progress_stamp(),empty);
         assert_eq!(p.missing().count(), 1);
+        let state = p.active_state(false, 128);
+        assert!(state.contains("Далее \"Прочитать b.txt\""));
+        assert!(state.contains("Подтверждено \"Прочитать a.txt\""));
         p.observe(
             Tool::Shell,
             &serde_json::json!({"command":"cat b.txt"}),
@@ -738,6 +780,20 @@ mod tests {
         p.extended = true;
         assert!(p.before(Tool::Shell, &serde_json::json!({"command":"npm test"})));
         assert_eq!(p.view()["resume"], false);
+        p.stages = vec![Stage::Output("src/x.rs".into()), Stage::Site];
+        p.checked = vec![Stage::Site];
+        let args = serde_json::json!({"path":"src/x.rs","content":"private file body"});
+        p.observe(Tool::Write, &args, &ok);
+        let state = p.active_state(true, 128);
+        assert!(state.contains("Далее \"Проверить сайт"));
+        assert!(state.contains("Подтверждено \"Записать src/x.rs\""));
+        assert!(!state.contains("private"));
+        p.observe(Tool::Write, &args, &ToolResult::error("project_conflict", "secret"));
+        let state = p.active_state(true, 96);
+        assert!(state.contains("project_write @/src/x.rs"));
+        assert!(!state.contains("Подтверждено") && !state.contains("secret"));
+        assert!(crate::context::tokens(&state) <= 96);
+        assert!(p.active_state(true, 3).is_empty());
     }
 
     #[test]

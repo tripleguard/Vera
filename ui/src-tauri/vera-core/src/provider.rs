@@ -20,6 +20,8 @@ const MAX_MODEL_LIST_BYTES: usize = 64 * 1024;
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ModelMessage<'a> {
     #[serde(skip)]
+    pub(crate) progress: Option<&'a str>,
+    #[serde(skip)]
     pub historical: bool,
     #[serde(skip)]
     attachment_tokens:usize,
@@ -53,7 +55,7 @@ struct ImageUrl<'a> {
 impl<'a> ModelMessage<'a> {
     pub fn text(role: &'static str, text: &'a str) -> Self {
         Self {
-            historical:false,attachment_tokens:0,
+            historical:false,attachment_tokens:0,progress:None,
             role,
             content: Some(Content::Text(text)),
             tool_calls: None,
@@ -75,7 +77,7 @@ impl<'a> ModelMessage<'a> {
 
     pub fn calls(calls: &'a [ToolCall]) -> Self {
         Self {
-            historical:false,attachment_tokens:0,
+            historical:false,attachment_tokens:0,progress:None,
             role: "assistant",
             content: None,
             tool_calls: Some(calls),

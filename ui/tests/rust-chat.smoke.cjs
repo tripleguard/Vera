@@ -2397,8 +2397,11 @@ test('Harness compacts long tool exchanges, recovers from missing file and stops
     const fixture=await mockProvider(({payload,response})=>{
         step++;
         if (payload.tools?.length && (loop || step<=14)){
-            const command=loop?'cat missing.txt':step===1?'cat typo.txt':'cat report'+step+'.txt';
-            toolStream(response,'step'+step,'bash',{command});
+            const command='Get-Content '+(loop?'missing.txt':step===1?'typo.txt':'report'+step+'.txt');
+            const send=()=>toolStream(response,'step'+step,'shell',{command});
+            // Give WebView2 a frame to render the fifth result before the next call.
+            if(step===6) setTimeout(send,150);
+            else send();
         } else {
             response.writeHead(200,{'Content-Type':'text/event-stream'});
             response.end(Buffer.concat([frame('Итог готов'),Buffer.from('data: [DONE]\n\n')]));
@@ -2426,7 +2429,8 @@ test('Harness compacts long tool exchanges, recovers from missing file and stops
         const goal='Проанализируй проект и подготовь отчёт о зависимостях';
         const first=await nextAnswer(app,chat,goal,0,50000);
         const receipts=JSON.parse(first.metadata_json).tool_receipts;
-        assert.ok(await chat.evaluate("window.steps.some(label=>label.includes('шаг 5'))"));
+        const labels=await chat.evaluate("window.steps");
+        assert.ok(labels.some(label=>label.includes('шаг 5')),JSON.stringify({labels,receipts}));
         assert.equal(receipts[0].error_code,'file_missing');
         assert.equal(receipts.filter(x=>x.outcome==='ok').length,13);
         assert.equal(first.content,'Итог готов');
@@ -2770,6 +2774,9 @@ test('Harness navigates nested project folders and scopes reads writes and recov
         assert.equal(provider.calls[2].payload.tool_choice,'required','mkdir is preparation, not finished coding');
         assert.match(provider.calls[3].payload.messages[0].content,/src\/generated/);
         assert.match(provider.calls[6].payload.messages.at(-1).content,/const answer = 0/);
+        const messages = provider.calls[6].payload.messages;
+        assert.equal(messages.at(-1).content,'const answer = 0;\n');
+        assert.ok(messages.some(m=>m.role==='assistant' && m.content?.includes('module.js')));
         assert.match(provider.calls[9].payload.messages.at(-1).content,/invalid_command/);
         assert.equal(receipts.filter(x=>x.outcome!=='ok').length,1);
         assert.equal(receipts[8].error_code,'invalid_command');
@@ -2781,6 +2788,41 @@ test('Harness navigates nested project folders and scopes reads writes and recov
         assert.deepEqual((await fs.readdir(path.join(root,'src'))).sort(),['existing.js','generated']);
         assert.match(answer.content,/готовы/i);
     }finally{await app?.stop();await provider.close()}
+});
+
+test('Harness keeps a single current plan across named file edits', {timeout:60000}, async ()=>{
+    let app, root;
+    const changes = [
+        {path:'src/main.js',old:'false',content:'true'},
+        {path:'src/lib/util.js',content:'export const flag = true;'},
+    ];
+    let n = 0;
+    const provider = await mockProvider(({response})=>{
+        toolStream(response,'change-'+n,'project_write',changes[n++]);
+        return true;
+    });
+    try {
+        app = await appFor(provider.endpoint,'fixture',undefined,async dir=>{
+            root = path.join(dir,'selected');
+            await fs.mkdir(path.join(root,'src'),{recursive:true});
+            await fs.writeFile(path.join(root,'src','main.js'),'const flag = false;');
+        });
+        const chat = await app.view('chat');
+        await chat.evaluate(`localStorage.setItem('vera_workspace_directory',${JSON.stringify(root)})`);
+        const goal = 'В проекте перейди в папку src, прочитай main.js, исправь значение flag с false на true. Создай внутри src папку lib, а в ней новый файл util.js с содержимым export const flag = true;';
+        await nextAnswer(app,chat,goal,0,40000);
+        assert.equal(provider.calls.length,2);
+        for (const [i,{payload}] of provider.calls.entries()) {
+            assert.deepEqual(payload.tools.map(t=>t.function.name),['project_write']);
+            const states = payload.messages.filter(m=>m.role==='assistant' && /^(?:Далее|Next) "/.test(m.content));
+            assert.equal(states.length,1);
+            assert.ok(states[0].content.includes('project_write '+changes[i].path));
+            assert.ok(payload.messages.every(m=>m.role!=='tool'||!/(?:Далее|Next) "/.test(m.content)));
+            if (i===0) assert.equal(payload.messages.at(-1).content,'const flag = false;');
+        }
+        assert.equal(await fs.readFile(path.join(root,'src','main.js'),'utf8'),'const flag = true;');
+        assert.equal(await fs.readFile(path.join(root,'src','lib','util.js'),'utf8'),changes[1].content);
+    } finally { await app?.stop(); await provider.close(); }
 });
 
 test('Harness real model navigates a small project', {timeout:540000,skip:!process.env.VERA_WORKSPACE_GGUF},async t=>{
@@ -2807,8 +2849,9 @@ test('Harness real model navigates a small project', {timeout:540000,skip:!proce
         await chat.evaluate("document.querySelector('.vera-workspace-log-toggle').click()");
         const logs=await chat.evaluate("[...document.querySelectorAll('.vera-workspace-log-entry')].map(e=>e.textContent).join('\\n')");
         t.diagnostic(logs.slice(-3000));
-        assert.match(await fs.readFile(path.join(root,'src','existing.js'),'utf8'),/answer\s*=\s*42/);
-        assert.match(await fs.readFile(path.join(root,'src','generated','module.js'),'utf8'),/export\s+const\s+answer\s*=\s*42/);
+        const edited = await fs.readFile(path.join(root,'src','existing.js'),'utf8');
+        assert.match(edited,/^\s*const\s+answer\s*=\s*42\s*;?\s*$/);
+        assert.match(await fs.readFile(path.join(root,'src','generated','module.js'),'utf8'),/^\s*export\s+const\s+answer\s*=\s*42\s*;?\s*$/);
         assert.equal(await fs.readFile(path.join(root,'other','existing.js'),'utf8'),'keep');
         assert.deepEqual((await fs.readdir(root)).sort(),['other','src']);
         assert.ok(receipts.some(r=>r.name==='project_write'&&r.outcome==='ok'));

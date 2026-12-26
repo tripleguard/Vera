@@ -2733,7 +2733,7 @@ impl Kernel {
                 used += 1;
                 groups.push(ToolGroup {
                     calls: vec![call],
-                    results: vec![b.observe(&result, 1)],
+                    results: vec![b.observe(&result, 1, false)],
                 });
                 b.fit(&mut groups);
             }
@@ -2771,6 +2771,14 @@ impl Kernel {
                     return Ok(());
                 }
             }
+            // A verified transition to named outputs closes the optional
+            // research phase. Do not re-add plan_task after narrowing tools.
+            let writing_files = coding && durable.as_ref().is_some_and(|p| {
+                p.journal.focus.is_none()
+                    && matches!(p.missing().next(), Some(plan::Stage::Output(_)))
+                    && p.stages.iter().any(|s| matches!(s, plan::Stage::File(_)))
+                    && p.files_only()
+            });
             let scoped = durable.as_ref().filter(|_| coding).map(|p| {
                 let mut phase = autonomy::phase(
                     &plan,
@@ -2791,7 +2799,7 @@ impl Kernel {
                 {
                     phase.retain(|tool| matches!(tool, Tool::Write | Tool::Mkdir));
                 }
-                if (direct_outputs || p.files_only() && p.stages.iter().any(|s|matches!(s,plan::Stage::File(_))))
+                if (direct_outputs || writing_files)
                     && p.journal.focus.is_none()
                     && phase.permits(Tool::Write)
                     && matches!(p.missing().next(), Some(plan::Stage::Output(_)))
@@ -2922,6 +2930,7 @@ impl Kernel {
                     p.missing().next().is_none() && p.stages.contains(&plan::Stage::Site)
                 });
             let offer = research
+                && !writing_files
                 && evidence.available()
                 && !exhausted
                 && !outputs_verified
@@ -3035,6 +3044,15 @@ impl Kernel {
                         .map_or("", String::as_str);
                     group.messages_with_prefix(prefix)
                 }));
+                // Rebuild once per inference, not per call in a batch. Never
+                // accumulate outdated plan notes in retained tool exchanges.
+                let state;
+                if let (Some(saved), Some(last)) = (&durable, messages.last_mut().filter(|m| m.tool_call_id.is_some() && used > 0)) {
+                    state = saved.active_state(cwd.label() != ".", (effective_window / 24).clamp(64, 192));
+                    if !state.is_empty() {
+                        last.progress = Some(&state);
+                    }
+                }
                 let mut recovery;
                 let call_settings = if recovered_protocol
                     && used == 0
@@ -3747,6 +3765,8 @@ impl Kernel {
                 }
                 used += 1;
                 let identity_action_start = identity.1["action"] == "start";
+                let source_read = coding && tool == Tool::Shell
+                    && identity.1["command"].as_str().and_then(tools::shell::file_read).is_some();
                 let identity_args_for_retry = (tool == Tool::Workbook).then(|| identity.1.clone());
                 let guard_stop=budget.as_mut().and_then(|b| {
                     if result.outcome != "ok" && !work::recoverable(&result,coding) {return None}
@@ -3845,15 +3865,7 @@ impl Kernel {
                     if result.outcome != "ok" && !work::recoverable(&result, coding) {
                         return self.delta(&result.message);
                     }
-                    let mut observation = b.observe(&result, used);
-                    if let Some(plan::Stage::Output(path)) =
-                        durable.as_ref().and_then(|p| p.missing().next())
-                    {
-                        b.remind(
-                            &mut observation,
-                            &format!("Осталось записать {}{path} через project_write.", if cwd.label() == "." { "" } else { "@/" }),
-                        );
-                    }
+                    let mut observation = b.observe(&result, used, source_read);
                     if auto_site.patch() {
                         b.remind(&mut observation,"Исправь ошибку. В project_write передай path, old (минимальный уникальный фрагмент) и content (только замена). Не переписывай весь файл. После записи браузер проверит сам.");
                     }
@@ -3870,15 +3882,6 @@ impl Kernel {
             if let Some(b) = &budget {
                 groups.push(group);
                 b.fit(&mut groups);
-                if coding && groups.iter().map(|g| g.calls.len()).sum::<usize>() < used {
-                    if let (Some(saved), Some(text)) = (
-                        &durable,
-                        groups.last_mut().and_then(|g| g.results.last_mut()),
-                    ) {
-                        let note = saved.journal.summary(saved.missing().next());
-                        b.remind(text, &note);
-                    }
-                }
                 continue;
             }
             // Number/size of individual tool responses remain safety-bounded. The
