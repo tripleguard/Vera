@@ -18,7 +18,7 @@ import { WorkspaceFileMenu, WorkspaceFileNameDialog, type WorkspaceFileMenuPosit
 import { Fragment, Component, useSyncExternalStore, useEffect, useState, useRef, useCallback, useMemo, useLayoutEffect, useId, memo, lazy, Suspense, type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ArrowLeft, HardDrive, Menu, X, ExternalLink, FolderOpen, FileText, FileStack, FilePlus2, Mic, MicOff, ArrowUp, Check, ChevronDown, ChevronRight, Pin, Trash2, Search, Plus, Save, PanelRight, PanelLeft, Volume2, Globe2, Minus, Maximize2, Minimize2, TerminalSquare, UploadCloud, Folder, File as FileIcon, RefreshCw, BookOpen, Wrench, Settings, Square } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import { version as appVersion } from '../package.json';
 import { attachmentImage, connectAgent, type AgentConnection, veraFetch, WORKSPACE_DIRECTORY_STORAGE_KEY, type AttachmentRef } from './services/agentTransport';
 import type { BrowserRequest } from './services/browser';
@@ -321,8 +321,18 @@ function CodeBlock({ code, language, isLightMode }: { code: string, language: st
 }
 
 function AssistantMessageText({ text, isLightMode }: { text: string, isLightMode: boolean }) {
-    const markdownComponents = useMemo(() => ({
-        pre: ({ children }: any) => <>{children}</>,
+    const markdownComponents = useMemo<Components>(() => ({
+        pre: ({ node, children }) => {
+            const code = node?.children[0];
+            if (code?.type !== 'element' || code.tagName !== 'code') return <pre>{children}</pre>;
+            const classes = code.properties.className;
+            const language = Array.isArray(classes)
+                ? classes.find(c => typeof c === 'string' && c.startsWith('language-'))
+                : undefined;
+            const raw = code.children.map(part => part.type === 'text' ? part.value : '').join('');
+            return <CodeBlock code={raw.replace(/\n$/, '')}
+                language={typeof language === 'string' ? language.slice(9) : 'text'} isLightMode={isLightMode} />;
+        },
         p: ({ children }: any) => <p className="whitespace-pre-wrap leading-relaxed mb-2 last:mb-0">{children}</p>,
         strong: ({ children }: any) => <strong className="font-semibold">{children}</strong>,
         em: ({ children }: any) => <em className="italic">{children}</em>,
@@ -348,24 +358,7 @@ function AssistantMessageText({ text, isLightMode }: { text: string, isLightMode
                 {children}
             </a>
         ),
-        code: ({ inline, className, children }: any) => {
-            const raw = String(children ?? '').replace(/\n$/, '');
-            if (inline) {
-                return (
-                    <code className={`px-1 py-0.5 rounded text-[13px] ${isLightMode ? 'bg-gray-100 text-gray-800' : 'bg-white/10 text-gray-100'}`}>
-                        {raw}
-                    </code>
-                );
-            }
-            const langMatch = /language-([a-zA-Z0-9_+.-]+)/.exec(className || '');
-            return (
-                <CodeBlock
-                    code={raw}
-                    language={langMatch?.[1] || 'text'}
-                    isLightMode={isLightMode}
-                />
-            );
-        },
+        code: ({ children }) => <code className="vera-inline-code">{children}</code>,
     }), [isLightMode]);
 
     return (
@@ -4838,28 +4831,6 @@ function ChatView({
                 <AnimatePresence initial={false}>
                     {logsOpen && <WorkspaceLogPanel entries={visibleLogs} onClear={() => {journalRef.current.clear(activeSessionId);setLogs(rows=>rows.filter(row=>row.sessionId && row.sessionId!==activeSessionId));}} reduceMotion={reduceMotion} />}
                 </AnimatePresence>
-                {composerAvailable && taskPlan && (
-                    <div className="vera-task-plan">
-                        <details onKeyDown={e => {
-                            if (e.key === 'Escape' && e.currentTarget.open) {
-                                e.stopPropagation();
-                                e.currentTarget.open = false;
-                                e.currentTarget.querySelector('summary')?.focus();
-                            }
-                        }}>
-                            <summary>{tr("План задачи ·")} {taskPlan.steps.filter(s => s.done).length} {tr("из")} {taskPlan.steps.length}</summary>
-                            <div className="vera-task-plan-body">
-                                <p>{taskPlan.goal}</p>
-                                {taskPlan.steps.map((s, i) => <div key={i}>{s.done ? '✓' : '○'} {s.title}</div>)}
-                                {!activeTaskId && !taskPlan.resume && <p>{tr("Проверьте результат команды вручную. Автоповтор отключён.")}</p>}
-                                {!activeTaskId && <button type="button" disabled={!!input || hasDraftAttachment||!!activePending||!rewindCanCompose}
-                                    onClick={e => void handleSend(e, tr("/забыть-план"))}>{tr("Удалить план")}</button>}
-                            </div>
-                        </details>
-                        {!activeTaskId && taskPlan.resume && <button type="button" className="vera-plan-resume"
-                            disabled={!!input || hasDraftAttachment||!!activePending||!rewindCanCompose} onClick={e => void handleSend(e, tr("/продолжить"))}>{tr("Продолжить")}</button>}
-                    </div>
-                )}
                 {!composerAvailable&&isConnected&&showChatContext&&<ContextMeter key={JSON.stringify([activeSessionId,workspacePath,runtimeInfo.model_name,runtimeInfo.model_path,isConnected,isAgentReady,historyRevision])}
                     session={activeSessionId} workspace={workspacePath} model={runtimeInfo.model_name} connected={isConnected}
                     activeTask={Boolean(activeTaskId)} emptyCompaction={emptyCompaction} scopeKey={timelineKey} onScope={setReportedScope}/>}
@@ -4912,9 +4883,33 @@ function ChatView({
                         </button>}
                     </div>
                 )}
-                {showChatContext && <ContextMeter key={JSON.stringify([activeSessionId,workspacePath,runtimeInfo.model_name,runtimeInfo.model_path,isConnected,isAgentReady,historyRevision])}
-                    session={activeSessionId} workspace={workspacePath} model={runtimeInfo.model_name} connected={isConnected}
-                    activeTask={Boolean(activeTaskId)} emptyCompaction={emptyCompaction} scopeKey={timelineKey} onScope={setReportedScope}/>}
+                <div className="vera-composer-status">
+                    {taskPlan && (
+                        <div className="vera-task-plan">
+                            <details onKeyDown={e => {
+                                if (e.key === 'Escape' && e.currentTarget.open) {
+                                    e.stopPropagation();
+                                    e.currentTarget.open = false;
+                                    e.currentTarget.querySelector('summary')?.focus();
+                                }
+                            }}>
+                                <summary>{tr("План задачи ·")} {taskPlan.steps.filter(s => s.done).length} {tr("из")} {taskPlan.steps.length}</summary>
+                                <div className="vera-task-plan-body">
+                                    <p>{taskPlan.goal}</p>
+                                    {taskPlan.steps.map((s, i) => <div key={i}>{s.done ? '✓' : '○'} {s.title}</div>)}
+                                    {!activeTaskId && !taskPlan.resume && <p>{tr("Проверьте результат команды вручную. Автоповтор отключён.")}</p>}
+                                    {!activeTaskId && <button type="button" disabled={!!input || hasDraftAttachment||!!activePending||!rewindCanCompose}
+                                        onClick={e => void handleSend(e, tr("/забыть-план"))}>{tr("Удалить план")}</button>}
+                                </div>
+                            </details>
+                            {!activeTaskId && taskPlan.resume && <button type="button" className="vera-plan-resume"
+                                disabled={!!input || hasDraftAttachment||!!activePending||!rewindCanCompose} onClick={e => void handleSend(e, tr("/продолжить"))}>{tr("Продолжить")}</button>}
+                        </div>
+                    )}
+                    {showChatContext && <ContextMeter key={JSON.stringify([activeSessionId,workspacePath,runtimeInfo.model_name,runtimeInfo.model_path,isConnected,isAgentReady,historyRevision])}
+                        session={activeSessionId} workspace={workspacePath} model={runtimeInfo.model_name} connected={isConnected}
+                        activeTask={Boolean(activeTaskId)} emptyCompaction={emptyCompaction} scopeKey={timelineKey} onScope={setReportedScope}/>}
+                </div>
                 {(rewindNotice||pendingMismatch||activePending?.result.recovering)&&<div className="rewind-inline-error" role="alert">
                     {rewindNotice||(pendingMismatch?tr('Откат в другой папке. Вернитесь в неё или отмените.','Rewind belongs to another workspace. Return there or cancel.'):
                         tr('Откат прерван. Повторите отмену.','Rewind interrupted. Retry cancellation.'))}

@@ -19,7 +19,7 @@
 .ctx-panel .ctx-source { margin-top: 0; }
 .ctx-metric strong { font-size: 22px; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .ctx-metric { margin-top: 5px; }
-.ctx-stats { display: grid; grid-template-columns: minmax(0,1fr) max-content; gap: 3px 10px; align-items: baseline; margin: 8px 0; }
+.ctx-stats { display: grid; grid-template-columns: minmax(0,1fr) fit-content(48%); gap: 3px 10px; align-items: baseline; margin: 8px 0; overflow-wrap: anywhere; }
 .ctx-stats > div { display: contents; }
 .ctx-stats dt { color: var(--vera-workspace-subtle); }
 .ctx-stats dd { text-align: right; font-variant-numeric: tabular-nums; }

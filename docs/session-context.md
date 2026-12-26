@@ -21,7 +21,13 @@
 
 Если после упаковки обязательных данных осталось место, Вера добавляет сводку отдельной справочной парой перед текущим запросом. Она не записывается в историю, не исполняется и не выдаёт разрешений. При успешном чтении исходника для правки статус шага и код выхода не попадают в текст файла для модели. Удаление старых пар вызовов и результатов не меняет план. Сводка не заменяет содержимое вытесненных файлов. Для проверки деталей может потребоваться повторное чтение. Дополнительного обращения к модели нет.
 
+При чтении файлов проекта для последующих изменений ядро отбирает фрагменты по словам исходного задания. Тот же механизм поиска по BM25 уже используется для реплик и памяти. Отбор включается при превышении лимита ответа чтения или при сокращении старого результата в рабочем контексте. Выдержка помечается `[…]`. Если совпадений нет, применяется обычное усечение. Отбор по словам не гарантирует сохранности всех данных.
+
+Когда в плане остались только именованные записи, Вера может предложить повторное чтение ранее успешно прочитанного и сокращённого или вытесненного из рабочего буфера источника. Повтор доступен один раз для каждого такого пути и только при запасе действий сверх обязательных записей. Модель может уточнить поисковые слова через `query`. Ядро проверяет команду по закрытому списку и обрабатывает поисковый текст отдельно. Повтор идёт отдельным шагом перед зависимой записью. Если результат уже помещается целиком, дополнительных инструментов на этом этапе нет.
+
 ## English
+
+During project edits Vera uses the same BM25 passage selection as dialogue research when a file read exceeds its output limit or the working set shrinks. If no passage matches, normal clipping applies. In the named-output phase a successfully read source that was shortened or evicted from the working set may be read again once, subject to the remaining action budget after reserving writes. The optional search query is separate from the allowlisted read command. This does not verify semantic completeness.
 
 Open **Context** in chat to see one estimate of the active session and workspace's context occupancy. Vera reconstructs it from durable SQLite history: instructions, the current checkpoint, completed user messages and assistant answers, including local tool-only turns. Saved answers are counted once as conversation history. The meter works after restart, even for an older session with no recorded provider usage, without submitting a prompt or invoking the local model.
 

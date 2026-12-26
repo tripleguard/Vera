@@ -558,6 +558,7 @@ pub(crate) struct ToolResult {
     pub reference: Option<String>,
     /// Verified mutation by the scoped Rust project writer, not a model claim.
     pub(crate) project_changed: bool,
+    pub(crate) source_clipped: bool,
 }
 
 impl ToolResult {
@@ -588,6 +589,7 @@ impl ToolResult {
             started: true,
             reference: None,
             project_changed: false,
+            source_clipped: false,
         }
     }
 
@@ -607,6 +609,7 @@ impl ToolResult {
             started: false,
             reference: None,
             project_changed: false,
+            source_clipped: false,
         }
     }
 

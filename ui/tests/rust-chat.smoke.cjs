@@ -2790,6 +2790,40 @@ test('Harness navigates nested project folders and scopes reads writes and recov
     }finally{await app?.stop();await provider.close()}
 });
 
+test('Harness rereads a clipped source once before writing named outputs', {timeout:60000}, async ()=>{
+    let app,root,round=0;
+    const command='Get-Content -LiteralPath "log.txt"';
+    const provider=await mockProvider(({response})=>{
+        if (++round===1) toolStream(response,'refresh','shell',{command,query:'altitude'});
+        else toolStream(response,'save-'+round,'project_write',
+            round===2 ? {path:'a.txt',content:'420'} : {path:'b.txt',content:'Q9'});
+        return true;
+    });
+    try {
+        app=await appFor(provider.endpoint,'fixture',undefined,async dir=>{
+            root=path.join(dir,'selected');
+            await fs.mkdir(root);
+            const filler='ordinary observation\n'.repeat(100);
+            await fs.writeFile(path.join(root,'log.txt'),filler+'altitude 420\n'+filler+'identifier Q9');
+            await fs.writeFile(path.join(root,'short.txt'),'stable');
+        });
+        const chat=await app.view('chat');
+        await chat.evaluate(`localStorage.setItem('vera_workspace_directory',${JSON.stringify(root)})`);
+        await nextAnswer(app,chat,'В проекте прочитай log.txt и short.txt. Создай a.txt и b.txt. Сохрани высоту и identifier отдельно.',0,45000);
+        assert.equal(provider.calls.length,3);
+        const [first,second,third]=provider.calls.map(c=>c.payload);
+        const shell=first.tools.find(t=>t.function.name==='shell');
+        assert.deepEqual(shell.function.parameters.properties.command.enum,[command]);
+        const initial=first.messages.find(m=>m.role==='tool').content;
+        assert.match(initial,/identifier Q9/);
+        assert.doesNotMatch(initial,/altitude 420/);
+        assert.match(second.messages.at(-1).content,/altitude 420/);
+        for(const request of [second,third]) assert.deepEqual(request.tools.map(t=>t.function.name),['project_write']);
+        assert.equal(await fs.readFile(path.join(root,'a.txt'),'utf8'),'420');
+        assert.equal(await fs.readFile(path.join(root,'b.txt'),'utf8'),'Q9');
+    } finally { await app?.stop(); await provider.close(); }
+});
+
 test('Harness keeps a single current plan across named file edits', {timeout:60000}, async ()=>{
     let app, root;
     const changes = [
@@ -3354,7 +3388,7 @@ test('Real durable plan resumes a stopped read and combines four sources', {
             await widget.evaluate(`window.veraDesktop.send('theme-updated','${theme}')`);
             await until(()=>chat.evaluate(`document.documentElement.dataset.veraTheme === '${theme}'`),theme);
             await chat.evaluate("(()=>{const s=document.querySelector('.vera-task-plan summary');s.focus();s.click()})()");
-            assert.match(await chat.evaluate("document.querySelector('.vera-task-plan-body').innerText"),/start.txt/);
+            await until(()=>chat.evaluate("document.querySelector('.vera-task-plan details[open] .vera-task-plan-body')?.innerText.includes('start.txt')"),'Restored plan visible after theme change');
             assert.ok(await chat.evaluate("document.querySelector('.vera-plan-resume').getBoundingClientRect().right<=innerWidth"));
             for(const type of ['keyDown','keyUp']){
                 await chat.command('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});

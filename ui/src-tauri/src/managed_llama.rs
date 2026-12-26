@@ -224,11 +224,26 @@ impl ManagedLlama {
             devices = None;
         }
         vera_core::perf::mark("probe_end", 0, None);
+        let free_mib = devices.as_deref().and_then(fit::minimum_free_mib);
+        // ModelCapacity reports zero for shards and unreadable files.
+        let compact = self.auto_text && free_mib
+            .is_some_and(|free| fit::fits_text_budget(free, self.capacity.weight_bytes));
+        let reserve = if compact { TEXT_RESERVE_MIB } else { 1024 };
         if self.auto_context {
             let host = context_capacity::host_available();
             let gpu = devices.as_deref().and_then(discrete_free);
-            let plan = context_capacity::plan(&self.capacity, true, self.context_window(),
+            let mut capacity = self.capacity.clone();
+            if self.needs_full_window() {
+                if let Some((_, cells)) = &mut capacity.sliding_kv { *cells = u64::MAX; }
+            }
+            let mut plan = context_capacity::plan(&capacity, true, self.context_window(),
                 host, gpu, self.q8_cache, self.economy_context);
+            // A mixed adapter list can constrain offload but never increases
+            // the admission budget or counts shared memory as dedicated VRAM.
+            if let Some(free) = free_mib.filter(|_| self.auto_text) {
+                let available = free.saturating_sub(u64::from(reserve)).saturating_mul(1024 * 1024);
+                plan = capacity.balance_offload(plan, available, self.q8_cache);
+            }
             // Until larger real vision fixtures are verified, keep auto vision
             // runs at most 32K; do not penalize every multimodal user to 8K.
             let planned=if self.projector.is_some() {plan.planned.min(32_768)}else{plan.planned};
@@ -243,7 +258,7 @@ impl ManagedLlama {
             vera_core::perf::mark(plan.reason, 0, Some(planned));
         }
         vera_core::perf::mark("planned_context", 0, Some(self.context_window()));
-        let (layers, compact_reserve) = self.placement(devices.as_deref());
+        let (layers, compact_reserve) = self.placement(devices.as_deref(), reserve);
         vera_core::perf::mark(if layers.is_some() {"fit_hit"} else {"fit_auto"}, 0, layers.map(|v| v as usize));
         // Keep the ephemeral port reserved through the device probe.
         let reservation = self

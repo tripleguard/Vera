@@ -2944,12 +2944,35 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     padding: 0 28px 6px;
 }
 
+.vera-inline-code {
+    display: inline;
+    padding: .12em .36em;
+    border-radius: 5px;
+    background: color-mix(in srgb, currentColor 8%, transparent);
+    font-size: .92em;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    box-decoration-break: clone;
+}
+.vera-composer-status {
+    container-type: inline-size;
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    column-gap: 6px;
+    margin-bottom: 3px;
+}
+.vera-composer-status:empty { display: none; }
+.vera-composer-status .ctx-shelf { margin: 0 2px 0 auto; min-height: 28px; }
+.vera-composer-status .ctx-panel { width: min(350px, 100cqi - 4px); }
 .vera-task-plan {
+    flex: 1 1 230px;
+    min-width: 0;
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
     gap: 8px;
-    margin: 0 0 6px;
     font-size: 13px;
     line-height: 1.55;
     color: var(--vera-text);

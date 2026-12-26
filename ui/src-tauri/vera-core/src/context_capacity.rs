@@ -13,6 +13,8 @@ pub struct ModelCapacity {
     pub trained: Option<usize>,
     /// Linear F16 KV bound, using verified full-attention geometry where available.
     pub kv_bytes_per_token_f16: Option<u64>,
+    /// Sliding layers have a separate, bounded KV allocation (rate, cells).
+    pub sliding_kv: Option<(u64, u64)>,
     /// Recurrent state and bounded runtime state snapshots, not scaled with tokens or Q8.
     pub fixed_state_bytes: u64,
     pub weight_bytes: u64,
@@ -63,6 +65,7 @@ fn parse_header(bytes: &[u8], extended: bool) -> Option<(ModelCapacity,bool)> {
     let count = usize::try_from(r.u64()?).ok()?;
     let mut arch = None;
     let mut numbers = BTreeMap::new();
+    let mut arrays = BTreeMap::new();
     let mut read = 0;
     let mut recurrent_override = false;
     for _ in 0..count.min(512) {
@@ -80,6 +83,21 @@ fn parse_header(bytes: &[u8], extended: bool) -> Option<(ModelCapacity,bool)> {
                 return None;
             }
             arch = Some(name);
+        } else if kind == 9 && [".attention.head_count_kv", ".attention.sliding_window_pattern",
+            ".attention.key_length", ".attention.value_length"].iter().any(|suffix| key.ends_with(suffix)) {
+            let ty = r.u32()?;
+            let n = r.len()?;
+            if !(1..=1024).contains(&n) || arrays.len() >= 4 { return None; }
+            let mut values = Vec::with_capacity(n);
+            for _ in 0..n {
+                values.push(match ty {
+                    0 | 7 => u64::from(r.take(1)?[0]),
+                    4 | 5 => u64::from(r.u32()?),
+                    10 => r.u64()?,
+                    _ => return None,
+                });
+            }
+            if arrays.insert(key, values).is_some() { return None; }
         } else if matches!(kind, 4 | 10) {
             let value = if kind == 4 { u64::from(r.u32()?) } else { r.u64()? };
             if numbers.insert(key, value).is_some() { return None; }
@@ -101,16 +119,59 @@ fn parse_header(bytes: &[u8], extended: bool) -> Option<(ModelCapacity,bool)> {
     // llama-hparams.cpp n_embd_r/n_embd_s. Unknown/overridden layouts keep
     // the all-layer linear bound and a conservative recurrent reserve.
     let mut fixed_state_bytes = 0;
+    let mut sliding_kv = None;
     let kv = (|| {
-        if !matches!(arch, "llama" | "qwen2" | "qwen3" | "qwen3moe" | "qwen35" | "qwen35moe" | "mistral" | "gemma" | "gemma2" | "gemma3") { return None; }
-        let blocks = get("block_count")?;
+        let blocks = get("block_count").filter(|n| (1..=1024).contains(n))?;
+        if !hybrid {
+            // Unknown architectures must expose explicit K/V widths. Do not
+            // infer attention geometry from embeddings for latent or SSM models.
+            if recurrent_override || numbers.keys().any(|k| k.contains(".ssm.") || k.ends_with(".kv_lora_rank")) {
+                return None;
+            }
+            let array = |name: &str| arrays.get(format!("{arch}.attention.{name}").as_str());
+            let scalar = |name: &str| get(&format!("attention.{name}"));
+            let field = |name: &str, fallback: Option<u64>| {
+                let values = array(name);
+                let value = scalar(name);
+                if values.is_some_and(|v| v.len() != blocks as usize || value.is_some()) {
+                    return None;
+                }
+                Some(move |i: usize| values.map(|v| v[i]).or(value).or(fallback))
+            };
+            let dim = match arch {
+                "llama" | "qwen2" | "qwen3" | "qwen3moe" | "mistral" | "gemma" | "gemma2" | "gemma3" =>
+                    get("embedding_length").zip(scalar("head_count")).and_then(|(d,h)| d.checked_div(h)),
+                _ => None,
+            };
+            let heads = field("head_count_kv", None)?;
+            let keys = field("key_length", dim)?;
+            let values = field("value_length", dim)?;
+            let local = field("sliding_window_pattern", Some(0))?;
+            let sw_k = scalar("key_length_swa");
+            let sw_v = scalar("value_length_swa");
+            let mut rates = [0u64; 2];
+            for i in 0..blocks as usize {
+                let group = usize::try_from(local(i)?).ok()?;
+                let heads = heads(i).filter(|n| (1..=1024).contains(n))?;
+                let width = |normal, sw: Option<u64>| {
+                    (if group == 1 { sw.or(normal) } else { normal }).filter(|n| (1..=4096).contains(n))
+                };
+                *rates.get_mut(group)? += 2 * heads * (width(keys(i), sw_k)? + width(values(i), sw_v)?);
+            }
+            if rates[1] > 0 {
+                let window = scalar("sliding_window").filter(|n| (1..=4_194_304).contains(n))?;
+                // One slot, default llama.cpp microbatch, aligned KV cells.
+                sliding_kv = Some((rates[1], (window + 512).next_multiple_of(256)));
+            }
+            return Some(rates[0]);
+        }
         let heads = get("attention.head_count_kv")?;
         let dim = || get("embedding_length")?.checked_div(get("attention.head_count")?);
         let k = get("attention.key_length").or_else(dim)?;
         let v = get("attention.value_length").or_else(dim)?;
-        if !(1..=1024).contains(&blocks) || !(1..=1024).contains(&heads) || !(1..=4096).contains(&k) || !(1..=4096).contains(&v) { return None; }
+        if !(1..=1024).contains(&heads) || !(1..=4096).contains(&k) || !(1..=4096).contains(&v) { return None; }
         let mut full = blocks;
-        if hybrid {
+        {
             let state_per_layer = (||{
                 let conv=get("ssm.conv_kernel").filter(|n|(1..=64).contains(n))?;
                 let inner=get("ssm.inner_size").filter(|n|(1..=131_072).contains(n))?;
@@ -142,7 +203,7 @@ fn parse_header(bytes: &[u8], extended: bool) -> Option<(ModelCapacity,bool)> {
         full.checked_mul(heads)?.checked_mul(k.checked_add(v)?)?.checked_mul(2)
     })();
     let needs_extended=hybrid && !complete && get("full_attention_interval").is_some();
-    Some((ModelCapacity { trained, kv_bytes_per_token_f16: kv, fixed_state_bytes, weight_bytes: 0 },needs_extended))
+    Some((ModelCapacity { trained, kv_bytes_per_token_f16: kv, sliding_kv, fixed_state_bytes, weight_bytes: 0 },needs_extended))
 }
 
 #[cfg(test)]
@@ -183,6 +244,45 @@ pub struct CapacityPlan {
     pub reason: &'static str,
 }
 
+impl ModelCapacity {
+    pub fn kv_bytes(&self, window: usize, q8: bool) -> Option<u64> {
+        let n = window as u64;
+        let mut bytes = self.kv_bytes_per_token_f16?.saturating_mul(n);
+        if let Some((rate, cells)) = self.sliding_kv {
+            bytes = bytes.saturating_add(rate.saturating_mul(n.min(cells)));
+        }
+        // Q8 block storage plus allocation headroom.
+        Some(if q8 { bytes.saturating_mul(5).div_ceil(8) } else { bytes })
+    }
+
+    /// Only lower an admitted automatic window. Estimate the fraction of layers
+    /// resident on the GPU assuming uniform weight and cache cost per layer.
+    /// More CPU-resident weights increase memory traffic on every decode step.
+    pub fn balance_offload(&self, mut plan: CapacityPlan, available: u64, q8: bool) -> CapacityPlan {
+        const BASE: usize = 8192;
+        if plan.planned <= BASE || self.weight_bytes == 0 || available == 0 {
+            return plan;
+        }
+        if self.kv_bytes_per_token_f16.is_none() { return plan; }
+        let share = |n: usize| {
+            let total = self.weight_bytes.saturating_add(self.fixed_state_bytes)
+                .saturating_add(self.kv_bytes(n, q8).unwrap_or_default());
+            (available as f64 / total as f64).min(1.0)
+        };
+        // Preserve full placement if possible. With partial offload allow up
+        // to five percentage points of additional CPU layers for more context.
+        let baseline = share(BASE);
+        let minimum = if baseline == 1.0 { 1.0 } else { baseline - 0.05 };
+        if let Some(n) = STEPS.into_iter().find(|&n| n <= plan.planned && share(n) >= minimum) {
+            if n < plan.planned {
+                plan.planned = n;
+                plan.reason = "gpu_layer_balance";
+            }
+        }
+        plan
+    }
+}
+
 /// Host and GPU budgets are deliberately separate. Never add VRAM to RAM; an
 /// integrated GPU may draw from the same physical memory. A partial-offload
 /// configuration is planned as if all weights/KV could occupy host RAM.
@@ -197,17 +297,15 @@ pub fn plan(cap: &ModelCapacity, auto: bool, requested: usize, host_free: Option
     }
     let candidate = |bound| STEPS.into_iter().find(|&n| n <= bound).unwrap_or(1024);
     let fallback = candidate(ceiling.min(if host_free.is_some_and(|m| m.physical.min(m.commit) < 4 * GIB) { 2048 } else { 8192 }));
-    let Some(bytes) = cap.kv_bytes_per_token_f16.filter(|_| cap.trained.is_some() && cap.weight_bytes > 0) else {
+    if cap.kv_bytes_per_token_f16.is_none() || cap.trained.is_none() || cap.weight_bytes == 0 {
         return CapacityPlan { requested, planned: fallback, reason: "unknown_memory_geometry" };
-    };
+    }
     let Some(host_free) = host_free else {
         return CapacityPlan { requested, planned: fallback, reason: "unknown_host_memory" };
     };
-    // Q8 block storage (34/32 bytes) rounded upward and with allocation
-    // headroom. GPU backend limits still have to be confirmed at startup.
-    let bytes = if q8 { bytes.saturating_mul(5).div_ceil(8) } else { bytes };
     let required = |n: usize, reserve: u64| {
-        cap.weight_bytes.saturating_add(cap.fixed_state_bytes).saturating_add(bytes.saturating_mul(n as u64).saturating_mul(5)/4).saturating_add(reserve)
+        let kv = cap.kv_bytes(n, q8).unwrap_or_default();
+        cap.weight_bytes.saturating_add(cap.fixed_state_bytes).saturating_add(kv.saturating_mul(5)/4).saturating_add(reserve)
     };
     for n in STEPS {
         if n > ceiling || (economy_or_vision && n > 8192) { continue; }
@@ -286,7 +384,7 @@ mod tests {
     }
     #[test]
     fn selects_stages_by_model_memory_and_profile() {
-        let mut c=ModelCapacity{trained:Some(262144),kv_bytes_per_token_f16:Some(256*1024),fixed_state_bytes:0,weight_bytes:4*GIB};
+        let mut c=ModelCapacity{trained:Some(262144),kv_bytes_per_token_f16:Some(256*1024),weight_bytes:4*GIB,..Default::default()};
         for n in STEPS {
             c.trained=Some(n);
             assert_eq!(plan(&c,true,8192,host(64*GIB),Some(80*GIB),false,false).planned,n);
@@ -302,12 +400,75 @@ mod tests {
         assert_eq!(plan(&ModelCapacity::default(),true,65536,host(2*GIB),None,false,false).planned,2048);
     }
     #[test]
+    fn layered_kv_separates_local_cells_and_rejects_bad_shapes() {
+        let mut b = b"GGUF".to_vec();
+        b.extend(3u32.to_le_bytes());
+        b.extend(0u64.to_le_bytes());
+        b.extend(10u64.to_le_bytes());
+        strv(&mut b, "general.architecture");
+        b.extend(8u32.to_le_bytes());
+        strv(&mut b, "example");
+        for (key, value) in [("block_count", 3u32), ("context_length", 65536),
+            ("attention.key_length", 128), ("attention.value_length", 256),
+            ("attention.key_length_swa", 64), ("attention.value_length_swa", 128),
+            ("attention.sliding_window", 1024)] {
+            strv(&mut b, &format!("example.{key}"));
+            b.extend(4u32.to_le_bytes());
+            b.extend(value.to_le_bytes());
+        }
+        let array = |buf: &mut Vec<u8>, name: &str, ty: u32, n: u64| {
+            strv(buf, &format!("example.attention.{name}"));
+            buf.extend(9u32.to_le_bytes());
+            buf.extend(ty.to_le_bytes());
+            buf.extend(n.to_le_bytes());
+        };
+        array(&mut b, "head_count_kv", 5, 3);
+        for h in [4i32, 2, 8] { b.extend(h.to_le_bytes()); }
+        let prefix = b.len();
+        array(&mut b, "sliding_window_pattern", 7, 3);
+        b.extend([1, 0, 1]);
+        let c = parse(&b).unwrap();
+        assert_eq!(c.kv_bytes(8192, false), Some(1536 * 8192 + 4608 * 1536));
+        assert_eq!(c.kv_bytes(1024, false), Some(6144 * 1024));
+        assert_eq!(c.kv_bytes(1024, true), Some(6144 * 640));
+        *b.last_mut().unwrap() = 2;
+        assert_eq!(parse(&b).unwrap().kv_bytes(8192, false), None);
+        b.truncate(prefix);
+        array(&mut b, "sliding_window_pattern", 7, 2);
+        b.extend([1, 0]);
+        assert_eq!(parse(&b).unwrap().kv_bytes(8192, false), None);
+        b.truncate(prefix);
+        array(&mut b, "sliding_window_pattern", 7, u64::MAX);
+        assert!(parse(&b).is_none());
+    }
+
+    #[test]
+    fn offload_balance_limits_cpu_spill_without_raising_admission() {
+        let cap = ModelCapacity {
+            trained: Some(65536),
+            kv_bytes_per_token_f16: Some(64 * 1024),
+            weight_bytes: 4 * GIB,
+            ..Default::default()
+        };
+        let admitted = plan(&cap, true, 8192, host(32 * GIB), None, false, false);
+        let select = |free, q8| cap.balance_offload(admitted, free, q8).planned;
+        assert_eq!(select(3 * GIB, false), 8192);
+        assert_eq!(select(3 * GIB, true), 16384);
+        assert_eq!(select(5 * GIB, false), 16384);
+        assert_eq!(select(8 * GIB, false), 32768);
+        assert_eq!(select(0, false), admitted.planned);
+        let small = CapacityPlan { planned: 4096, ..admitted };
+        assert_eq!(cap.balance_offload(small, GIB, false), small);
+        assert_eq!(ModelCapacity::default().balance_offload(admitted, GIB, false), admitted);
+    }
+
+    #[test]
     fn capacity_stress_is_bounded_and_memory_conservative() {
         for trained in STEPS.into_iter().chain([262144]) {
             for weights_gib in [1,3,5,10,20,60] {
                 for host_gib in [1,2,4,8,12,16,24,32,64,128] {
                     for gpu_gib in [0,2,4,8,12,24,48,80] {
-                        let c=ModelCapacity{trained:Some(trained),kv_bytes_per_token_f16:Some(128*1024),fixed_state_bytes:0,weight_bytes:weights_gib*GIB};
+                        let c=ModelCapacity{trained:Some(trained),kv_bytes_per_token_f16:Some(128*1024),weight_bytes:weights_gib*GIB,..Default::default()};
                         let f16=plan(&c,true,8192,host(host_gib*GIB),Some(gpu_gib*GIB),false,false);
                         let q8=plan(&c,true,8192,host(host_gib*GIB),Some(gpu_gib*GIB),true,false);
                         let eco=plan(&c,true,8192,host(host_gib*GIB),Some(gpu_gib*GIB),false,true);

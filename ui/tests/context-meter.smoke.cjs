@@ -56,6 +56,30 @@ async function noClutter(tab){
     assert.doesNotMatch(body,/Последний запрос|Следующий запрос|входных токенов|Last request|Last prepared request|next message has not been drafted|input tokens/i);
 }
 
+test('File lists keep compact names while fenced snippets retain copy controls', {timeout:60000},()=>renderer(`
+    localStorage.setItem('vera_active_session_id','files');
+    const sess={id:'files',title:'Файлы',source:'chat',created_at:1,updated_at:1};
+    agent.session=()=>({session:sess,sessions:[sess],has_more:false,messages:[
+        {id:1,role:'assistant',content:${q('Записаны и проверены файлы\n- `north.txt`\n- `south.txt`')}},
+        {id:2,role:'assistant',content:${q('• `old.txt`\n\n```js\nlet a = 1;\n```\n\n```\nplain\n```')}}
+    ]});
+`,async chat=>{
+    await exists(chat,'.vera-inline-code');
+    const result=await chat.evaluate(`(() => {
+        const area=document.querySelector('.vera-workspace-messages');
+        const files=[...area.querySelectorAll('li > code')];
+        const blocks=[...area.querySelectorAll('pre')];
+        return {
+            names:files.map(el=>el.textContent),
+            inline:[...area.querySelectorAll('.vera-inline-code')].map(el=>getComputedStyle(el).display),
+            snippets:blocks.map(pre=>[pre.textContent,pre.parentElement.querySelector('span')?.textContent,
+                !!pre.parentElement.querySelector('button')])
+        };
+    })()`);
+    assert.deepEqual(result,{names:['north.txt','south.txt'],inline:['inline','inline','inline'],
+        snippets:[['let a = 1;','js',true],['plain','text',true]]});
+}));
+
 test('Unified context inspector: known slot estimate, unknown capacity, model/workspace isolation and short slash commands', {timeout:80000},()=>renderer(`
     localStorage.setItem('vera_active_session_id','ctx-fixture');
     agent.model='m-one';agent.epoch='first';agent.used=5900;agent.window=8192;agent.previews=0;
@@ -66,12 +90,27 @@ test('Unified context inspector: known slot estimate, unknown capacity, model/wo
     agent.session=a=>{
         if(a.type==='context_state'){agent.lastState=a;return {epoch:agent.epoch,occupancy:occupancy(),report:window.fixtureReport(),checkpoint:null};}
         if(a.type==='context_preview'){agent.previews++;return {};}
-        return {session:sess,sessions:[sess],messages:[],has_more:false};
+        return {session:sess,sessions:[sess],messages:[],has_more:false,
+            plan:{goal:'Сводка',steps:[{title:'Проверить',done:false}],actions:1,resume:false}};
     };
 `,async(chat,app,widget)=>{
     await exists(chat,trigger);
     await chat.evaluate("window.testAgent.emit({type:'runtime_info',model_name:'m-one'});true");
     await readyMeter(chat);
+    await exists(chat,'.vera-task-plan summary');
+    assert.ok(await chat.evaluate(`(() => {
+        const center = selector => {
+            const r = document.querySelector(selector).getBoundingClientRect();
+            return r.y + r.height / 2;
+        };
+        return Math.abs(center('.vera-task-plan summary') - center('.ctx-trigger')) < 2;
+    })()`), 'plan and context share one row');
+    await open(chat);
+    assert.ok(await chat.evaluate(`(() => {
+        const panel=document.querySelector('.ctx-panel');
+        return panel.offsetWidth===350 && panel.scrollWidth<=panel.clientWidth+1;
+    })()`), 'context panel uses the entire status row even with a plan');
+    await collapse(chat);
     await chat.evaluate('[...document.querySelectorAll(".session-nav-item")].find(el=>el.textContent.includes("Проекты")).click()');
     await exists(chat,'.projects-view');
     assert.equal(await chat.evaluate('!!document.querySelector(".ctx-trigger")'),false,'projects hide chat context');
@@ -129,6 +168,7 @@ test('Unified context inspector: known slot estimate, unknown capacity, model/wo
         await widget.evaluate('window.veraDesktop.send("theme-updated",'+q(theme)+');true');
         await wait(chat,'document.documentElement.dataset.veraTheme==='+q(theme),'Theme changed');
         await open(chat);
+        assert.ok(await chat.evaluate('document.querySelector(".ctx-panel").offsetWidth >= Math.min(340,document.querySelector(".vera-composer-status").clientWidth - 2)'));
         const box=await chat.evaluate('(()=>{const r=document.querySelector(".ctx-panel").getBoundingClientRect(),c=document.querySelector(".vera-workspace-composer").getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,composerTop:c.top,w:innerWidth};})()');
         assert.ok(box.left>=-1&&box.right<=box.w+1&&box.top>=-1&&box.bottom<box.composerTop,JSON.stringify(box));
     }

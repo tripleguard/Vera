@@ -1,8 +1,46 @@
 //! Task-local working set for project tools. Never promote file contents to instructions.
-use crate::{ModelSettings, Role, ToolGroup, ToolResult};
+use crate::{plan::research, tools::shell, ModelSettings, Role, ToolGroup, ToolResult};
 use std::time::{Duration, Instant};
 mod loop_guard;
 pub(crate) use loop_guard::{LoopGuard, Progress};
+
+// Task-local provenance only. Source bodies stay in their original tool groups.
+struct Read {
+    id: String,
+    path: String,
+    shortened: bool,
+    refreshed: bool,
+}
+
+const QUERY_LIMIT: usize = 160;
+
+pub fn constrain_reads(defs: &mut [serde_json::Value], commands: &[String]) {
+    use serde_json::json;
+    if let Some(def) = defs.iter_mut().find(|d| d["function"]["name"] == shell::TOOL_NAME) {
+        let f = &mut def["function"];
+        f["description"] = json!("Only if a needed detail is missing from an excerpt: reread one listed source once, optionally focusing on query terms. Otherwise write the requested files.");
+        let props = &mut f["parameters"]["properties"];
+        props["command"]["enum"] = json!(commands);
+        props["query"] = json!({"type":"string","maxLength":QUERY_LIMIT});
+    }
+}
+
+// Validate locally even for providers that ignore the schema. The optional
+// search text is consumed here, never interpolated into the shell command.
+pub fn read_query(args: &mut serde_json::Value, commands: &[String]) -> Result<Option<String>, crate::StreamError> {
+    use crate::StreamError::UnsupportedTool;
+    let obj = args.as_object_mut().ok_or(UnsupportedTool)?;
+    let query = match obj.remove("query") {
+        None => None,
+        Some(serde_json::Value::String(q)) if q.chars().count() <= QUERY_LIMIT => Some(q),
+        _ => return Err(UnsupportedTool),
+    };
+    let command = obj.get("command").and_then(|v| v.as_str()).ok_or(UnsupportedTool)?;
+    if obj.len() != 1 || !commands.iter().any(|cmd| cmd == command) {
+        return Err(UnsupportedTool);
+    }
+    Ok(query.filter(|q| !q.trim().is_empty()))
+}
 
 pub(crate) struct Budget {
     pub steps: usize,
@@ -10,6 +48,8 @@ pub(crate) struct Budget {
     start: Instant,
     stalls: usize,
     pub(crate) guard: LoopGuard,
+    reads: Vec<Read>,
+    query: Option<std::sync::Arc<research::FileQuery>>,
 }
 
 impl Budget {
@@ -32,6 +72,8 @@ impl Budget {
             start: Instant::now(),
             stalls: 0,
             guard: LoopGuard::default(),
+            reads: Vec::new(),
+            query: None,
         }
     }
 
@@ -97,10 +139,53 @@ impl Budget {
         result.push_str("\n");
         result.push_str(&note);
     }
-    pub fn fit(&self, groups: &mut Vec<ToolGroup>) {
+    pub fn query(&mut self, goal: &str) -> std::sync::Arc<research::FileQuery> {
+        self.query.get_or_insert_with(|| research::FileQuery::new(goal.into()).into()).clone()
+    }
+
+    pub fn record_read(&mut self, id: &str, path: &str, shortened: bool) {
+        let refreshed = self.reads.iter().any(|r| r.path.eq_ignore_ascii_case(path));
+        if refreshed {
+            self.reads.retain(|r| !r.path.eq_ignore_ascii_case(path));
+        }
+        self.reads.push(Read { id: id.into(), path: path.into(), shortened, refreshed });
+    }
+
+    // Reopen only previously successful reads. A fresh observation replaces
+    // the old grant even if it too is clipped. Never spend a required write.
+    pub fn recoverable_paths(&self, used: usize, pending: usize) -> impl Iterator<Item = &str> {
+        let spare = used + pending < self.steps;
+        self.reads.iter().filter(move |r| spare && r.shortened && !r.refreshed)
+            .map(|r| r.path.as_str())
+    }
+
+    pub fn rereads(&self, nested: bool, used: usize, pending: usize) -> Vec<String> {
+        self.recoverable_paths(used, pending)
+            .map(|path| if nested { shell::read_command(&format!("@/{path}")) } else { shell::read_command(path) })
+            .collect()
+    }
+
+    fn clip(&mut self, id: &str, result: &mut String, limit: usize) {
+        if result.len() <= limit {
+            return;
+        }
+        if let Some(read) = self.reads.iter_mut().find(|r| r.id == id) {
+            read.shortened = true;
+            if let Some(excerpt) = self.query.as_ref().and_then(|q| q.excerpt(result, limit)) {
+                *result = excerpt;
+                return;
+            }
+        }
+        shorten(result, limit);
+    }
+
+    pub fn fit(&mut self, groups: &mut Vec<ToolGroup>) {
+        self.fit_in(groups, self.bytes / 2);
+    }
+
+    pub fn fit_in(&mut self, groups: &mut Vec<ToolGroup>, cap: usize) {
         // Same per-message estimate as the final payload, not UTF-8 bytes.
         // bytes remains a conservative extraction hint for individual tools.
-        let cap=self.bytes/2;
         let cost=|g:&ToolGroup|g.messages().map(|message|{let (t,image)=message.cost();t+image}).sum::<usize>();
         let mut total = groups.iter().map(cost).sum::<usize>();
         if total <= cap {
@@ -128,9 +213,9 @@ impl Budget {
         }
         let older = groups.len().saturating_sub(1);
         for group in &mut groups[..older] {
-            for result in &mut group.results {
+            for (call, result) in group.calls.iter().zip(&mut group.results) {
                 let before=crate::context::tokens(result);
-                shorten(result, 240);
+                self.clip(&call.id, result, 240);
                 total=total.saturating_sub(before).saturating_add(crate::context::tokens(result));
             }
             if total <= cap {
@@ -143,13 +228,19 @@ impl Budget {
             total -= cost(&groups[discard]);
             discard += 1
         }
-        groups.drain(..discard);
+        for group in groups.drain(..discard) {
+            for call in group.calls {
+                if let Some(read) = self.reads.iter_mut().find(|r| r.id == call.id) {
+                    read.shortened = true;
+                }
+            }
+        }
         if total > cap && !groups.is_empty() {
             let recent = groups.last_mut().unwrap();
             let payload=recent.results.iter().map(|s|crate::context::tokens(s)).sum::<usize>();
             let per=cap.saturating_sub(total.saturating_sub(payload)).saturating_mul(2)/recent.results.len().max(1);
-            for result in &mut recent.results {
-                shorten(result, per.max(120))
+            for (call, result) in recent.calls.iter().zip(&mut recent.results) {
+                self.clip(&call.id, result, per.max(120))
             }
         }
     }
@@ -240,6 +331,55 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn clipped_sources_keep_relevant_lines_and_only_allow_scoped_recovery() {
+        use serde_json::json;
+        let mut b = Budget::new(&ModelSettings::default(), "", &[]);
+        b.bytes = 800;
+        let mut groups = Vec::new();
+        let path = "data/input.txt";
+        let command = shell::read_command(path);
+        let filler = "неважная строка\n".repeat(20);
+        let text = format!("{filler}Станция: Кедр-17\n{filler}");
+        for (id, result) in [("read", text), ("end", "ok".into())] {
+            groups.push(ToolGroup {
+                calls: vec![ToolCall {
+                    id: id.into(), kind: "function",
+                    function: FunctionCall {
+                        name: "shell".into(),
+                        arguments: json!({"command":command}).to_string(),
+                    }
+                }],
+                results: vec![result],
+            });
+        }
+        b.record_read("read", path, false);
+        assert!(b.rereads(false, 2, 2).is_empty());
+        b.query("Станция отправления");
+        b.fit(&mut groups);
+        assert_eq!(groups.len(), 2);
+        assert!(groups[0].results[0].contains("Кедр-17"));
+        assert!(groups[0].results[0].len() <= 240);
+        assert_eq!(groups[1].results[0], "ok");
+        let allowed = b.rereads(false, 2, 2);
+        assert_eq!(allowed, [command.clone()]);
+        assert_eq!(b.rereads(true, 2, 2), [shell::read_command("@/data/input.txt")]);
+        assert!(b.rereads(false, b.steps - 2, 2).is_empty());
+        let mut args = json!({"command":command,"query":"arrival"});
+        assert_eq!(read_query(&mut args,&allowed).unwrap().as_deref(), Some("arrival"));
+        assert_eq!(args, json!({"command":command}));
+        for mut args in [
+            json!({"command":shell::read_command("other.txt")}),
+            json!({"command":command,"mode":"run"}),
+            json!({"command":command,"query":"x".repeat(QUERY_LIMIT+1)}),
+            json!({"other":true}),
+        ] {
+            assert!(read_query(&mut args, &allowed).is_err());
+        }
+        b.record_read("again",path,true);
+        assert!(b.rereads(false,3,2).is_empty());
+    }
+
     #[test]
     fn small_context_keeps_verified_paths_after_eviction() {
         let settings = ModelSettings {

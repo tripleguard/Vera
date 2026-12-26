@@ -86,7 +86,7 @@ impl Writes {
     pub fn list(&self) -> String {
         self.0
             .iter()
-            .map(|(p, _)| format!("• `{p}`"))
+            .map(|(p, _)| format!("- `{p}`"))
             .collect::<Vec<_>>()
             .join("\n")
     }

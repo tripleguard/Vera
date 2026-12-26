@@ -1,6 +1,7 @@
 //! Model-facing shell grammar is selected at compile time. Read-only commands
 //! never launch a process. Historical Bash-style reads are parsed as data.
 use super::{local_path,ToolResult};
+use crate::plan::research::FileQuery;
 use serde::Deserialize;
 use std::{path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering}};
 #[cfg(windows)] mod windows;
@@ -148,8 +149,9 @@ fn resolve(root:&Path,rel:&str)->Option<PathBuf>{
         ||matches!(s.to_ascii_lowercase().as_str(),"id_rsa"|"id_ed25519"|"credentials"|"secrets.json")||s.to_ascii_lowercase().ends_with(".pem")){return None}
     local_path::local_path(root.join(rel).to_str()?).map(PathBuf::from)
 }
+const OUTPUT_BYTES: usize = 1600;
 fn bounded(mut text:String)->String{
-    if text.len()>1600{let at=text.floor_char_boundary(1600);text.truncate(at);text.push_str("\n[вывод сокращён]")}
+    if text.len()>OUTPUT_BYTES{let at=text.floor_char_boundary(OUTPUT_BYTES);text.truncate(at);text.push_str("\n[вывод сокращён]")}
     text
 }
 // Recursive search uses the same pinned local handles as the bounded file reader.
@@ -347,7 +349,7 @@ fn filtered_list(base:&Path,pattern:&str,files_only:bool,modified:bool,stop:&Ato
 }
 
 #[cfg(windows)]
-fn file(base:&Path,rel:&str,mode:FileMode<'_>,stop:&AtomicBool)->ToolResult{
+fn file(base:&Path,rel:&str,mode:FileMode<'_>,stop:&AtomicBool,query:Option<&FileQuery>)->ToolResult{
     use std::io::Read;
     let Some(path)=resolve(base,rel)else{return invalid()};
     let Ok(file)=local_path::pin_file(path.to_str().unwrap())else{return ToolResult::error("file_missing",format!("Файл недоступен. Проверь имя: {}.",list_command(".")))};
@@ -369,16 +371,17 @@ fn file(base:&Path,rel:&str,mode:FileMode<'_>,stop:&AtomicBool)->ToolResult{
             if out.is_empty(){return ToolResult::ok("Совпадений нет.".into())}out
         }
     };
-    ToolResult::ok(bounded(format!("exit=0\n{payload}")))
+    const PREFIX: &str = "exit=0\n";
+    let clipped = mode == FileMode::All && payload.len() + PREFIX.len() > OUTPUT_BYTES;
+    let excerpt = query.filter(|_| clipped)
+        .and_then(|q| q.excerpt(&payload, OUTPUT_BYTES - PREFIX.len()));
+    let body = excerpt.as_deref().unwrap_or(&payload);
+    ToolResult { source_clipped: clipped, ..ToolResult::ok(bounded(format!("{PREFIX}{body}"))) }
 }
 #[cfg(windows)]
 pub(crate) fn approve(root:&Path,command:&str)->bool{windows::approve(root,command)}
 #[cfg(windows)]
-pub(crate) fn execute(args:serde_json::Value,root:&Path,extended:bool,stop:&AtomicBool)->ToolResult{
-    execute_with(args,root,extended,stop,approve)
-}
-#[cfg(windows)]
-fn execute_with(args:serde_json::Value,root:&Path,_extended:bool,stop:&AtomicBool,_confirm:impl FnOnce(&Path,&str)->bool)->ToolResult{
+pub(crate) fn execute(args:serde_json::Value,root:&Path,query:Option<&FileQuery>,stop:&AtomicBool)->ToolResult{
     let Ok(args)=serde_json::from_value::<Args>(args)else{return invalid()};
     let raw=args.command.trim();if !valid(raw){return invalid()}
     if stop.load(Ordering::Acquire){return ToolResult::error("cancelled","Отменено.")}
@@ -389,7 +392,7 @@ fn execute_with(args:serde_json::Value,root:&Path,_extended:bool,stop:&AtomicBoo
         Some(ReadCommand::List(rel,r))=>resolve(&root,rel).map_or_else(invalid,|p|list(&p,r,stop)),
         Some(ReadCommand::FilteredList{path,pattern,files_only,modified})=>resolve(&root,path)
             .map_or_else(invalid,|p|filtered_list(&p,pattern,files_only,modified,stop)),
-        Some(ReadCommand::File(rel,m))=>file(&root,rel,m,stop),
+        Some(ReadCommand::File(rel,m))=>file(&root,rel,m,stop,query),
         Some(ReadCommand::Search(t,rel,case_sensitive))=>resolve(&root,rel).map_or_else(invalid,|p|search(&p,t,case_sensitive,stop)),
         // Never turn an invalid read or navigation into a raw shell command.
         None=>invalid(),
@@ -412,7 +415,7 @@ pub(crate) fn run_explicit(_:serde_json::Value,_:&Path,_:&AtomicBool)->ToolResul
     ToolResult::error("unsupported","Unix process launch requires a native approval and secure process adapter.")
 }
 #[cfg(not(windows))]
-pub(crate) fn execute(_:serde_json::Value,_:&Path,_:bool,_:&AtomicBool)->ToolResult{
+pub(crate) fn execute(_:serde_json::Value,_:&Path,_:Option<&FileQuery>,_:&AtomicBool)->ToolResult{
     ToolResult::error("unsupported","Unix shell execution is unavailable until the scoped filesystem adapter and native command approval are ported.")
 }
 
@@ -422,7 +425,7 @@ mod tests {
     use serde_json::json;
 
     fn read(root:&Path,command:&str)->ToolResult {
-        execute_with(json!({"command":command}),root,true,&AtomicBool::new(false),|_,_|panic!("Safe reads must not ask for permission or run processes"))
+        execute(json!({"command":command}),root,None,&AtomicBool::new(false))
     }
 
     #[test]
@@ -537,7 +540,7 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(root.path().join("safe.txt")).unwrap(),"ok");
         assert!(!root.path().join("marker.txt").exists());
-        let cancelled=execute(json!({"command":"Get-ChildItem"}),root.path(),false,&AtomicBool::new(true));
+        let cancelled=execute(json!({"command":"Get-ChildItem"}),root.path(),None,&AtomicBool::new(true));
         assert_eq!(cancelled.error_code,Some("cancelled"));
     }
 

@@ -15,6 +15,8 @@ const MAX_CACHE_BYTES: u64 = 16 * 1024;
 #[derive(Default, Serialize, Deserialize)]
 struct Fits {
     entries: Vec<Fit>,
+    #[serde(default)]
+    full_window: Vec<u64>,
 }
 
 impl Fits {
@@ -31,8 +33,8 @@ impl Fits {
                 Legacy(Fit),
             }
             match serde_json::from_reader(file.take(MAX_CACHE_BYTES)).ok()? {
-                Disk::Current(v) if v.entries.len() <= MAX_FITS => Some(v),
-                Disk::Legacy(fit) => Some(Self { entries: vec![fit] }),
+                Disk::Current(v) if v.entries.len() <= MAX_FITS && v.full_window.len() <= MAX_FITS => Some(v),
+                Disk::Legacy(fit) => Some(Self { entries: vec![fit], ..Self::default() }),
                 _ => None,
             }
         };
@@ -135,6 +137,19 @@ impl Fit {
     }
 }
 
+// Sum the actual KV buffers across CPU and devices. Ignore recurrent state,
+// output and compute buffers, which have different scaling rules.
+fn kv_allocation(log: &str) -> Option<u64> {
+    let mut total = 0u64;
+    for line in log.lines().filter(|l| l.contains("llama_kv_cache:")) {
+        let Some((_, size)) = line.split_once("KV buffer size =") else { continue };
+        let mib = size.trim().strip_suffix(" MiB")?.trim().parse::<f64>().ok()?;
+        if !(0.0..=1_048_576.0).contains(&mib) { return None; }
+        total = total.checked_add((mib * 1048576.0).round() as u64)?;
+    }
+    (total > 0).then_some(total)
+}
+
 impl ManagedLlama {
     fn context_retry_file(&self) -> PathBuf {
         self.profile.join("llama-context-fallback.json")
@@ -202,6 +217,10 @@ impl ManagedLlama {
     }
 
     fn fit_key(&self, compact_reserve: bool) -> Option<u64> {
+        self.profile_key(Some((self.context_window(), compact_reserve)))
+    }
+
+    fn profile_key(&self, placement: Option<(usize, bool)>) -> Option<u64> {
         if self.projector.is_some()
             || self.weights.file_name()?.to_string_lossy().contains("-of-")
             || !self
@@ -215,9 +234,11 @@ impl ManagedLlama {
         self.checkpoints.hash(&mut hash);
         // Context is chosen before fit lookup. Do not reuse the placement
         // fitted for a different KV size or a startup memory fallback.
-        self.context_window().hash(&mut hash);
-        if compact_reserve {
-            super::TEXT_RESERVE_MIB.hash(&mut hash);
+        if let Some((window, compact)) = placement {
+            window.hash(&mut hash);
+            if compact { super::TEXT_RESERVE_MIB.hash(&mut hash); }
+        } else {
+            self.engine_label().hash(&mut hash);
         }
         for path in [self.weights.as_path(), self.exe()] {
             path.hash(&mut hash);
@@ -226,36 +247,26 @@ impl ManagedLlama {
             meta.modified().ok()?.hash(&mut hash);
         }
         for pair in self.args.windows(2) {
-            if pair[0] != "--port" {
+            if pair[0] != "--port" && (placement.is_some() || pair[0] != "--ctx-size") {
                 pair[1].hash(&mut hash);
             }
         }
         Some(hash.finish())
     }
 
-    pub(super) fn placement(&self, devices: Option<&str>) -> (Option<u32>, bool) {
+    pub(super) fn needs_full_window(&self) -> bool {
+        self.capacity.sliding_kv.is_some() && self.profile_key(None).is_some_and(|key|
+            Fits::load(&self.fit_file()).full_window.contains(&key))
+    }
+
+    pub(super) fn placement(&self, devices: Option<&str>, reserve: u32) -> (Option<u32>, bool) {
         if self.projector.is_some() {
             return (None, false);
         }
         let Some(devices) = devices else {
             return (None, false);
         };
-        let compact = self.auto_text
-            && !self
-                .weights
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .contains("-of-")
-            && self
-                .weights
-                .metadata()
-                .is_ok_and(|m| fits_text_budget(devices, m.len()));
-        let reserve = if compact {
-            super::TEXT_RESERVE_MIB
-        } else {
-            1024
-        };
+        let compact = reserve == super::TEXT_RESERVE_MIB;
         let cached = self.cached_fit(compact);
         let layers = cached
             .as_ref()
@@ -298,10 +309,21 @@ impl ManagedLlama {
             .take(super::MAX_LOG_BYTES as u64)
             .read_to_string(&mut log)
             .ok()?;
-        let fit = Fit::parse(key, &log)?;
+        let fit = Fit::parse(key, &log);
+        let oversized = self.capacity.sliding_kv.is_some()
+            && self.capacity.kv_bytes(self.context_window(), self.q8_cache)
+                .zip(kv_allocation(&log))
+                .is_some_and(|(expected, actual)| actual > expected.saturating_add(1024 * 1024));
+        if fit.is_none() && !oversized { return None; }
         let path = self.fit_file();
         let mut fits = Fits::load(&path);
-        fits.put(fit);
+        if oversized {
+            let id = self.profile_key(None)?;
+            fits.full_window.retain(|v| *v != id);
+            fits.full_window.insert(0, id);
+            fits.full_window.truncate(MAX_FITS);
+        }
+        if let Some(fit) = fit { fits.put(fit); }
         fits.save(&path)
     }
 }
@@ -309,33 +331,38 @@ impl ManagedLlama {
 // Auto placement may select a different adapter than the first listed one.
 // Require enough room on each candidate, and keep the standard reserve for
 // CPU-heavy models and unknown device formats.
-fn fits_text_budget(devices: &str, bytes: u64) -> bool {
-    let required = bytes.div_ceil(1024 * 1024) + u64::from(super::TEXT_RESERVE_MIB);
-    let mut found = false;
+pub(super) fn minimum_free_mib(devices: &str) -> Option<u64> {
+    let mut minimum = None;
     for line in devices
         .lines()
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "Available devices:")
     {
-        let Some(free) = line
+        let free = line
             .rsplit_once(" MiB, ")
             .and_then(|(_, s)| s.strip_suffix(" MiB free)"))
-            .and_then(|s| s.parse::<u64>().ok())
-        else {
-            return false;
-        };
-        if free < required {
-            return false;
-        }
-        found = true;
+            .and_then(|s| s.parse::<u64>().ok())?;
+        minimum = Some(free.min(minimum.unwrap_or(free)));
     }
-    found && bytes > 0
+    minimum
+}
+
+pub(super) fn fits_text_budget(free_mib: u64, bytes: u64) -> bool {
+    bytes > 0 && free_mib >= bytes.div_ceil(1024 * 1024) + u64::from(super::TEXT_RESERVE_MIB)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     const LOG: &str = "common_params_fit_impl:   - Vulkan1 (GPU (R)): 23 layers,   2246 MiB used,   1069 MiB free\ncommon_fit_params: successfully fit params to free device memory\nload_tensors: offloaded 23/33 layers to GPU";
+
+    #[test]
+    fn sums_only_observed_kv_buffers() {
+        let log = "llama_kv_cache: CPU KV buffer size = 96.00 MiB\nllama_kv_cache: GPU KV buffer size =  32.50 MiB\nllama_memory_recurrent: CPU RS buffer size = 32 MiB";
+        assert_eq!(kv_allocation(log), Some(128 * 1048576 + 524288));
+        assert_eq!(kv_allocation(""), None);
+        assert_eq!(kv_allocation(&log.replace("32.50", "NaN")), None);
+    }
 
     #[test]
     fn bounded_cache_migrates_replaces_and_discards_one_key() {
@@ -367,14 +394,15 @@ mod tests {
     #[test]
     fn text_budget_checks_all_devices_and_reserves_headroom() {
         let gpu = "Available devices:\n  Vulkan1: GPU (3962 MiB, 3367 MiB free)";
-        assert!(fits_text_budget(gpu, 2707513696));
-        assert!(!fits_text_budget(gpu, 6975878560));
+        let free = minimum_free_mib(gpu).unwrap();
+        assert!(fits_text_budget(free, 2707513696));
+        assert!(!fits_text_budget(free, 6975878560));
         assert!(!fits_text_budget(
-            &format!("{gpu}\nVulkan2: Other (2048 MiB, 1200 MiB free)"),
+            minimum_free_mib(&format!("{gpu}\nVulkan2: Other (2048 MiB, 1200 MiB free)")).unwrap(),
             2707513696
         ));
-        assert!(!fits_text_budget("", 1));
-        assert!(!fits_text_budget("unknown", 1));
+        assert_eq!(minimum_free_mib(""), None);
+        assert_eq!(minimum_free_mib("unknown"), None);
     }
 
     #[test]

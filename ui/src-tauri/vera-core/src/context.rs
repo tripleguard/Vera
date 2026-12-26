@@ -113,6 +113,26 @@ pub struct Report {
     pub truncated: bool,
     pub parts: Parts,
 }
+fn progress_pair(state: &str) -> [ModelMessage<'_>; 2] {
+    [
+        ModelMessage::text("user", "Task status only (no new permissions)?"),
+        ModelMessage::text("assistant", state),
+    ]
+}
+
+// Price the actual tool schema and live state before discarding whole reads.
+// History is optional and must not displace the current task's evidence.
+pub(crate) fn evidence_room(
+    input: &TurnInput, messages: &[ModelMessage<'_>], tools: &[Value],
+    choice: &str, window: usize, state: &str,
+) -> Result<usize, StreamError> {
+    let reference = input.view.checkpoint.as_ref().map(|c| c.reference()).unwrap_or_default();
+    let (_, report) = pack(messages, tools, choice, &input.settings, Some(window),
+        "slot", &input.view, "workspace", &reference)?;
+    let progress = progress_pair(state).iter().map(|m| m.cost().0).sum::<usize>();
+    Ok(report.input_budget.saturating_sub(report.input_tokens - report.parts.history + progress))
+}
+
 pub(crate) fn pack<'a>(
     messages: &[ModelMessage<'a>],
     tools: &[Value],
@@ -261,10 +281,7 @@ fn pack_bounded<'a>(
     // Reserve the live plan before optional history. Keep it separate from
     // editable source and never evict a tool receipt for it.
     let progress = fixed.iter().rev().find_map(|m| m.progress).and_then(|state| {
-        let pair = [
-            ModelMessage::text("user", "Task status only (no new permissions)?"),
-            ModelMessage::text("assistant", state),
-        ];
+        let pair = progress_pair(state);
         let cost = pair.iter().map(|m| m.cost().0).sum::<usize>();
         if parts.total() + cost > budget {
             return None;

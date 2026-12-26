@@ -248,8 +248,10 @@ impl Passages {
         }
     }
     fn find(&self, query: &str, limit: usize) -> Option<String> {
-        let keys = terms(query);
-        let scores = memory::score_docs(&self.terms, &keys);
+        self.find_terms(&terms(query), limit)
+    }
+    fn find_terms(&self, keys: &std::collections::HashSet<String>, limit: usize) -> Option<String> {
+        let scores = memory::score_docs(&self.terms, keys);
         let mut ids: Vec<_> = (0..scores.len()).filter(|&i| scores[i] > 0.0).collect();
         ids.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
         let mut out = String::new();
@@ -266,13 +268,13 @@ impl Passages {
             let mut excerpt = text.as_str();
             while excerpt.len() > room {
                 let piece = &excerpt[..excerpt.floor_char_boundary(room)];
-                if !terms(piece).is_disjoint(&keys) {
+                if !terms(piece).is_disjoint(keys) {
                     excerpt = piece;
                     break;
                 }
                 excerpt = &excerpt[excerpt.ceil_char_boundary(room / 2)..];
             }
-            if text.len() > room && terms(excerpt).is_disjoint(&keys) {
+            if text.len() > room && terms(excerpt).is_disjoint(keys) {
                 continue;
             }
             if !out.is_empty() {
@@ -281,6 +283,34 @@ impl Passages {
             out.push_str(excerpt);
         }
         (!out.is_empty()).then_some(out)
+    }
+}
+
+/// Share one lazy query between the blocking reader and working-set eviction.
+/// Ordinary short reads never tokenize the request or build a passage index.
+pub(crate) struct FileQuery {
+    goal: String,
+    keys: std::sync::OnceLock<std::collections::HashSet<String>>,
+}
+
+impl FileQuery {
+    pub fn new(goal: String) -> Self {
+        Self { goal, keys: Default::default() }
+    }
+
+    pub fn excerpt(&self, text: &str, limit: usize) -> Option<String> {
+        if text.len() <= limit {
+            return None;
+        }
+        let keys = self.keys.get_or_init(|| terms(&self.goal));
+        if keys.is_empty() {
+            return None;
+        }
+        let mut passages = Passages::default();
+        passages.push(text);
+        let mut selected = passages.find_terms(keys, limit.saturating_sub("\n[…]".len()))?;
+        selected.push_str("\n[…]");
+        Some(selected)
     }
 }
 
@@ -635,6 +665,20 @@ mod tests {
         p.push(&format!("{}Залы для встречи", "снег ".repeat(45)));
         assert!(p.find("список залов", 180).unwrap().contains("Залы"));
     }
+    #[test]
+    fn file_excerpts_are_lazy_bounded_and_do_not_invent_matches() {
+        let query = FileQuery::new("Warehouse pressure".into());
+        assert!(query.excerpt("small file", 240).is_none());
+        assert!(query.keys.get().is_none());
+        let other = "северный склад\n".repeat(45);
+        assert!(query.excerpt(&other, 240).is_none());
+        let text = format!("{other}pressure 1013.4 hPa\n{other}");
+        let excerpt = query.excerpt(&text, 240).unwrap();
+        assert!(excerpt.len() <= 240);
+        assert!(excerpt.contains("pressure 1013.4 hPa"));
+        assert!(excerpt.ends_with("[…]"));
+    }
+
     #[test]
     fn finds_late_evidence_in_large_input() {
         let mut p = Passages::default();

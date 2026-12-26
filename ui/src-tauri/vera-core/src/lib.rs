@@ -2717,7 +2717,7 @@ impl Kernel {
             let stop = input.stop.clone();
             let copy = args.clone();
             let result = tokio::task::spawn_blocking(move || {
-                tools::shell::execute(copy, &root, false, &stop)
+                tools::shell::execute(copy, &root, None, &stop)
             })
             .await
             .map_err(|_| StreamError::ToolWorker)?;
@@ -2747,7 +2747,7 @@ impl Kernel {
                 fixed.as_ref().is_none_or(|f| f.len() == 0)
                     && p.inquiries().count() > evidence.count()
             }) {
-                let b = budget.as_ref().ok_or(StreamError::ToolLimit)?;
+                let b = budget.as_mut().ok_or(StreamError::ToolLimit)?;
                 let start = evidence.count();
                 let group = self
                     .collect_evidence(input, saved, &mut evidence, b)
@@ -2779,6 +2779,11 @@ impl Kernel {
                     && p.stages.iter().any(|s| matches!(s, plan::Stage::File(_)))
                     && p.files_only()
             });
+            let rereads = match (&budget, &durable) {
+                (Some(b), Some(p)) if writing_files && plan.permits(Tool::Shell) =>
+                    b.rereads(cwd.label() != ".", used, p.missing().count()),
+                _ => Vec::new(),
+            };
             let scoped = durable.as_ref().filter(|_| coding).map(|p| {
                 let mut phase = autonomy::phase(
                     &plan,
@@ -2804,8 +2809,7 @@ impl Kernel {
                     && phase.permits(Tool::Write)
                     && matches!(p.missing().next(), Some(plan::Stage::Output(_)))
                 {
-                    // There is nothing to discover. project_write creates its own parent directories.
-                    phase.retain(|t| t == Tool::Write);
+                    phase.retain(|t| t == Tool::Write || t == Tool::Shell && !rereads.is_empty());
                 }
                 if input.follow_up.is_some()
                     && used == 0
@@ -2866,6 +2870,9 @@ impl Kernel {
                 .or(remaining.as_ref())
                 .map(|p| {
                     let mut defs = p.definitions();
+                    if !rereads.is_empty() {
+                        work::constrain_reads(&mut defs, &rereads);
+                    }
                     buttons.constrain(&mut defs);
                     if coding && !auto_site.patch() {
                         if let Some(saved) = &durable {
@@ -3028,7 +3035,21 @@ impl Kernel {
                 engine_generated = true;
                 named_reads.by_ref().take(MAX_CALLS.min(limit - used)).collect()
             } else {
+                let state = durable.as_ref().filter(|_| used > 0).map(|p| {
+                    p.active_state(cwd.label() != ".", (effective_window / 24).clamp(64, 192))
+                }).unwrap_or_default();
                 if let Some(b)=budget.as_mut() {
+                    if let Some(saved) = durable.as_ref().filter(|_| writing_files && used > 0) {
+                        let room = context::evidence_room(input, &messages, &offered, choice, effective_window, &state)?;
+                        b.fit_in(&mut groups, room);
+                        // Newly shortened sources can change the schema. Rebuild only
+                        // when the bounded set grows, before invoking the model.
+                        if plan.permits(Tool::Shell)
+                            && b.recoverable_paths(used, saved.missing().count()).count() > rereads.len()
+                        {
+                            continue;
+                        }
+                    }
                     if let Some(text)=groups.last_mut().and_then(|g|g.results.last_mut()) {
                         if let Some(warning)=b.guard.warning(&offered,input.language) {
                             // Keep the actual result intact and put the warning at the front
@@ -3046,12 +3067,8 @@ impl Kernel {
                 }));
                 // Rebuild once per inference, not per call in a batch. Never
                 // accumulate outdated plan notes in retained tool exchanges.
-                let state;
-                if let (Some(saved), Some(last)) = (&durable, messages.last_mut().filter(|m| m.tool_call_id.is_some() && used > 0)) {
-                    state = saved.active_state(cwd.label() != ".", (effective_window / 24).clamp(64, 192));
-                    if !state.is_empty() {
-                        last.progress = Some(&state);
-                    }
+                if let Some(last) = messages.last_mut().filter(|m| m.tool_call_id.is_some() && !state.is_empty()) {
+                    last.progress = Some(&state);
                 }
                 let mut recovery;
                 let call_settings = if recovered_protocol
@@ -3361,6 +3378,9 @@ impl Kernel {
                     }
                 })
                 .collect::<Result<_, _>>()?;
+            if writing_files && requested.contains(&Tool::Shell) && calls.len() != 1 {
+                return Err(StreamError::UnsupportedTool);
+            }
             if !published.trim().is_empty() {
                 self.delta("\n\n")?;
                 if let Some(first) = calls.first() {
@@ -3371,6 +3391,9 @@ impl Kernel {
             for (call, tool) in calls.iter().zip(requested) {
                 let mut args: Value =
                     serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
+                let read_query = if writing_files && tool == Tool::Shell {
+                    work::read_query(&mut args, &rereads)?
+                } else { None };
                 if call.function.name == tools::shell::TOOL_NAME {
                     // The mode is a capability selector, not an executable argument.
                     // Unknown modes/fields stay in the object and fail deserialization.
@@ -3600,8 +3623,10 @@ impl Kernel {
                         .clone()
                         .ok_or(StreamError::UnsupportedTool)?;
                     let stop = input.stop.clone();
+                    let query = read_query.map(|q| Arc::new(plan::research::FileQuery::new(q)))
+                        .or_else(|| budget.as_mut().filter(|_| coding).map(|b| b.query(user_text)));
                     tokio::task::spawn_blocking(move || {
-                        tools::shell::execute(args, &root, false, &stop)
+                        tools::shell::execute(args, &root, query.as_deref(), &stop)
                     })
                     .await
                     .map_err(|_| StreamError::ToolWorker)?
@@ -3765,8 +3790,12 @@ impl Kernel {
                 }
                 used += 1;
                 let identity_action_start = identity.1["action"] == "start";
-                let source_read = coding && tool == Tool::Shell
-                    && identity.1["command"].as_str().and_then(tools::shell::file_read).is_some();
+                let source = identity.1["command"].as_str().filter(|_| coding && tool == Tool::Shell)
+                    .and_then(tools::shell::file_read);
+                let source_read = source.is_some();
+                if let (Some(b), Some(path)) = (budget.as_mut(), source.filter(|_| result.outcome == "ok")) {
+                    b.record_read(&call.id, path, result.source_clipped);
+                }
                 let identity_args_for_retry = (tool == Tool::Workbook).then(|| identity.1.clone());
                 let guard_stop=budget.as_mut().and_then(|b| {
                     if result.outcome != "ok" && !work::recoverable(&result,coding) {return None}
@@ -3879,7 +3908,7 @@ impl Kernel {
                 }
             }
             let group = ToolGroup { calls, results };
-            if let Some(b) = &budget {
+            if let Some(b) = &mut budget {
                 groups.push(group);
                 b.fit(&mut groups);
                 continue;
