@@ -907,7 +907,7 @@ impl Kernel {
             id: operation.clone(),
             previous_id: cut.scope.active.clone(),
             covers_through_id: cover,
-            items: items.clone(),
+            items,
             partial: cut.partial,
             summary: crate::compaction::handoff(&cut,&raw),
         };
@@ -943,6 +943,12 @@ impl Kernel {
         let fallback=insufficient(&packed)&&!sample.summary.is_empty()&&cut.old.as_ref().is_none_or(|old|old.summary.is_empty());
         let next_reference=if fallback {sample.summary.clear();sample.reference()}else{reference.clone()};
         let packed=if fallback {pack(&trial,&[],"none",&input.settings,Some(w),"preflight",&View::default(),"preflight",&next_reference)}else{packed};
+        if !sample.retains_evidence(&next_reference) {
+            drop(inner);
+            notice("error", lang.pick("Не удалось сохранить обязательные данные. История не изменена.",
+                "Required context was lost. History is unchanged."), None);
+            return Err(StreamError::InvalidFrame);
+        }
         if insufficient(&packed) {
             drop(inner);
             notice("error",lang.pick("Сводка и последний ход не помещаются вместе. Предыдущая версия сохранена.","The checkpoint and latest turn do not fit together. The previous version was kept."),None);
@@ -951,7 +957,7 @@ impl Kernel {
         let metrics = serde_json::json!({"method":if sample.summary.is_empty(){"source-verified-extractive"}else{"model-prose-summary"},"handoff":sample.summary,"retry":retry,"source_estimate":tokens(&cut.source),"summary_estimate":tokens(&next_reference),"covered_pairs":cut.rows.len(),"window":w});
         let cp = inner
             .history
-            .publish_cut(&input.session_id, &operation, &cut, &items, metrics)
+            .publish_cut(&input.session_id, &operation, &cut, &sample.items, metrics)
             .map_err(|_| StreamError::Cancelled)?;
         drop(inner);
         let message = if cp.partial {

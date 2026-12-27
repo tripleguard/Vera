@@ -88,6 +88,8 @@ mod tests {
         let same=change(d.path(),json!({"path":"src/a.txt","old":"alpha","content":"alpha"}),false,&stop);
         let changed=change(d.path(),json!({"path":"src/a.txt","old":"alpha","content":"bravo"}),false,&stop);
         assert!(created.project_changed);assert_eq!(same.outcome,"ok");assert!(!same.project_changed);
+        assert_eq!(created.verified_artifact("project_write").as_deref(), Some("src/a.txt"));
+        assert!(created.verified_artifact("project_read").is_none());
         assert!(changed.project_changed);assert_eq!(fs::read_to_string(d.path().join("src/a.txt")).unwrap(),"bravo");
         stop.store(true,Ordering::Release);
         assert!(!change(d.path(),json!({"path":"src/a.txt","old":"bravo","content":"alpha"}),false,&stop).project_changed);
@@ -680,5 +682,6 @@ pub(crate) fn record_change(
     record(&rel, existing, data);
     let mut result=ToolResult::ok(format!("Записан и проверен {rel}, {size} байт."));
     result.project_changed=changed;
+    result.reference=Some(rel.to_string());
     result
 }

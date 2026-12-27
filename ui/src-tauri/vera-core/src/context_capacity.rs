@@ -10,6 +10,7 @@ const STEPS: [usize; 8] = [131_072, 65_536, 32_768, 16_384, 8192, 4096, 2048, 10
 
 #[derive(Clone, Debug, Default)]
 pub struct ModelCapacity {
+    pub blocks: Option<u64>,
     pub trained: Option<usize>,
     /// Linear F16 KV bound, using verified full-attention geometry where available.
     pub kv_bytes_per_token_f16: Option<u64>,
@@ -203,7 +204,8 @@ fn parse_header(bytes: &[u8], extended: bool) -> Option<(ModelCapacity,bool)> {
         full.checked_mul(heads)?.checked_mul(k.checked_add(v)?)?.checked_mul(2)
     })();
     let needs_extended=hybrid && !complete && get("full_attention_interval").is_some();
-    Some((ModelCapacity { trained, kv_bytes_per_token_f16: kv, sliding_kv, fixed_state_bytes, weight_bytes: 0 },needs_extended))
+    let blocks = get("block_count").filter(|n| (1..=1024).contains(n));
+    Some((ModelCapacity { blocks, trained, kv_bytes_per_token_f16: kv, sliding_kv, fixed_state_bytes, weight_bytes: 0 },needs_extended))
 }
 
 #[cfg(test)]
@@ -264,16 +266,16 @@ impl ModelCapacity {
             return plan;
         }
         if self.kv_bytes_per_token_f16.is_none() { return plan; }
-        let share = |n: usize| {
+        let Some(blocks) = self.blocks else { return plan };
+        let layers = |n: usize| {
             let total = self.weight_bytes.saturating_add(self.fixed_state_bytes)
                 .saturating_add(self.kv_bytes(n, q8).unwrap_or_default());
-            (available as f64 / total as f64).min(1.0)
+            u128::from(available.min(total)) * u128::from(blocks) / u128::from(total)
         };
-        // Preserve full placement if possible. With partial offload allow up
-        // to five percentage points of additional CPU layers for more context.
-        let baseline = share(BASE);
-        let minimum = if baseline == 1.0 { 1.0 } else { baseline - 0.05 };
-        if let Some(n) = STEPS.into_iter().find(|&n| n <= plan.planned && share(n) >= minimum) {
+        // Prefer the largest admitted window that preserves the baseline
+        // number of whole GPU blocks, including for partial offload.
+        let baseline = layers(BASE);
+        if let Some(n) = STEPS.into_iter().find(|&n| n <= plan.planned && layers(n) == baseline) {
             if n < plan.planned {
                 plan.planned = n;
                 plan.reason = "gpu_layer_balance";
@@ -445,6 +447,7 @@ mod tests {
     #[test]
     fn offload_balance_limits_cpu_spill_without_raising_admission() {
         let cap = ModelCapacity {
+            blocks: Some(32),
             trained: Some(65536),
             kv_bytes_per_token_f16: Some(64 * 1024),
             weight_bytes: 4 * GIB,
@@ -453,7 +456,8 @@ mod tests {
         let admitted = plan(&cap, true, 8192, host(32 * GIB), None, false, false);
         let select = |free, q8| cap.balance_offload(admitted, free, q8).planned;
         assert_eq!(select(3 * GIB, false), 8192);
-        assert_eq!(select(3 * GIB, true), 16384);
+        assert_eq!(select(3 * GIB, true), 8192);
+        assert_eq!(select(3 * GIB / 4, true), 16384);
         assert_eq!(select(5 * GIB, false), 16384);
         assert_eq!(select(8 * GIB, false), 32768);
         assert_eq!(select(0, false), admitted.planned);

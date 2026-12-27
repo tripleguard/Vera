@@ -546,6 +546,8 @@ pub(crate) struct ToolReceipt {
     pub name: String,
     pub outcome: &'static str,
     pub error_code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<String>,
 }
 
 #[derive(Debug)]
@@ -562,6 +564,19 @@ pub(crate) struct ToolResult {
 }
 
 impl ToolResult {
+    // Keep only verified output names, never file contents, arguments or discovery results.
+    pub(crate) fn verified_artifact(&self, tool: &str) -> Option<String> {
+        if self.outcome != "ok" { return None; }
+        let path = std::path::Path::new(self.reference.as_deref()?);
+        let name = match tool {
+            "project_write" if path.is_relative() => path.to_str()?,
+            "create_document" | "create_text_file" | "create_source" | "excel_workbook" =>
+                path.file_name()?.to_str()?,
+            _ => return None,
+        };
+        (name.len() <= 512 && !name.chars().any(char::is_control)).then(|| name.to_owned())
+    }
+
     pub fn partial(code: &'static str, message: String) -> Self {
         Self {
             message,

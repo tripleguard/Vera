@@ -647,10 +647,11 @@ async fn wait_for_model(kernel: &Kernel, process: &ManagedLlama) -> Result<(), S
     loop {
         kernel.set_managed_context_plan(process.context_window());
         if !process.alive() {
-            if process.retry_smaller_context()? {
+            // Retry placement with extra GPU headroom before shrinking the context.
+            if process.retry_auto_fit()? {
                 continue;
             }
-            if process.retry_auto_fit()? {
+            if process.retry_smaller_context()? {
                 continue;
             }
             if process.retry_backend()? {

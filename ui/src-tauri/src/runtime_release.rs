@@ -467,19 +467,19 @@ async fn download_once(
 fn pinned_cuda(driver: (u32, u32)) -> Option<Candidate> {
     let assets = [
         (
-            "llama-b9866-bin-win-cuda-13.3-x64.zip",
-            161400794,
-            "69f07bcbed7c7609d22fc7f89c01824440cdbc0bec7f1aa6f2ca37e72c3cab3b",
+            "llama-b13729-bin-win-cuda-13.5-x64.zip",
+            229817898,
+            "bcad9b1d3b06ce9bdd490c50f86adc8472035a480cb2d4d342e025524c2276ca",
         ),
         (
-            "cudart-llama-bin-win-cuda-13.3-x64.zip",
-            390970417,
-            "1462a050eb4c684921ba51dcc4cc488a036674c3e73e9945ee705b854808d03e",
+            "cudart-llama-bin-win-cuda-13.5-x64.zip",
+            426314199,
+            "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba",
         ),
         (
-            "llama-b9866-bin-win-cuda-12.4-x64.zip",
-            266144784,
-            "55d00d25e0532ad32d4ffe378e0d8ff4abe0081aca73a193fc8d1cb3b376a6c8",
+            "llama-b13729-bin-win-cuda-12.4-x64.zip",
+            392404379,
+            "26377c007dbbbff7406965080f86945ebed141435567a11467a517468c1f29f3",
         ),
         (
             "cudart-llama-bin-win-cuda-12.4-x64.zip",
@@ -493,16 +493,16 @@ fn pinned_cuda(driver: (u32, u32)) -> Option<Candidate> {
         name: name.into(),
         size,
         digest: Some(format!("sha256:{hash}")),
-        browser_download_url: format!("https://github.com{REPOSITORY}/download/b9866/{name}"),
+        browser_download_url: format!("https://github.com{REPOSITORY}/download/b13729/{name}"),
     })
     .collect();
     select(
         Release {
-            tag_name: "b9866".into(),
+            tag_name: "b13729".into(),
             draft: false,
             assets,
         },
-        9866,
+        13729,
         &[],
         None,
         Some(driver),
@@ -512,7 +512,7 @@ fn pinned_cuda(driver: (u32, u32)) -> Option<Candidate> {
 #[test]
 fn cuda_selects_matching_pair_within_driver_limit() {
     assert!(pinned_cuda((12, 3)).is_none());
-    for (driver, expected) in [((13, 2), "12.4"), ((13, 3), "13.3")] {
+    for (driver, expected) in [((13, 3), "12.4"), ((13, 5), "13.5")] {
         let pair = pinned_cuda(driver).unwrap();
         assert!(pair.archive.url.path().contains(expected));
         assert!(pair.cuda.unwrap().url.path().contains(expected));

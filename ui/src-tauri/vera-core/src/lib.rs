@@ -1677,6 +1677,7 @@ impl Kernel {
             name: call.function.name.clone(),
             outcome: result.outcome,
             error_code: result.error_code,
+            artifact: result.verified_artifact(&call.function.name),
         });
         self.emit(Event::ToolResult {
             name: call.function.name.clone(),

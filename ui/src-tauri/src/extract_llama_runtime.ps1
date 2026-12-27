@@ -3,7 +3,8 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead($env:VERA_RUNTIME_ARCHIVE)
 try {
     if ($archive.Entries.Count -gt 256) { exit 2 }
-    $remaining = 768MB
+    # CUDA 12.4 b13729 contains 815 MiB of server binaries.
+    $remaining = 896MB
     $names = [Collections.Generic.HashSet[string]]::new()
     $buffer = [byte[]]::new(65536)
     foreach ($entry in $archive.Entries) {

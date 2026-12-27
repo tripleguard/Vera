@@ -11,7 +11,8 @@ use std::{
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-pub(crate) const MAX_ZIP: u64 = 384 * 1024 * 1024;
+// The CUDA 13.5 runtime archive alone is about 407 MiB.
+pub(crate) const MAX_ZIP: u64 = 416 * 1024 * 1024;
 const EXE: &str = "llama-server.exe";
 const EXTRACT: &str = include_str!("extract_llama_runtime.ps1");
 
@@ -155,7 +156,7 @@ fn verified_copy(archive: &Path, digest: &str, verified: &Path) -> Result<String
     }
     let file = File::open(archive).map_err(crate::err)?;
     if file.metadata().map_err(crate::err)?.len() > MAX_ZIP {
-        return Err("Архив llama.cpp превышает 384 МиБ".into());
+        return Err(format!("Архив llama.cpp превышает {} МиБ", MAX_ZIP >> 20));
     }
     let mut output = File::create(verified).map_err(crate::err)?;
     let mut sha = Sha256::new();

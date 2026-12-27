@@ -228,6 +228,7 @@ fn seed(k: &Kernel, session: &str, root: Option<&Path>, n: usize, base: usize) {
                 name: "project_write".into(),
                 outcome: "ok",
                 error_code: None,
+                artifact: None,
             }]
         } else {
             Vec::new()
@@ -476,7 +477,10 @@ fn invalid_update_preserves_the_prior_valid_prose_and_original_history() {
         assert_eq!(state(&k,&sid,None)["checkpoint"],prior);
         assert_eq!(count(&k,&sid),history);
         let inspected=k.session(SessionAction::ContextSnapshot{session_id:sid.clone(),epoch:state(&k,&sid,None)["epoch"].as_str().unwrap().into(),checkpoint_id:prior["id"].as_str().unwrap().into()}).unwrap();
-        assert_eq!(inspected["reference"],prior["summary"]);
+        let reference = inspected["reference"].as_str().unwrap();
+        assert!(reference.starts_with(prior["summary"].as_str().unwrap()));
+        assert!(reference.contains("Do not change index.html. Use src/ui.rs and keep limit 17."));
+        assert!(reference.contains("project_write: ok"));
         assert_eq!(inspected["fallback"],false);
     })
 }

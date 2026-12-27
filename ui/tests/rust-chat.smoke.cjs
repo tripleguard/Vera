@@ -837,8 +837,8 @@ test('Local accelerator menu installs a verified CUDA pair and falls back withou
     const configPath = path.join(root, 'config.json');
     const selection = path.join(root, 'cuda/llama-runtime/selection.json');
     const files = [
-        ['llama-b9866-bin-win-cuda-13.3-x64.zip', '69f07bcbed7c7609d22fc7f89c01824440cdbc0bec7f1aa6f2ca37e72c3cab3b'],
-        ['cudart-llama-bin-win-cuda-13.3-x64.zip', '1462a050eb4c684921ba51dcc4cc488a036674c3e73e9945ee705b854808d03e'],
+        ['llama-b13729-bin-win-cuda-12.4-x64.zip', '26377c007dbbbff7406965080f86945ebed141435567a11467a517468c1f29f3'],
+        ['cudart-llama-bin-win-cuda-12.4-x64.zip', '8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6'],
     ];
     let origin, app, chat, invalid = true;
     const assets = await Promise.all(files.map(async ([name, hash]) => ({
@@ -847,9 +847,9 @@ test('Local accelerator menu installs a verified CUDA pair and falls back withou
     const server = http.createServer((req, res) => {
         const url = new URL(req.url, origin);
         if (url.pathname === '/releases') {
-            res.end(JSON.stringify([{tag_name:'b9866', assets: assets.map((asset, index) => ({
+            res.end(JSON.stringify([{tag_name:'b13729', assets: assets.map((asset, index) => ({
                 ...asset, digest: invalid && index === 1 ? 'sha256:' + '0'.repeat(64) : asset.digest,
-                browser_download_url: origin + '/ggml-org/llama.cpp/releases/download/b9866/' + asset.name
+                browser_download_url: origin + '/ggml-org/llama.cpp/releases/download/b13729/' + asset.name
             }))}]));
             return;
         }

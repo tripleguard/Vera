@@ -329,8 +329,7 @@ impl ManagedLlama {
 }
 
 // Auto placement may select a different adapter than the first listed one.
-// Require enough room on each candidate, and keep the standard reserve for
-// CPU-heavy models and unknown device formats.
+// Check each candidate separately. Never add shared and dedicated budgets.
 pub(super) fn minimum_free_mib(devices: &str) -> Option<u64> {
     let mut minimum = None;
     for line in devices
@@ -348,7 +347,9 @@ pub(super) fn minimum_free_mib(devices: &str) -> Option<u64> {
 }
 
 pub(super) fn fits_text_budget(free_mib: u64, bytes: u64) -> bool {
-    bytes > 0 && free_mib >= bytes.div_ceil(1024 * 1024) + u64::from(super::TEXT_RESERVE_MIB)
+    // llama.cpp selects whole layers after pricing KV and compute buffers.
+    // Partial fits benefit from the same headroom as fully resident models.
+    bytes > 0 && free_mib >= 4 * u64::from(super::TEXT_RESERVE_MIB)
 }
 
 #[cfg(test)]
@@ -396,7 +397,8 @@ mod tests {
         let gpu = "Available devices:\n  Vulkan1: GPU (3962 MiB, 3367 MiB free)";
         let free = minimum_free_mib(gpu).unwrap();
         assert!(fits_text_budget(free, 2707513696));
-        assert!(!fits_text_budget(free, 6975878560));
+        assert!(fits_text_budget(free, 6975878560));
+        assert!(!fits_text_budget(free, 0));
         assert!(!fits_text_budget(
             minimum_free_mib(&format!("{gpu}\nVulkan2: Other (2048 MiB, 1200 MiB free)")).unwrap(),
             2707513696
@@ -416,11 +418,11 @@ mod tests {
         );
         let text = super::super::TEXT_RESERVE_MIB;
         assert_eq!(
-            fit.valid_layers(&devices.replace("3367", "2940"), text),
+            fit.valid_layers(&devices.replace("3367", &(2246 + text + 54).to_string()), text),
             Some(23)
         );
         assert_eq!(
-            fit.valid_layers(&devices.replace("3367", "2900"), text),
+            fit.valid_layers(&devices.replace("3367", &(2246 + text + 14).to_string()), text),
             None
         );
         for other in ["3200", "3300", "3900", "unknown"] {

@@ -13,7 +13,22 @@ use vera_core::{context_capacity::{self, ModelCapacity}, ModelSettings, GGUF_INV
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 // Leave the larger llama.cpp default reserve for economy and vision workloads.
-const TEXT_RESERVE_MIB: u32 = 640;
+const TEXT_RESERVE_MIB: u32 = 384;
+const RETRY_RESERVE_MIB: u32 = 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FitBudget { Standard, Text, Retry }
+
+impl FitBudget {
+    fn apply(self, args: &mut Vec<String>) {
+        let target = match self {
+            Self::Standard => return,
+            Self::Text => TEXT_RESERVE_MIB,
+            Self::Retry => RETRY_RESERVE_MIB,
+        };
+        args.extend(["--fit-target".into(), target.to_string()]);
+    }
+}
 const CPU_PREFILL: [&str; 4] = ["--batch-size", "32", "--ubatch-size", "32"];
 const MAX_LOG_BYTES: usize = 256 * 1024;
 
@@ -75,7 +90,7 @@ pub struct ManagedLlama {
 
 struct Process {
     cached: bool,
-    compact_reserve: bool,
+    budget: FitBudget,
     job: Option<Job>,
     child: Child,
     _key_file: tempfile::NamedTempFile,
@@ -268,7 +283,7 @@ impl ManagedLlama {
             .take()
             .ok_or("Запуск модели отменён")?;
         drop(reservation);
-        *owned = Some(self.launch_with_fallback(layers, compact_reserve)?);
+        *owned = Some(self.launch_with_fallback(layers, if compact_reserve { FitBudget::Text } else { FitBudget::Standard })?);
         Ok(())
     }
 
@@ -300,14 +315,14 @@ impl ManagedLlama {
         }
     }
 
-    fn launch_with_fallback(&self, layers: Option<u32>, compact: bool) -> Result<Process, String> {
-        let mut result = self.launch_process(layers, compact);
-        if result.is_err() && layers.is_some() {
-            self.forget_fit(compact);
-            result = self.launch_process(None, false);
+    fn launch_with_fallback(&self, layers: Option<u32>, budget: FitBudget) -> Result<Process, String> {
+        let mut result = self.launch_process(layers, budget);
+        if result.is_err() && (layers.is_some() || budget == FitBudget::Text) {
+            self.forget_fit(budget == FitBudget::Text);
+            result = self.launch_process(None, FitBudget::Retry);
         }
         while result.is_err() && self.fallback() {
-            result = self.launch_process(None, false);
+            result = self.launch_process(None, FitBudget::Retry);
         }
         result
     }
@@ -333,7 +348,7 @@ impl ManagedLlama {
     fn launch_process(
         &self,
         layers: Option<u32>,
-        compact_reserve: bool,
+        budget: FitBudget,
     ) -> Result<Process, String> {
         let mut key_file = tempfile::Builder::new()
             .prefix(".runtime-key-")
@@ -346,9 +361,7 @@ impl ManagedLlama {
         let log = File::create(logs.join("llama-server.rust.log")).map_err(crate::err)?;
 
         let mut args = self.args.clone();
-        if compact_reserve && layers.is_none() {
-            args.extend(["--fit-target".into(), TEXT_RESERVE_MIB.to_string()]);
-        }
+
         let mut set = |flag: &str, value: String| {
             if let Some(i) = args.iter().position(|a| a == flag) {
                 args[i + 1] = value;
@@ -373,13 +386,14 @@ impl ManagedLlama {
         } else if let Some(count) = layers {
             set("--n-gpu-layers", count.to_string());
             set("--fit", "off".into());
-        } else if self.projector.is_none()
-            && self
-                .args
+        } else if self.args
                 .windows(2)
                 .any(|p| p == ["--n-gpu-layers", "auto"])
         {
-            set("--log-verbosity", "4".into());
+            if self.projector.is_none() {
+                set("--log-verbosity", "4".into());
+            }
+            budget.apply(&mut args);
         }
         // Keep CPU prefill interruptible, including automatic fallback from a GPU.
         // Vision projectors can require larger batches for a single image.
@@ -421,7 +435,7 @@ impl ManagedLlama {
         let stderr = child.stderr.take().unwrap();
         let process = Process {
             cached: layers.is_some(),
-            compact_reserve,
+            budget,
             job: Some(job),
             child,
             _key_file: key_file,
@@ -440,7 +454,7 @@ impl ManagedLlama {
             return Err("llama-server ещё работает".into());
         }
         drop(owned.take());
-        *owned = Some(self.launch_process(None, false)?);
+        *owned = Some(self.launch_process(None, FitBudget::Retry)?);
         Ok(())
     }
 
@@ -468,7 +482,7 @@ impl ManagedLlama {
         drop(owned.take());
         self.planned_context.store(smaller, Ordering::Release);
         vera_core::perf::mark("context_memory_fallback",0,Some(smaller));
-        *owned = Some(self.launch_with_fallback(None, false)?);
+        *owned = Some(self.launch_with_fallback(None, FitBudget::Retry)?);
         Ok(true)
     }
 
@@ -476,14 +490,14 @@ impl ManagedLlama {
         let mut owned = self.owned.lock().unwrap();
         if !owned
             .as_ref()
-            .is_some_and(|p| p.cached || p.compact_reserve)
+            .is_some_and(|p| p.cached || p.budget == FitBudget::Text)
         {
             return Ok(false);
         }
-        let compact = owned.as_ref().is_some_and(|p| p.compact_reserve);
+        let compact = owned.as_ref().is_some_and(|p| p.budget == FitBudget::Text);
         drop(owned.take());
         self.forget_fit(compact);
-        *owned = Some(self.launch_process(None, false)?);
+        *owned = Some(self.launch_process(None, FitBudget::Retry)?);
         Ok(true)
     }
 
@@ -493,7 +507,7 @@ impl ManagedLlama {
             return Ok(false);
         }
         drop(owned.take());
-        *owned = Some(self.launch_with_fallback(None, false)?);
+        *owned = Some(self.launch_with_fallback(None, FitBudget::Retry)?);
         Ok(true)
     }
 
@@ -513,8 +527,8 @@ impl ManagedLlama {
             }
         });
         let owned = self.owned.lock().unwrap();
-        if let Some(process) = owned.as_ref().filter(|p| !p.cached) {
-            self.remember_fit(process.compact_reserve);
+        if let Some(process) = owned.as_ref().filter(|p| !p.cached && p.budget != FitBudget::Retry) {
+            self.remember_fit(process.budget == FitBudget::Text);
         }
     }
 
@@ -529,7 +543,7 @@ impl ManagedLlama {
         self.vision_active
             .store(false, std::sync::atomic::Ordering::Release);
         drop(owned.take());
-        *owned = Some(self.launch_process(None, false)?);
+        *owned = Some(self.launch_process(None, FitBudget::Retry)?);
         Ok(true)
     }
 
@@ -798,6 +812,17 @@ fn model_args(settings: &ModelSettings, port: u16, economy: bool) -> Vec<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_fit_reserves_1024_mib_without_changing_normal_launches() {
+        for (budget, expected) in [(FitBudget::Standard, None), (FitBudget::Text, Some("384")),
+                                   (FitBudget::Retry, Some("1024"))] {
+            let mut args = model_args(&ModelSettings::default(), 1234, false);
+            budget.apply(&mut args);
+            let targets = args.windows(2).filter(|p| p[0] == "--fit-target").map(|p| p[1].as_str());
+            assert!(targets.eq(expected));
+        }
+    }
 
     #[test]
     fn cpu_text_profile_has_one_slot_and_respects_context_and_kv() {

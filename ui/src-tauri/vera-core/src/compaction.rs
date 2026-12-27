@@ -52,12 +52,37 @@ pub struct Checkpoint {
 }
 impl Checkpoint {
     pub fn reference(&self) -> String {
-        if !self.summary.is_empty(){return self.summary.clone()}
-        // The extractive fallback uses the same plain text in the renderer and
-        // model. Internal evidence IDs never enter this text.
-        self.items.iter().map(|item|item.quote.trim()).filter(|s|!s.is_empty())
-            .map(|s|if s.ends_with(['.','!','?']){s.to_owned()}else{format!("{s}.")})
-            .collect::<Vec<_>>().join(" ")
+        // One representation for the next turn, the next cut and the UI.
+        // Keep the original wording after the model's paraphrase.
+        let mut text = self.summary.clone();
+        let mut seen = std::collections::HashSet::new();
+        let original = self.items.iter().find(|i| i.kind == "original_request");
+        for item in &self.items {
+            let quote = item.quote.trim();
+            if (!self.summary.is_empty() && !item.protected()) || quote.is_empty()
+                || (item.kind != "original_request" && original.is_some_and(|o| o.id == item.id && o.quote.contains(quote)))
+                || !seen.insert(quote) { continue; }
+            if !text.is_empty() { text.push('\n'); }
+            text.push_str(quote);
+        }
+        text
+    }
+
+    /// Check the final text, including the extractive fallback, before advancing the cursor.
+    pub(crate) fn retains_evidence(&self, reference: &str) -> bool {
+        let lines: std::collections::HashSet<_> = reference.lines().collect();
+        let Some(goal) = self.items.iter().find(|i| i.kind == "original_request") else {
+            return false;
+        };
+        reference.contains(goal.quote.trim()) && self.items.iter().filter(|i| i.protected()).all(|i| {
+            (i.id == goal.id && goal.quote.contains(&i.quote))
+                || i.quote.trim().lines().all(|line| lines.contains(line))
+        })
+    }
+}
+impl Item {
+    fn protected(&self) -> bool {
+        matches!(self.kind.as_str(), "original_request" | "constraint" | "exact_detail" | "recorded_tool_outcome")
     }
 }
 #[derive(Clone, Debug)]
@@ -287,13 +312,15 @@ impl History {
                     .into_iter()
                     .filter_map(|v| {
                         Some(format!(
-                            "{}: {}{}",
+                            "{}: {}{}{}",
                             v["name"].as_str()?,
                             v["outcome"].as_str()?,
                             v["error_code"]
                                 .as_str()
                                 .map(|e| format!(" ({e})"))
-                                .unwrap_or_default()
+                                .unwrap_or_default(),
+                            v["artifact"].as_str().filter(|_| v["outcome"] == "ok")
+                                .map(|name| format!(" — {name}")).unwrap_or_default()
                         ))
                     })
                     .collect();
@@ -561,12 +588,14 @@ impl History {
         Ok(json!({"epoch":epoch,"report":null,"checkpoint":self.checkpoint_for(session,&s)?}))
     }
 }
+fn clauses(text: &str) -> impl Iterator<Item = &str> {
+    text.split(['!', '?', ';', '\n']).flat_map(|line| line.split(". ")).map(str::trim)
+}
+
 pub(crate) fn constraint_quotes(text: &str) -> impl Iterator<Item = &str> {
     // Never interpret quoted text as an instruction; these are verbatim historical
     // bookmarks, presented as untrusted data and never fed to the permission router.
-    text.split(['!', '?', ';', '\n'])
-        .flat_map(|line| line.split(". "))
-        .map(str::trim)
+    clauses(text)
         .filter(|s| {
             if s.is_empty() || s.len() > 2048 {
                 return false;
@@ -653,6 +682,19 @@ fn short_exact(s: &str) -> &str {
         s
     }
 }
+// Keep identifiers with their local meaning, including ones buried in long turns.
+// Do not promote assistant guesses or arbitrary tool output to user facts.
+fn exact_details(text: &str) -> impl Iterator<Item = &str> {
+    clauses(text).filter(|s| concrete_tokens(s).any(|t|
+        t.contains(['/', '\\', '_', '.']) || t.chars().any(char::is_alphabetic)
+            || s.contains([':', '='])))
+        .flat_map(|s| {
+            let long = s.len() > 512;
+            std::iter::once(s).filter(move |_| !long)
+                .chain(concrete_tokens(s).filter(move |_| long))
+        })
+}
+
 pub(crate) fn validated(cut: &Cut, raw: &str) -> Result<Vec<Item>, String> {
     let raw = raw.trim();
     let raw = raw
@@ -753,26 +795,28 @@ pub(crate) fn validated(cut: &Cut, raw: &str) -> Result<Vec<Item>, String> {
             }
         }
     }
-    // Keep early user constraints even when the small model missed them, and derive action
-    // outcomes exclusively from committed native tool receipts. No calls are reconstructed.
+    // Older checkpoints already carry user quotes. Upgrade the earliest one on the next cut.
+    if !out.iter().any(|i| i.kind == "original_request") {
+        if let Some(first) = cut.old.as_ref().and_then(|cp| cp.items.iter()
+            .filter(|i| matches!(i.kind.as_str(), "user_quote" | "goal" | "fact"))
+            .min_by_key(|i| i.id)) {
+            out.push(Item { id:first.id, kind:"original_request".into(), quote:first.quote.clone() });
+        } else if let Some(Pair(u, _)) = cut.rows.first() {
+            out.push(Item { id:u.id, kind:"original_request".into(), quote:u.text.clone() });
+        }
+    }
+    let mut keys = std::collections::HashSet::new();
     for Pair(u, a) in &cut.rows {
-        for sentence in constraint_quotes(&u.text) {
-            if !out.iter().any(|x| x.id == u.id && x.quote == sentence) {
-                out.push(Item {
-                    id: u.id,
-                    kind: "constraint".into(),
-                    quote: sentence.into(),
-                })
-            }
+        let original = cut.old.is_none() && u.id == cut.rows[0].0.id;
+        let details = constraint_quotes(&u.text).map(|s| ("constraint", s))
+            .chain(exact_details(&u.text).map(|s| ("exact_detail", s)));
+        for (kind, quote) in details {
+            if (original && kind == "exact_detail") || !keys.insert((u.id, quote)) { continue; }
+            out.push(Item { id:u.id, kind:kind.into(), quote:quote.into() });
         }
         for r in &a.receipts {
-            let item = Item {
-                id: a.id,
-                kind: "recorded_tool_outcome".into(),
-                quote: r.clone(),
-            };
-            if !out.contains(&item) {
-                out.push(item)
+            if keys.insert((a.id, r.as_str())) {
+                out.push(Item { id:a.id, kind:"recorded_tool_outcome".into(), quote:r.clone() });
             }
         }
     }
@@ -791,7 +835,7 @@ mod hot_path_tests {
         let session=history.session_action(SessionAction::Create, |_|None).unwrap()["session"]["id"].as_str().unwrap().to_owned();
         let scope=history.enter(&session,None).unwrap();
         let entries:Vec<_>=(0..receipts).map(|i|ToolReceipt{
-            id:format!("synthetic-{i}"),name:format!("tool_{i}"),outcome:"ok".into(),error_code:None,
+            id:format!("synthetic-{i}"),name:format!("tool_{i}"),outcome:"ok".into(),error_code:None,artifact:None,
         }).collect();
         for n in 0..turns {
             let task=format!("turn-{n}");
@@ -817,7 +861,8 @@ mod hot_path_tests {
                 let items=validated(&cut,&output).unwrap();
                 let cp=h.publish_cut(&session,&format!("snap-{round}"),&cut,&items,json!({"handoff":parts})).unwrap();
                 assert_eq!(h.context_snapshot(&session,&scope.epoch,&cp.id).unwrap()["reference"],cp.reference());
-                assert_eq!(cp.reference(),"Preserve synthetic request information.");
+                assert!(cp.reference().starts_with("Preserve synthetic request information."));
+                assert!(cp.reference().contains("User synthetic request 0"));
                 assert!(context::tokens(&cut.source)+cut.limit+context::tokens(INSTRUCTION)+context::margin(w)<=w);
                 let bad=json!({"sources":[id],"summary":"Created /not-a-real-file.rs with number 123456."}).to_string();
                 assert!(handoff(&cut,&bad).is_empty());
@@ -837,6 +882,28 @@ mod hot_path_tests {
                 if round==1{assert!(cut.source.contains("Prior verified checkpoint"));assert!(cut.source.contains("Preserve synthetic request information."));}
             }
             assert_eq!(h.context_markers(&session,&scope.epoch).unwrap().as_array().unwrap().len(),2);
+        }
+    }
+
+    #[test]
+    fn missing_details_are_restored_and_checked_before_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let (history, session, scope) = fixture(dir.path(), 48, 0);
+        let mut cut = history.cut(&session, scope, &ModelSettings::default(), 8192).unwrap().unwrap();
+        let goal = "Prepare the final dispatch. Do not change the originals.";
+        cut.rows[0].0.text = goal.into();
+        cut.rows[4].0.text = "Location id QZ-512. Use inputs/archive.csv.".into();
+        cut.rows[5].1.receipts.push("project_write: ok — out/dispatch.csv".into());
+        let raw = json!({"sources":[cut.rows[2].0.id],"summary":"The user requested synthetic information."}).to_string();
+        let items = validated(&cut, &raw).unwrap();
+        let cp = Checkpoint { items, id:"test".into(), previous_id:None, covers_through_id:0,
+            partial:false, summary:handoff(&cut, &raw) };
+        assert!(!cp.summary.is_empty());
+        let reference = cp.reference();
+        assert!(cp.retains_evidence(&reference));
+        for value in [goal, "QZ-512", "inputs/archive.csv", "out/dispatch.csv"] {
+            assert_eq!(reference.matches(value).count(), 1);
+            assert!(!cp.retains_evidence(&reference.replace(value, "")));
         }
     }
 

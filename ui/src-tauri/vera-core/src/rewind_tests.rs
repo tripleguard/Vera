@@ -35,6 +35,7 @@ fn answer(k: &Kernel, s: &str, t: &str, text: &str, names: &[&str]) -> u64 {
             name: (*name).into(),
             outcome: "ok".into(),
             error_code: None,
+            artifact: None,
         })
         .collect::<Vec<_>>();
     k.inner
