@@ -13,20 +13,32 @@ use vera_core::{context_capacity::{self, ModelCapacity}, ModelSettings, GGUF_INV
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 // Leave the larger llama.cpp default reserve for economy and vision workloads.
-const TEXT_RESERVE_MIB: u32 = 384;
+const MIN_TEXT_FREE_MIB: u64 = 1536;
 const RETRY_RESERVE_MIB: u32 = 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FitBudget { Standard, Text, Retry }
+enum FitBudget {
+    Standard,
+    Text { target: u32, profile: u64 },
+    Retry,
+}
 
 impl FitBudget {
+    fn adaptive(self) -> bool {
+        matches!(self, Self::Text { .. })
+    }
+
+    fn reserve(self) -> u32 {
+        match self {
+            Self::Text { target, .. } => target,
+            Self::Standard | Self::Retry => RETRY_RESERVE_MIB,
+        }
+    }
+
     fn apply(self, args: &mut Vec<String>) {
-        let target = match self {
-            Self::Standard => return,
-            Self::Text => TEXT_RESERVE_MIB,
-            Self::Retry => RETRY_RESERVE_MIB,
-        };
-        args.extend(["--fit-target".into(), target.to_string()]);
+        if self != Self::Standard {
+            args.extend(["--fit-target".into(), self.reserve().to_string()]);
+        }
     }
 }
 const CPU_PREFILL: [&str; 4] = ["--batch-size", "32", "--ubatch-size", "32"];
@@ -239,24 +251,25 @@ impl ManagedLlama {
             devices = None;
         }
         vera_core::perf::mark("probe_end", 0, None);
-        let free_mib = devices.as_deref().and_then(fit::minimum_free_mib);
-        // ModelCapacity reports zero for shards and unreadable files.
-        let compact = self.auto_text && free_mib
-            .is_some_and(|free| fit::fits_text_budget(free, self.capacity.weight_bytes));
-        let reserve = if compact { TEXT_RESERVE_MIB } else { 1024 };
+        let memory = devices.as_deref().and_then(fit::DeviceMemory::parse);
+        let fits = fit::Fits::load(&self.fit_file());
+        let budget = self.fit_budget(memory.as_ref(), &fits);
+        if budget.adaptive() {
+            vera_core::perf::mark("fit_reserve_mib", 0, Some(budget.reserve() as usize));
+        }
         if self.auto_context {
             let host = context_capacity::host_available();
             let gpu = devices.as_deref().and_then(discrete_free);
             let mut capacity = self.capacity.clone();
-            if self.needs_full_window() {
+            if self.needs_full_window(&fits) {
                 if let Some((_, cells)) = &mut capacity.sliding_kv { *cells = u64::MAX; }
             }
             let mut plan = context_capacity::plan(&capacity, true, self.context_window(),
                 host, gpu, self.q8_cache, self.economy_context);
             // A mixed adapter list can constrain offload but never increases
             // the admission budget or counts shared memory as dedicated VRAM.
-            if let Some(free) = free_mib.filter(|_| self.auto_text) {
-                let available = free.saturating_sub(u64::from(reserve)).saturating_mul(1024 * 1024);
+            if let Some(memory) = memory.filter(|_| self.auto_text) {
+                let available = u64::from(memory.free.saturating_sub(budget.reserve())) * 1024 * 1024;
                 plan = capacity.balance_offload(plan, available, self.q8_cache);
             }
             // Until larger real vision fixtures are verified, keep auto vision
@@ -273,7 +286,7 @@ impl ManagedLlama {
             vera_core::perf::mark(plan.reason, 0, Some(planned));
         }
         vera_core::perf::mark("planned_context", 0, Some(self.context_window()));
-        let (layers, compact_reserve) = self.placement(devices.as_deref(), reserve);
+        let layers = self.placement(devices.as_deref(), budget, &fits);
         vera_core::perf::mark(if layers.is_some() {"fit_hit"} else {"fit_auto"}, 0, layers.map(|v| v as usize));
         // Keep the ephemeral port reserved through the device probe.
         let reservation = self
@@ -283,7 +296,7 @@ impl ManagedLlama {
             .take()
             .ok_or("Запуск модели отменён")?;
         drop(reservation);
-        *owned = Some(self.launch_with_fallback(layers, if compact_reserve { FitBudget::Text } else { FitBudget::Standard })?);
+        *owned = Some(self.launch_with_fallback(layers, budget)?);
         Ok(())
     }
 
@@ -317,8 +330,8 @@ impl ManagedLlama {
 
     fn launch_with_fallback(&self, layers: Option<u32>, budget: FitBudget) -> Result<Process, String> {
         let mut result = self.launch_process(layers, budget);
-        if result.is_err() && (layers.is_some() || budget == FitBudget::Text) {
-            self.forget_fit(budget == FitBudget::Text);
+        if result.is_err() && (layers.is_some() || budget.adaptive()) {
+            self.forget_fit(budget, false);
             result = self.launch_process(None, FitBudget::Retry);
         }
         while result.is_err() && self.fallback() {
@@ -488,15 +501,12 @@ impl ManagedLlama {
 
     pub fn retry_auto_fit(&self) -> Result<bool, String> {
         let mut owned = self.owned.lock().unwrap();
-        if !owned
-            .as_ref()
-            .is_some_and(|p| p.cached || p.budget == FitBudget::Text)
-        {
+        let Some(process) = owned.as_ref().filter(|p| p.cached || p.budget.adaptive()) else {
             return Ok(false);
-        }
-        let compact = owned.as_ref().is_some_and(|p| p.budget == FitBudget::Text);
+        };
+        let budget = process.budget;
         drop(owned.take());
-        self.forget_fit(compact);
+        self.forget_fit(budget, true);
         *owned = Some(self.launch_process(None, FitBudget::Retry)?);
         Ok(true)
     }
@@ -527,8 +537,8 @@ impl ManagedLlama {
             }
         });
         let owned = self.owned.lock().unwrap();
-        if let Some(process) = owned.as_ref().filter(|p| !p.cached && p.budget != FitBudget::Retry) {
-            self.remember_fit(process.budget == FitBudget::Text);
+        if let Some(process) = owned.as_ref().filter(|p| p.budget != FitBudget::Retry) {
+            self.remember_fit(process.budget, process.cached);
         }
     }
 
@@ -815,7 +825,8 @@ mod tests {
 
     #[test]
     fn retry_fit_reserves_1024_mib_without_changing_normal_launches() {
-        for (budget, expected) in [(FitBudget::Standard, None), (FitBudget::Text, Some("384")),
+        let text = FitBudget::Text { target: 448, profile: 1 };
+        for (budget, expected) in [(FitBudget::Standard, None), (text, Some("448")),
                                    (FitBudget::Retry, Some("1024"))] {
             let mut args = model_args(&ModelSettings::default(), 1234, false);
             budget.apply(&mut args);

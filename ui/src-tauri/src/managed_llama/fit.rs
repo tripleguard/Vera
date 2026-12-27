@@ -1,6 +1,6 @@
 //! Reuse only a successful, partial, single-GPU fit. Unknown log formats
 //! and unavailable memory readings always fall back to llama.cpp's auto mode.
-use super::ManagedLlama;
+use super::{FitBudget, ManagedLlama};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
@@ -13,14 +13,16 @@ const MAX_FITS: usize = 8;
 const MAX_CACHE_BYTES: u64 = 16 * 1024;
 
 #[derive(Default, Serialize, Deserialize)]
-struct Fits {
+pub(super) struct Fits {
+    #[serde(default)]
+    feedback: Vec<(u64, i32)>,
     entries: Vec<Fit>,
     #[serde(default)]
     full_window: Vec<u64>,
 }
 
 impl Fits {
-    fn load(path: &std::path::Path) -> Self {
+    pub(super) fn load(path: &std::path::Path) -> Self {
         let read = || -> Option<Self> {
             let file = File::open(path).ok()?;
             if file.metadata().ok()?.len() > MAX_CACHE_BYTES {
@@ -33,12 +35,26 @@ impl Fits {
                 Legacy(Fit),
             }
             match serde_json::from_reader(file.take(MAX_CACHE_BYTES)).ok()? {
-                Disk::Current(v) if v.entries.len() <= MAX_FITS && v.full_window.len() <= MAX_FITS => Some(v),
+                Disk::Current(v) if v.entries.len() <= MAX_FITS && v.full_window.len() <= MAX_FITS && v.feedback.len() <= MAX_FITS => Some(v),
                 Disk::Legacy(fit) => Some(Self { entries: vec![fit], ..Self::default() }),
                 _ => None,
             }
         };
         read().unwrap_or_default()
+    }
+
+    fn adjustment(&self, key: u64) -> i32 {
+        self.feedback.iter().find(|e| e.0 == key).map_or(0, |e| e.1.clamp(-64, 384))
+    }
+
+    fn observe(&mut self, key: u64, ready: bool) -> bool {
+        let old = self.adjustment(key);
+        let next = (old + if ready { -64 } else { 192 }).clamp(-64, 384);
+        if next == old { return false; }
+        self.feedback.retain(|e| e.0 != key);
+        self.feedback.insert(0, (key, next));
+        self.feedback.truncate(MAX_FITS);
+        true
     }
 
     fn remove(&mut self, key: u64) {
@@ -236,7 +252,7 @@ impl ManagedLlama {
         // fitted for a different KV size or a startup memory fallback.
         if let Some((window, compact)) = placement {
             window.hash(&mut hash);
-            if compact { super::TEXT_RESERVE_MIB.hash(&mut hash); }
+            if compact { "adaptive-v1".hash(&mut hash); }
         } else {
             self.engine_label().hash(&mut hash);
         }
@@ -254,69 +270,76 @@ impl ManagedLlama {
         Some(hash.finish())
     }
 
-    pub(super) fn needs_full_window(&self) -> bool {
+    pub(super) fn needs_full_window(&self, fits: &Fits) -> bool {
         self.capacity.sliding_kv.is_some() && self.profile_key(None).is_some_and(|key|
-            Fits::load(&self.fit_file()).full_window.contains(&key))
+            fits.full_window.contains(&key))
     }
 
-    pub(super) fn placement(&self, devices: Option<&str>, reserve: u32) -> (Option<u32>, bool) {
-        if self.projector.is_some() {
-            return (None, false);
-        }
-        let Some(devices) = devices else {
-            return (None, false);
+    pub(super) fn fit_budget(&self, memory: Option<&DeviceMemory>, fits: &Fits) -> FitBudget {
+        let Some(memory) = memory.filter(|m| self.auto_text && m.eligible(self.capacity.weight_bytes)) else {
+            return FitBudget::Standard;
         };
-        let compact = reserve == super::TEXT_RESERVE_MIB;
-        let cached = self.cached_fit(compact);
-        let layers = cached
-            .as_ref()
-            .and_then(|fit| fit.valid_layers(devices, reserve));
+        // Use the requested context before auto planning: the selected window can
+        // change with pressure and must not feed back into its own input.
+        let Some(key) = self.fit_key(true) else { return FitBudget::Standard };
+        let mut hash = DefaultHasher::new();
+        (key, self.engine_label(), self.auto_context, memory.adapters).hash(&mut hash);
+        let profile = hash.finish();
+        FitBudget::Text { profile, target: memory.target(fits.adjustment(profile)) }
+    }
+
+    pub(super) fn placement(&self, devices: Option<&str>, budget: FitBudget, fits: &Fits) -> Option<u32> {
+        let devices = devices?;
+        let key = self.fit_key(budget.adaptive())?;
+        let cached = fits.entries.iter().find(|f| f.key == key);
+        let layers = cached.and_then(|fit| fit.valid_layers(devices, budget.reserve()));
         if layers.is_none() {
             vera_core::perf::mark(
-                if cached.is_some() {
-                    "fit_gpu_or_headroom_changed"
-                } else {
-                    "fit_no_matching_profile"
-                },
-                0,
-                None,
+                if cached.is_some() { "fit_gpu_or_headroom_changed" } else { "fit_no_matching_profile" },
+                0, None,
             );
         }
-        (layers, compact)
+        layers
     }
 
-    fn cached_fit(&self, compact: bool) -> Option<Fit> {
-        let key = self.fit_key(compact)?;
-        Fits::load(&self.fit_file())
-            .entries
-            .into_iter()
-            .find(|f| f.key == key)
+    fn startup_log(&self) -> Option<String> {
+        let mut log = String::new();
+        File::open(self.profile.join("logs/llama-server.rust.log")).ok()?
+            .take(super::MAX_LOG_BYTES as u64).read_to_string(&mut log).ok()?;
+        Some(log)
     }
 
-    pub(super) fn forget_fit(&self, compact: bool) -> Option<()> {
-        let key = self.fit_key(compact)?;
+    pub(super) fn forget_fit(&self, budget: FitBudget, exited: bool) -> Option<()> {
+        let key = self.fit_key(budget.adaptive())?;
         let path = self.fit_file();
         let mut fits = Fits::load(&path);
         fits.remove(key);
+        if let FitBudget::Text { profile, .. } = budget {
+            if exited && self.startup_log().is_some_and(|log| gpu_memory_error(&log)) {
+                fits.observe(profile, false);
+            }
+        }
         fits.save(&path)
     }
 
-    pub(super) fn remember_fit(&self, compact: bool) -> Option<()> {
-        let key = self.fit_key(compact)?;
-        let mut log = String::new();
-        File::open(self.profile.join("logs/llama-server.rust.log"))
-            .ok()?
-            .take(super::MAX_LOG_BYTES as u64)
-            .read_to_string(&mut log)
-            .ok()?;
+    pub(super) fn remember_fit(&self, budget: FitBudget, cached: bool) -> Option<()> {
+        let key = self.fit_key(budget.adaptive())?;
+        let path = self.fit_file();
+        let mut fits = Fits::load(&path);
+        let changed = match budget {
+            FitBudget::Text { profile, .. } => fits.observe(profile, true),
+            _ => false,
+        };
+        if cached {
+            return changed.then(|| fits.save(&path)).flatten();
+        }
+        let log = self.startup_log()?;
         let fit = Fit::parse(key, &log);
         let oversized = self.capacity.sliding_kv.is_some()
             && self.capacity.kv_bytes(self.context_window(), self.q8_cache)
                 .zip(kv_allocation(&log))
                 .is_some_and(|(expected, actual)| actual > expected.saturating_add(1024 * 1024));
-        if fit.is_none() && !oversized { return None; }
-        let path = self.fit_file();
-        let mut fits = Fits::load(&path);
+        if fit.is_none() && !oversized && !changed { return None; }
         if oversized {
             let id = self.profile_key(None)?;
             fits.full_window.retain(|v| *v != id);
@@ -328,28 +351,53 @@ impl ManagedLlama {
     }
 }
 
-// Auto placement may select a different adapter than the first listed one.
-// Check each candidate separately. Never add shared and dedicated budgets.
-pub(super) fn minimum_free_mib(devices: &str) -> Option<u64> {
-    let mut minimum = None;
-    for line in devices
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "Available devices:")
-    {
-        let free = line
-            .rsplit_once(" MiB, ")
-            .and_then(|(_, s)| s.strip_suffix(" MiB free)"))
-            .and_then(|s| s.parse::<u64>().ok())?;
-        minimum = Some(free.min(minimum.unwrap_or(free)));
-    }
-    minimum
+// A single fit target must also be safe on the tightest adapter.
+// Hash device identities and capacities, never their changing free memory.
+pub(super) struct DeviceMemory {
+    pub(super) free: u32,
+    total: u32,
+    adapters: u64,
 }
 
-pub(super) fn fits_text_budget(free_mib: u64, bytes: u64) -> bool {
-    // llama.cpp selects whole layers after pricing KV and compute buffers.
-    // Partial fits benefit from the same headroom as fully resident models.
-    bytes > 0 && free_mib >= 4 * u64::from(super::TEXT_RESERVE_MIB)
+impl DeviceMemory {
+    pub(super) fn parse(devices: &str) -> Option<Self> {
+        let mut hash = DefaultHasher::new();
+        let mut limiting = None;
+        for line in devices.lines().map(str::trim).filter(|s| !s.is_empty() && *s != "Available devices:") {
+            let (name, sizes) = line.rsplit_once(" (")?;
+            let (total, free) = sizes.strip_suffix(" MiB free)")?.split_once(" MiB, ")?;
+            let total = total.parse::<u32>().ok()?;
+            let free = free.parse::<u32>().ok()?;
+            if total == 0 || free > total || !name.contains(": ") { return None; }
+            (name, total).hash(&mut hash);
+            let candidate = (free, std::cmp::Reverse(total));
+            limiting = Some(limiting.map_or(candidate, |old| candidate.min(old)));
+        }
+        let (free, std::cmp::Reverse(total)) = limiting?;
+        Some(Self { free, total, adapters: hash.finish() })
+    }
+
+    fn eligible(&self, bytes: u64) -> bool {
+        bytes > 0 && u64::from(self.free) >= super::MIN_TEXT_FREE_MIB
+    }
+
+    fn target(&self, adjustment: i32) -> u32 {
+        // Keep the desktop margin bounded on large cards. Round up in 64 MiB
+        // steps so a few MiB of noise rarely change a placement.
+        let base = (self.total / 16).clamp(256, 512);
+        let pressure = ((self.total - self.free) / 8).min(256);
+        (base + pressure + 64).next_multiple_of(64).saturating_add_signed(adjustment)
+            .clamp(256, super::RETRY_RESERVE_MIB)
+    }
+}
+
+fn gpu_memory_error(log: &str) -> bool {
+    log.lines().any(|line| {
+        let line = line.to_ascii_lowercase();
+        line.contains("error_out_of_device_memory") || line.contains("cuda_error_out_of_memory")
+            || (["cuda", "vulkan", "device memory", "vram"].iter().any(|k| line.contains(k))
+                && !line.contains("host") && super::startup_memory_error(&line))
+    })
 }
 
 #[cfg(test)]
@@ -395,16 +443,41 @@ mod tests {
     #[test]
     fn text_budget_checks_all_devices_and_reserves_headroom() {
         let gpu = "Available devices:\n  Vulkan1: GPU (3962 MiB, 3367 MiB free)";
-        let free = minimum_free_mib(gpu).unwrap();
-        assert!(fits_text_budget(free, 2707513696));
-        assert!(fits_text_budget(free, 6975878560));
-        assert!(!fits_text_budget(free, 0));
-        assert!(!fits_text_budget(
-            minimum_free_mib(&format!("{gpu}\nVulkan2: Other (2048 MiB, 1200 MiB free)")).unwrap(),
-            2707513696
-        ));
-        assert_eq!(minimum_free_mib(""), None);
-        assert_eq!(minimum_free_mib("unknown"), None);
+        let mem = DeviceMemory::parse(gpu).unwrap();
+        assert!(mem.eligible(2707513696));
+        assert!(mem.eligible(6975878560));
+        assert!(!mem.eligible(0));
+        assert!(!DeviceMemory::parse(&format!("{gpu}\nVulkan2: Other (2048 MiB, 1200 MiB free)")).unwrap().eligible(1));
+        for bad in ["", "unknown", "GPU: Card (1024 MiB, 2048 MiB free)"] {
+            assert!(DeviceMemory::parse(bad).is_none());
+        }
+    }
+
+    #[test]
+    fn adaptive_target_tracks_pressure_and_bounded_startup_history() {
+        let card = |n, free| DeviceMemory::parse(&format!("CUDA0: GPU (R) ({n} MiB, {free} MiB free)")).unwrap();
+        let idle = card(4096, 3584);
+        let busy = card(4096, 2048);
+        assert_eq!(idle.adapters, busy.adapters);
+        assert_ne!(idle.adapters, card(8192, 3584).adapters);
+        assert_eq!(idle.target(0), 384);
+        assert!(busy.target(0) > idle.target(0));
+        assert!(card(16384, 15000).target(0) > idle.target(0));
+        let mut fits = Fits::default();
+        assert!(fits.observe(1, true));
+        assert_eq!(idle.target(fits.adjustment(1)), 320);
+        assert!(!fits.observe(1, true));
+        assert!(fits.observe(1, false));
+        assert_eq!(idle.target(fits.adjustment(1)), 512);
+        assert_eq!(fits.adjustment(2), 0);
+        for _ in 0..10 { fits.observe(1, false); }
+        assert_eq!(card(32768, 4096).target(fits.adjustment(1)), 1024);
+        for _ in 0..10 { fits.observe(1, true); }
+        assert_eq!(fits.adjustment(1), -64);
+        assert!(gpu_memory_error("cudaMalloc failed: out of memory"));
+        assert!(gpu_memory_error("VK_ERROR_OUT_OF_DEVICE_MEMORY"));
+        assert!(!gpu_memory_error("CUDA0: GPU\nfailed to allocate buffer on CPU"));
+        assert!(!gpu_memory_error("VK_ERROR_OUT_OF_HOST_MEMORY"));
     }
 
     #[test]
@@ -416,7 +489,7 @@ mod tests {
             fit.valid_layers(&devices.replace("3367", "3326"), 1024),
             Some(23)
         );
-        let text = super::super::TEXT_RESERVE_MIB;
+        let text = 384;
         assert_eq!(
             fit.valid_layers(&devices.replace("3367", &(2246 + text + 54).to_string()), text),
             Some(23)

@@ -1016,6 +1016,12 @@ test('Managed GGUF reuses a partial GPU fit and invalidates it on context change
             const ms = Math.round(performance.now() - app.started);
             const log = await fs.readFile(path.join(dataPath(directory), 'logs/llama-server.rust.log'), 'utf8');
             const fit = JSON.parse(await fs.readFile(path.join(dataPath(directory), 'llama-fit.json'), 'utf8'));
+            const reserve = app.log().match(/event=fit_reserve_mib req=0 n=(\d+)/)?.[1];
+            if (reserve) {
+                assert.ok(Number(reserve) >= 256 && Number(reserve) <= 1024);
+                assert.ok(fit.feedback.some(([, adjustment]) => adjustment === -64));
+                t.diagnostic(`GPU reserve target ${reserve} MiB`);
+            }
             t.diagnostic(`${phase}, context ${ctx_size}, ${fit.entries?.[0]?.layers ?? fit.layers} GPU layers, ready in ${ms} ms`);
             assert.equal(log.includes('common_params_fit_impl:'), phase !== 'cached');
             const answer = await nextAnswer(app, chat, 'Ответь одним словом: Хорошо.', lastId);
