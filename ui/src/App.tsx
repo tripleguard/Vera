@@ -1595,7 +1595,7 @@ function SettingsModal({
                                         <PreferenceRow label={tr("Движок модели")} description={accelerator?.active ? t('Сейчас используется: ','Currently using: ') + accelerator.active : t('При автоматическом выборе Вера подбирает доступное устройство.','Automatic selection uses an available device.')}>
                                             <SettingsSelect ariaLabel={tr("Движок модели")} value={manual?'custom':device}
                                                 options={[
-                                                    {value:'auto',label:tr("Авто"),description:tr("Vulkan, при недоступности — процессор")},
+                                                    {value:'auto',label:tr("Авто"),description:tr("CUDA или Vulkan по скорости, при сбое — процессор")},
                                                     {value:'vulkan',label:'Vulkan',description:tr("AMD, Intel и NVIDIA")},
                                                     {value:'cuda',label:'CUDA',description:tr("Только NVIDIA · отдельная установка")},
                                                     {value:'none',label:'CPU',description:tr("Только процессор")},

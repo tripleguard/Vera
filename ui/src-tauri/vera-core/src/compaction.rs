@@ -9,6 +9,7 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
+use crate::requirements::{change, Change};
 pub(crate) const TABLES:&str="
 CREATE TABLE IF NOT EXISTS context_epochs(session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
   folder TEXT NOT NULL,epoch TEXT NOT NULL,since INTEGER NOT NULL,active TEXT);
@@ -56,13 +57,19 @@ impl Checkpoint {
         // Keep the original wording after the model's paraphrase.
         let mut text = self.summary.clone();
         let mut seen = std::collections::HashSet::new();
-        let original = self.items.iter().find(|i| i.kind == "original_request");
+        let original = self.items.iter().find(|i| i.anchor());
         for item in &self.items {
             let quote = item.quote.trim();
             if (!self.summary.is_empty() && !item.protected()) || quote.is_empty()
-                || (item.kind != "original_request" && original.is_some_and(|o| o.id == item.id && o.quote.contains(quote)))
+                || (!item.anchor() && original.is_some_and(|o| o.id == item.id && o.quote.contains(quote)))
                 || !seen.insert(quote) { continue; }
             if !text.is_empty() { text.push('\n'); }
+            match item.kind.as_str() {
+                "closed_request" => text.push_str("[Closed task / Задача закрыта]\n"),
+                "revision" => text.push_str("[User correction / Поправка пользователя]\n"),
+                "result_quote" => text.push_str("[Prior assistant reply / Прошлый ответ]\n"),
+                _ => (),
+            }
             text.push_str(quote);
         }
         text
@@ -71,7 +78,7 @@ impl Checkpoint {
     /// Check the final text, including the extractive fallback, before advancing the cursor.
     pub(crate) fn retains_evidence(&self, reference: &str) -> bool {
         let lines: std::collections::HashSet<_> = reference.lines().collect();
-        let Some(goal) = self.items.iter().find(|i| i.kind == "original_request") else {
+        let Some(goal) = self.items.iter().find(|i| i.anchor()) else {
             return false;
         };
         reference.contains(goal.quote.trim()) && self.items.iter().filter(|i| i.protected()).all(|i| {
@@ -81,8 +88,11 @@ impl Checkpoint {
     }
 }
 impl Item {
+    fn anchor(&self) -> bool {
+        matches!(self.kind.as_str(), "original_request" | "closed_request")
+    }
     fn protected(&self) -> bool {
-        matches!(self.kind.as_str(), "original_request" | "constraint" | "exact_detail" | "recorded_tool_outcome")
+        self.anchor() || matches!(self.kind.as_str(), "revision" | "constraint" | "exact_detail" | "recorded_tool_outcome" | "result_quote")
     }
 }
 #[derive(Clone, Debug)]
@@ -111,7 +121,38 @@ pub(crate) struct Cut {
     pub partial: bool,
     pub source: String,
     pub limit: usize,
+    boundary: Option<(i64, bool)>,
 }
+
+// Compress exact repetitions only in the model input. Evidence and original
+// messages remain intact, and every row still has its own citation ID.
+#[derive(Default)]
+struct Repetitions(std::collections::HashMap<String, i64>);
+impl Repetitions {
+    fn encode(&mut self, entry: &Entry) -> String {
+        if entry.text.len() < 96 { return serde_json::to_string(&entry.text).unwrap(); }
+        let mut compressed = String::new();
+        let mut copied = 0;
+        let mut offset = 0;
+        for line in entry.text.split('\n') {
+            if line.len() >= 96 {
+                if let Some(id) = self.0.get(line) {
+                    compressed.push_str(&entry.text[copied..offset]);
+                    compressed.push_str(&format!("[repeated line from #{id}]"));
+                    copied = offset + line.len();
+                    offset = copied + 1;
+                    continue;
+                }
+                if self.0.len() < 256 { self.0.insert(line.to_owned(),entry.id); }
+            }
+            offset += line.len() + 1;
+        }
+        if copied == 0 { return serde_json::to_string(&entry.text).unwrap(); }
+        compressed.push_str(&entry.text[copied..]);
+        serde_json::to_string(&compressed).unwrap()
+    }
+}
+
 impl History {
     pub(crate) fn completed_operation(
         &self,
@@ -486,24 +527,48 @@ impl History {
                 + context::tokens(&source)
                 + 96,
         );
+        // A plan can be resumed only by the existing plan router. Here its task
+        // ID identifies the matching user turn, never a new command.
+        let plan: Option<(String, bool)> = self.db.query_row(
+            "SELECT task_id,completed FROM vera_plans WHERE session_id=?",
+            [session], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(err)?;
+        let mut boundary = None;
+        let mut repeats = Repetitions::default();
+        let mut raw_left = window.saturating_mul(8);
         // At most one quiet generation per manual press, bounded by the current model slot.
         let mut rows = Vec::new();
         let mut partial = false;
         self.visit_pairs(session, lo, last, true, window.saturating_mul(4) + 1, true, |p| {
-            let block = format!(
-                "#{} USER {}\n#{} ASSISTANT {}\n",
-                p.0.id,
-                serde_json::to_string(&p.0.text).unwrap(),
-                p.1.id,
-                serde_json::to_string(&p.1.text).unwrap()
-            );
-            let block=if p.1.receipts.is_empty(){block}else{format!("{block}Recorded action outcomes for #{}: {}\n",p.1.id,serde_json::to_string(&p.1.receipts).unwrap_or_default())};
-            let cost = context::tokens(&block) + 4;
-            if !p.0.complete || !p.1.complete || cost > work {
+            let size = p.0.text.len() + p.1.text.len();
+            if !p.0.complete || !p.1.complete || size > raw_left {
                 partial = true;
                 return false;
             }
+            let mut block = format!("#{} USER {}\n#{} ASSISTANT {}\n",
+                p.0.id, repeats.encode(&p.0), p.1.id, repeats.encode(&p.1));
+            if !p.1.receipts.is_empty() {
+                block.push_str(&format!("Recorded action outcomes for #{}: {}\n",p.1.id,serde_json::to_string(&p.1.receipts).unwrap()));
+            }
+            let cost = context::tokens(&block) + 4;
+            if cost > work {
+                partial = true;
+                return false;
+            }
+            raw_left -= size;
             work -= cost;
+            match change(&p.0.text) {
+                Change::Replace => boundary = Some((p.0.id, false)),
+                Change::Close => boundary = Some((p.0.id, true)),
+                Change::Other => {
+                    if let Some((_, done)) = plan.as_ref().filter(|(id,_)| Some(id) == p.0.task.as_ref()) {
+                        // A completed subtask must not retire an earlier session goal.
+                        if !done || (old.is_none() && rows.is_empty()) {
+                            boundary = Some((p.0.id, *done));
+                        }
+                    }
+                }
+                Change::Amend => (),
+            }
             source.push_str(&block);
             rows.push(p);
             true
@@ -516,6 +581,7 @@ impl History {
             return Ok(None);
         }
         Ok(Some(Cut {
+            boundary,
             scope,
             old,
             rows,
@@ -650,12 +716,15 @@ pub(crate) fn handoff(cut:&Cut,raw:&str)->String{
     let mut evidence=String::new();let mut important=Vec::new();
     if let Some(old)=&cut.old {
         evidence.push_str(&old.reference());evidence.push('\n');
-        if !old.summary.is_empty(){important.push(old.summary.as_str());}
-        for e in &old.items{evidence.push_str(&e.quote);evidence.push('\n');if e.kind=="constraint" {important.push(e.quote.as_str());}}
+        if cut.boundary.is_none() && !old.summary.is_empty(){important.push(old.summary.as_str());}
+        for e in &old.items{
+            if !e.protected() { evidence.push_str(&e.quote); evidence.push('\n'); }
+            if cut.boundary.is_none() && e.kind=="constraint" {important.push(e.quote.as_str());}
+        }
     }
     for Pair(u,a) in &cut.rows{
         evidence.push_str(&u.text);evidence.push('\n');evidence.push_str(&a.text);evidence.push('\n');
-        important.extend(constraint_quotes(&u.text));
+        if cut.boundary.is_none_or(|(id,_)|u.id>=id) { important.extend(constraint_quotes(&u.text)); }
         for receipt in &a.receipts{evidence.push_str(receipt);evidence.push('\n');}
     }
     // Refuse invented concrete identifiers/numbers and summaries omitting
@@ -741,7 +810,9 @@ pub(crate) fn validated(cut: &Cut, raw: &str) -> Result<Vec<Item>, String> {
     if chosen.is_empty() || chosen.len() > 128 {
         return Err("Empty or invalid summary".into());
     }
-    let mut out = cut.old.as_ref().map_or_else(Vec::new, |c| c.items.clone());
+    let mut out: Vec<_> = cut.old.iter().flat_map(|cp| cp.items.iter())
+        .filter(|item| item.protected() || cut.old.as_ref().is_some_and(|c| c.summary.is_empty()))
+        .cloned().collect();
     let mut newly_covered = false;
     for mut item in chosen {
         if !["goal", "constraint", "decision", "open", "fact"].contains(&item.kind.as_str())
@@ -796,7 +867,11 @@ pub(crate) fn validated(cut: &Cut, raw: &str) -> Result<Vec<Item>, String> {
         }
     }
     // Older checkpoints already carry user quotes. Upgrade the earliest one on the next cut.
-    if !out.iter().any(|i| i.kind == "original_request") {
+    if let Some((id, closed)) = cut.boundary {
+        out.retain(|i| i.id >= id || i.kind == "recorded_tool_outcome");
+        let u = &cut.rows.iter().find(|p| p.0.id == id).ok_or("Missing goal")?.0;
+        out.push(Item { id, kind:if closed {"closed_request"} else {"original_request"}.into(), quote:u.text.clone() });
+    } else if !out.iter().any(Item::anchor) {
         if let Some(first) = cut.old.as_ref().and_then(|cp| cp.items.iter()
             .filter(|i| matches!(i.kind.as_str(), "user_quote" | "goal" | "fact"))
             .min_by_key(|i| i.id)) {
@@ -807,19 +882,36 @@ pub(crate) fn validated(cut: &Cut, raw: &str) -> Result<Vec<Item>, String> {
     }
     let mut keys = std::collections::HashSet::new();
     for Pair(u, a) in &cut.rows {
-        let original = cut.old.is_none() && u.id == cut.rows[0].0.id;
+        for r in &a.receipts {
+            if keys.insert((a.id, r.as_str())) {
+                out.push(Item { id:a.id, kind:"recorded_tool_outcome".into(), quote:r.clone() });
+            }
+        }
+        if cut.boundary.is_some_and(|(id,_)| u.id < id) {continue;}
+        // A successful tool receipt proves execution, not the assistant's interpretation.
+        // Keep short replies containing identifiers clearly attributed, even in fallback mode.
+        if a.text.len() <= 768 && a.receipts.iter().any(|r| r.ends_with(": ok"))
+            && concrete_tokens(&a.text).any(|s| s.chars().any(char::is_alphabetic)) {
+            out.push(Item { id:a.id, kind:"result_quote".into(), quote:a.text.clone() });
+        }
+        let original = cut.boundary.map_or(cut.old.is_none() && u.id == cut.rows[0].0.id, |(id,_)| id==u.id);
+        if !original && change(&u.text)==Change::Amend {
+            out.push(Item {id:u.id, kind:"revision".into(), quote:u.text.clone()});
+            continue;
+        }
         let details = constraint_quotes(&u.text).map(|s| ("constraint", s))
             .chain(exact_details(&u.text).map(|s| ("exact_detail", s)));
         for (kind, quote) in details {
             if (original && kind == "exact_detail") || !keys.insert((u.id, quote)) { continue; }
             out.push(Item { id:u.id, kind:kind.into(), quote:quote.into() });
         }
-        for r in &a.receipts {
-            if keys.insert((a.id, r.as_str())) {
-                out.push(Item { id:a.id, kind:"recorded_tool_outcome".into(), quote:r.clone() });
-            }
-        }
     }
+    // A repeated source or receipt needs only one copy in the next checkpoint.
+    let mut seen = std::collections::HashSet::new();
+    // If a correction is reverted, its last occurrence determines precedence.
+    let keep: Vec<bool> = out.iter().rev().map(|item| seen.insert((&item.kind, &item.quote))).collect();
+    let mut keep = keep.into_iter().rev();
+    out.retain(|_| keep.next().unwrap());
     Ok(out)
 }
 
@@ -843,6 +935,31 @@ mod hot_path_tests {
             history.append_with_tools(&session,&task,Role::Assistant,&format!("Assistant synthetic response {n}"),&entries).unwrap();
         }
         (history,session,scope)
+    }
+
+    #[test]
+    fn revised_goal_and_repeated_lines_keep_original_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let (h,session,scope) = fixture(dir.path(),64,0);
+        let line = "sample data ".repeat(20);
+        for (i,text) in ["Old task only A", "New task: use B", "Correction: use C",
+            "Correction: use D", "Correction: use C", &line, &line].iter().enumerate() {
+            h.db.execute("UPDATE messages SET content=? WHERE id=?",params![text,2*i as i64+1]).unwrap();
+        }
+        let check = || {
+            let cut=h.cut(&session,scope.clone(),&ModelSettings::default(),8192).unwrap().unwrap();
+            assert_eq!(cut.source.matches(&line).count(),1);
+            assert_eq!(cut.rows[6].0.text,line);
+            validated(&cut,r#"{"sources":[1]}"#).unwrap()
+        };
+        let items=check();
+        assert_eq!(items.iter().find(|i|i.anchor()).unwrap().id,3);
+        assert_eq!(items.iter().filter(|i|i.kind=="revision").map(|i|i.id).collect::<Vec<_>>(),[7,9]);
+        assert!(!items.iter().any(|i|i.id==1));
+        h.db.execute("UPDATE messages SET content='Cancel task' WHERE id=9",[]).unwrap();
+        let items=check();
+        assert!(items.iter().any(|i|i.kind=="closed_request"));
+        assert!(!items.iter().any(|i|i.kind=="revision"));
     }
 
     #[test]

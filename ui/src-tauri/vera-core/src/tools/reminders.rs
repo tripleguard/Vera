@@ -118,15 +118,7 @@ static DELETE_AT: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(crate) fn interval(number: Option<&str>, unit: &str) -> Option<(i64, String)> {
-    let number = match number.unwrap_or("1").to_lowercase().as_str() {
-        "один" | "одну" | "a" | "an" | "one" => 1,
-        "два" | "две" | "two" => 2,
-        "три" | "three" => 3,
-        "четыре" | "four" => 4,
-        "пять" | "five" => 5, "six" => 6, "seven" => 7, "eight" => 8, "nine" => 9,
-        "десять" | "ten" => 10,
-        number => number.parse::<i64>().ok()?,
-    };
+    let number = super::cardinal(number.unwrap_or("1"))?;
     let unit = unit.to_lowercase();
     let multiplier = match unit.as_str() {
         "сек" | "секунда" | "секунду" | "секунды" | "секунд" | "s" | "sec" | "second" | "seconds" => 1,

@@ -331,6 +331,25 @@ fn count(k: &Kernel, session: &str) -> i64 {
         .unwrap()
 }
 #[test]
+fn strict_format_failure_is_local_and_does_not_replace_normal_streaming() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let fake = Fake::new();
+        let dir = tempfile::tempdir().unwrap();
+        let k = local(dir.path(), &fake);
+        let sid = create(&k);
+        for (i,prompt) in ["Верни только JSON с полями: id, name.", "Напиши короткое приветствие"].iter().enumerate() {
+            turn(&k,req(&sid,&format!("format-{i}"),prompt,Some(dir.path()))).await.unwrap();
+            assert_eq!(fake.payloads.lock().unwrap().len(),i+1);
+            let saved: String = k.inner.lock().unwrap().history.db.query_row(
+                "SELECT content FROM messages WHERE session_id=? AND role='assistant' ORDER BY id DESC LIMIT 1",
+                [&sid], |r|r.get(0)).unwrap();
+            if i == 0 { assert!(saved.contains("формат"),"{saved}"); }
+            else { assert_eq!(saved,"Synthetic answer."); }
+        }
+    })
+}
+
+#[test]
 fn forty_eight_turns_two_verified_checkpoints_and_restart_use_real_http_payloads() {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

@@ -108,6 +108,7 @@ fn edit(
         args,
         false,
         false,
+        None,
         &AtomicBool::new(false),
         |path, before, after| {
             rewind::record_file(

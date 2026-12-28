@@ -60,7 +60,8 @@ pub(super) fn compile(text: &str, fresh: bool) -> Option<Vec<Stage>> {
     });
     static ACTION: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-        r"(?ix)(?:^(?:(?:в\s+проекте|in\s+the\s+project|пожалуйста|please)\s+)?|[,;.!\n]\s*|\s+(?:и|затем|потом|and|then)\s+)(?:(?:и|а|затем|потом|and|then)\s+)*
+        r"(?ix)(?:^|[,;.!\n]\s*|\s+(?:и|затем|потом|and|then)\s+)(?:(?:и|а|затем|потом|and|then)\s+)*
+        (?:(?:в\s+проекте|in\s+the\s+project|пожалуйста|please)\s+)?
         (?:(?:перейди\s+в|go\s+to|enter)\s+(?:(?:папку|каталог|folder)\s+)?(?P<cwd>[\w/-]+)
         |(?P<read>прочитай|прочти|read)\s+
         |(?P<edit>измени|исправь|обнови|почини|edit|fix|update|modify)\s+
@@ -161,6 +162,19 @@ pub(super) fn compile(text: &str, fresh: bool) -> Option<Vec<Stage>> {
             .chain(outputs.into_iter().map(Stage::Output))
             .collect(),
     )
+}
+
+#[test]
+fn project_qualifiers_apply_to_each_clause() {
+    for text in [
+        "Нужны данные. В проекте прочитай src/a.toml, src/b.toml. Создай out.toml.",
+        "Check configuration. In the project read src/a.toml and src/b.toml, then create out.toml.",
+    ] {
+        assert_eq!(compile(text,false).unwrap(),[
+            Stage::File("src/a.toml".into()),Stage::File("src/b.toml".into()),Stage::Output("out.toml".into())
+        ]);
+    }
+    assert!(compile("Example: in the project read x.txt and create y.txt",false).is_none());
 }
 
 fn push(paths: &mut Vec<String>, path: &str) {

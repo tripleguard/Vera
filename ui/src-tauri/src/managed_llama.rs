@@ -1,3 +1,4 @@
+mod adaptive;
 mod fit;
 use crate::backend::Job;
 use std::{
@@ -78,6 +79,9 @@ pub struct ManagedLlama {
     executable: PathBuf,
     cuda: Option<PathBuf>,
     engine: Mutex<Engine>,
+    automatic: bool,
+    alternative: AtomicBool,
+    adaptive: Mutex<Option<adaptive::Profile>>,
     weights: PathBuf,
     projector: Option<PathBuf>,
     vision_active: std::sync::atomic::AtomicBool,
@@ -137,7 +141,8 @@ impl ManagedLlama {
             "auto" | "" | "vulkan" => Engine::Vulkan,
             _ => Engine::Custom,
         };
-        let cuda = if engine == Engine::Cuda {
+        let automatic = matches!(settings.device.as_str(), "auto" | "");
+        let cuda = if automatic || engine == Engine::Cuda {
             crate::runtime_install::executable(&crate::runtime_install::cuda_profile(profile))
                 .ok()
                 .flatten()
@@ -199,6 +204,9 @@ impl ManagedLlama {
             executable,
             cuda,
             engine: Mutex::new(engine),
+            automatic,
+            alternative: AtomicBool::new(false),
+            adaptive: Mutex::new(None),
             weights,
             vision_active: std::sync::atomic::AtomicBool::new(projector.is_some()),
             projector,
@@ -228,6 +236,19 @@ impl ManagedLlama {
         let mut owned = self.owned.lock().unwrap();
         let mut devices = None;
         vera_core::perf::mark("probe_start", 0, None);
+        let probe = |exe:&Path| crate::runtime_install::devices(exe, std::time::Duration::from_secs(5));
+        let mut vulkan = None;
+        if self.automatic && self.cuda.is_some() {
+            vulkan = probe(&self.executable);
+            if let Some(list) = vulkan.as_deref().filter(|s| crate::runtime_install::has_device(s, "Vulkan")) {
+                let profile = adaptive::Profile::new(self,list);
+                *self.engine.lock().unwrap() = profile.as_ref().map_or(Engine::Vulkan, adaptive::Profile::choose);
+                *self.adaptive.lock().unwrap() = profile;
+                self.alternative.store(true,Ordering::Release);
+            } else {
+                *self.engine.lock().unwrap() = Engine::Cuda;
+            }
+        }
         loop {
             let engine = *self.engine.lock().unwrap();
             let kind = match engine {
@@ -239,15 +260,16 @@ impl ManagedLlama {
                 Engine::Vulkan => "Vulkan",
                 _ => break,
             };
-            devices =
-                crate::runtime_install::devices(self.exe(), std::time::Duration::from_secs(5));
+            devices = if engine == Engine::Vulkan {
+                vulkan.take().or_else(|| probe(self.exe()))
+            } else { probe(self.exe()) };
             if devices
                 .as_deref()
                 .is_some_and(|s| crate::runtime_install::has_device(s, kind))
             {
                 break;
             }
-            *self.engine.lock().unwrap() = engine.fallback().unwrap();
+            self.fallback();
             devices = None;
         }
         vera_core::perf::mark("probe_end", 0, None);
@@ -319,7 +341,15 @@ impl ManagedLlama {
 
     fn fallback(&self) -> bool {
         let mut engine = self.engine.lock().unwrap();
-        if let Some(next) = engine.fallback() {
+        let next = if self.automatic && matches!(*engine, Engine::Cuda | Engine::Vulkan) {
+            if let Some(profile)=self.adaptive.lock().unwrap().as_ref() {
+                profile.record(*engine,None);
+            }
+            if self.alternative.swap(false,Ordering::AcqRel) {
+                Some(if *engine==Engine::Vulkan {Engine::Cuda} else {Engine::Vulkan})
+            } else {Some(Engine::Cpu)}
+        } else {engine.fallback()};
+        if let Some(next) = next {
             *engine = next;
             *self.context_fallback_key.lock().unwrap()=None;
             true
@@ -374,13 +404,22 @@ impl ManagedLlama {
         let log = File::create(logs.join("llama-server.rust.log")).map_err(crate::err)?;
 
         let mut args = self.args.clone();
+        let engine = *self.engine.lock().unwrap();
+        let measurement = self.adaptive.lock().unwrap().clone()
+            .filter(|_| matches!(engine,Engine::Cuda|Engine::Vulkan))
+            .map(|p| (p,engine));
 
         let mut set = |flag: &str, value: String| {
             if let Some(i) = args.iter().position(|a| a == flag) {
                 args[i + 1] = value;
             }
         };
-        let cpu = *self.engine.lock().unwrap() == Engine::Cpu;
+        let cpu = engine == Engine::Cpu;
+        let auto_fit = !cpu && layers.is_none()
+            && self.args.windows(2).any(|p| p == ["--n-gpu-layers", "auto"]);
+        if measurement.is_some() || (auto_fit && self.projector.is_none()) {
+            set("--log-verbosity", "4".into());
+        }
         // A backend fallback may remove GPU capacity before the first successful
         // launch. Never *increase* the slot on restart-after-crash or during a turn.
         if cpu && self.auto_context && !self.startup_verified.load(Ordering::Acquire) {
@@ -399,13 +438,7 @@ impl ManagedLlama {
         } else if let Some(count) = layers {
             set("--n-gpu-layers", count.to_string());
             set("--fit", "off".into());
-        } else if self.args
-                .windows(2)
-                .any(|p| p == ["--n-gpu-layers", "auto"])
-        {
-            if self.projector.is_none() {
-                set("--log-verbosity", "4".into());
-            }
+        } else if auto_fit {
             budget.apply(&mut args);
         }
         // Keep CPU prefill interruptible, including automatic fallback from a GPU.
@@ -455,7 +488,7 @@ impl ManagedLlama {
         };
         std::thread::Builder::new()
             .name("vera-llama-log".into())
-            .spawn(move || bounded_log(stderr, log))
+            .spawn(move || bounded_log(stderr, log, measurement))
             .map_err(crate::err)?;
         Ok(process)
     }
@@ -599,13 +632,20 @@ fn auto_context_probe_and_failure_classification() {
     assert!(!startup_memory_error("unsupported model architecture"));
 }
 
-fn bounded_log(mut input: impl Read, log: File) {
+fn bounded_log(mut input: impl Read, log: File, mut measurement: Option<(adaptive::Profile,Engine)>) {
+    let mut timings=adaptive::Timings::default();
     let mut buffer = [0; 8192];
     let mut log = io::BufWriter::new(log);
     let mut remaining = MAX_LOG_BYTES;
     while let Ok(count) = input.read(&mut buffer) {
         if count == 0 {
             break;
+        }
+        if let Some((profile,engine))=&measurement {
+            if let Some(sample)=timings.feed(&buffer[..count]) {
+                profile.record(*engine,Some(sample));
+                measurement=None;
+            }
         }
         let count = count.min(remaining);
         if count > 0 {

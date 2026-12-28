@@ -492,6 +492,22 @@ impl ToolPlan {
     }
 }
 
+pub(crate) fn cardinal(number: &str) -> Option<i64> {
+    Some(match number.to_lowercase().as_str() {
+        "один" | "одну" | "одна" | "a" | "an" | "one" => 1,
+        "два" | "две" | "two" => 2,
+        "три" | "three" => 3,
+        "четыре" | "four" => 4,
+        "пять" | "five" => 5,
+        "шесть" | "six" => 6,
+        "семь" | "seven" => 7,
+        "восемь" | "eight" => 8,
+        "девять" | "nine" => 9,
+        "десять" | "ten" => 10,
+        number => number.parse().ok()?,
+    })
+}
+
 pub(crate) fn words_outside_quotes(text: &str) -> Vec<String> {
     let mut visible = String::new();
     let mut closing = None;

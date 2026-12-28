@@ -13,6 +13,7 @@ mod rewind;
 #[cfg(test)] mod context_tests;
 #[cfg(all(test,windows))] mod rewind_tests;
 mod compaction;
+mod requirements;
 mod plan;
 mod language;
 mod native_text;
@@ -2327,6 +2328,13 @@ impl Kernel {
             || plan.permits(Tool::ExecShell)
             || plan.permits(Tool::Terminal);
         let mixed = !coding && durable.as_ref().is_some_and(|p| p.stages.len() > 2);
+        let file_format = if plan.permits(Tool::Write) {
+            requirements::Format::file(user_text).or_else(|| {
+                let single = durable.as_ref().is_some_and(|p| p.stages.iter()
+                    .filter(|s| matches!(s,plan::Stage::Output(_))).count()==1);
+                single.then(|| requirements::Format::table(user_text)).flatten()
+            }).map(Arc::new)
+        } else { None };
         if let Some(skill) = &input.skill {
             plan.restrict(skill.allowed_tools());
         }
@@ -2734,7 +2742,7 @@ impl Kernel {
                 used += 1;
                 groups.push(ToolGroup {
                     calls: vec![call],
-                    results: vec![b.observe(&result, 1, false)],
+                    results: vec![b.observe(result, 1, false)],
                 });
                 b.fit(&mut groups);
             }
@@ -3534,6 +3542,7 @@ impl Kernel {
                     let id = input.session_id.clone();
                     let profile=self.profile_dir.clone();let epoch=input.view.epoch.clone();let source=input.message_id;let task=input.task_id.clone();
                     let repair = auto_site.patch();
+                    let format = file_format.clone();
                     let (result, updated) = tokio::task::spawn_blocking(move || {
                         if tool == Tool::ExecShell {
                             (tools::shell::run_explicit(args, &root, &stop), writes)
@@ -3543,6 +3552,7 @@ impl Kernel {
                                 args,
                                 tool == Tool::Mkdir,
                                 repair,
+                                format.as_deref(),
                                 &stop,
                                 |path, before, after| {
                                     writes.record(path, &after);
@@ -3807,6 +3817,10 @@ impl Kernel {
                 });
                 seen.push((identity.0,identity.1,result.outcome=="ok"));
                 self.tool_finish(call, &result)?;
+                if result.error_code == Some("output_format") {
+                    return self.delta(input.language.pick(&result.message,
+                        "File not written. Its contents did not match the requested format."));
+                }
                 if tool == Tool::Workbook {
                     let (req, _) = spreadsheet.as_ref().ok_or(StreamError::UnsupportedTool)?;
                     if spreadsheet_retry.is_none() && identity_args_for_retry.as_ref().is_some_and(|args| tools::excel::retryable(req, args, user_text, &result)) {
@@ -3895,23 +3909,23 @@ impl Kernel {
                     if result.outcome != "ok" && !work::recoverable(&result, coding) {
                         return self.delta(&result.message);
                     }
-                    let mut observation = b.observe(&result, used, source_read);
+                    let mut observation = b.observe(result, used, source_read);
                     if auto_site.patch() {
                         b.remind(&mut observation,"Исправь ошибку. В project_write передай path, old (минимальный уникальный фрагмент) и content (только замена). Не переписывай весь файл. После записи браузер проверит сам.");
                     }
                     results.push(observation);
                 } else {
-                    summaries.push(result.message.clone());
                     if result.outcome == "error" {
+                        summaries.push(result.message);
                         return self.delta(&summaries.join("\n"));
                     }
                     results.push(result.protocol());
+                    summaries.push(result.message);
                 }
             }
             let group = ToolGroup { calls, results };
             if let Some(b) = &mut budget {
-                groups.push(group);
-                b.fit(&mut groups);
+                b.push(&mut groups, group);
                 continue;
             }
             // Number/size of individual tool responses remain safety-bounded. The

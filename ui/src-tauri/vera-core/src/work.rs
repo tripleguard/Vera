@@ -92,7 +92,7 @@ impl Budget {
         self.start.elapsed() >= Duration::from_secs(30 * 60)
     }
 
-    pub fn observe(&mut self, result: &ToolResult, used: usize, source_read: bool) -> String {
+    pub fn observe(&mut self, result: ToolResult, used: usize, source_read: bool) -> String {
         self.stalls = if result.outcome == "ok" {
             0
         } else {
@@ -101,17 +101,17 @@ impl Budget {
         // Models can copy the entire observation into a replacement. Keep
         // successful editable text free of status, step and exit-code labels.
         if source_read && result.outcome == "ok" {
-            if let Some(source) = result.message.strip_prefix("exit=0\n") {
-                return source.to_owned();
+            const PREFIX: &str = "exit=0\n";
+            if result.message.starts_with(PREFIX) {
+                let mut text = result.message;
+                text.drain(..PREFIX.len());
+                return text;
             }
         }
         let left = self.steps.saturating_sub(used);
         let status = result.error_code.unwrap_or(result.outcome);
-        let mut text = format!(
-            "[{status}, шаг {used}/{limit}]\n{}",
-            result.message,
-            limit = self.steps
-        );
+        let mut text = result.message;
+        text.insert_str(0, &format!("[{status}, шаг {used}/{}]\n", self.steps));
         if left == 0 || self.expired() || self.stalls >= 3 {
             text.push_str("\nЛимит работы. Подведи итог по фактам и укажи, что осталось.");
         }
@@ -179,6 +179,25 @@ impl Budget {
         shorten(result, limit);
     }
 
+    // Only collapse byte-identical repeat reads, never different revisions or
+    // partial excerpts. Keep every call/result ID and the newest body intact.
+    pub fn push(&mut self, groups: &mut Vec<ToolGroup>, group: ToolGroup) {
+        for (call, body) in group.calls.iter().zip(&group.results) {
+            if body.len() < 256 || !self.reads.iter().any(|r| r.id == call.id && r.refreshed && !r.shortened) {
+                continue;
+            }
+            for old in groups.iter_mut().rev() {
+                for (prior, result) in old.calls.iter().zip(&mut old.results) {
+                    if prior.function == call.function && result == body {
+                        *result = "[Повторное чтение ниже. Содержимое совпадает.]".into();
+                    }
+                }
+            }
+        }
+        groups.push(group);
+        self.fit(groups);
+    }
+
     pub fn fit(&mut self, groups: &mut Vec<ToolGroup>) {
         self.fit_in(groups, self.bytes / 2);
     }
@@ -188,30 +207,28 @@ impl Budget {
         // bytes remains a conservative extraction hint for individual tools.
         let cost=|g:&ToolGroup|g.messages().map(|message|{let (t,image)=message.cost();t+image}).sum::<usize>();
         let mut total = groups.iter().map(cost).sum::<usize>();
-        if total <= cap {
-            return;
-        }
-        // Keep the tool ID, path and receipt. Large source bodies are available via cat/sed.
-        for group in groups.iter_mut() {
+        // Avoid retaining large write payloads across every subsequent step.
+        // Leave the newest exchange intact while it still fits.
+        let older = groups.len().saturating_sub(1);
+        for (index, group) in groups.iter_mut().enumerate() {
             for call in &mut group.calls {
                 if call.function.name != "project_write" || call.function.arguments.len() < 768 {
                     continue;
                 }
-                let Ok(args) = serde_json::from_str::<serde_json::Value>(&call.function.arguments)
-                else {
+                if total <= cap && (index == older || call.function.arguments.len() < 4096) {
                     continue;
-                };
-                let compact=serde_json::json!({"path":args["path"],"content":"[Код сокращён. При необходимости прочитай файл.]" }).to_string();
+                }
+                #[derive(serde::Deserialize)]
+                struct Destination { path: String }
+                let Ok(args) = serde_json::from_str::<Destination>(&call.function.arguments) else { continue };
+                let compact=serde_json::json!({"path":args.path,"content":"[Код сокращён. При необходимости прочитай файл.]" }).to_string();
                 if compact.len() < call.function.arguments.len() {
                     total=total.saturating_sub(crate::context::tokens(&call.function.arguments)).saturating_add(crate::context::tokens(&compact));
                     call.function.arguments = compact;
                 }
-                if total <= cap {
-                    return;
-                }
             }
         }
-        let older = groups.len().saturating_sub(1);
+        if total <= cap { return; }
         for group in &mut groups[..older] {
             for (call, result) in group.calls.iter().zip(&mut group.results) {
                 let before=crate::context::tokens(result);
@@ -259,6 +276,7 @@ fn shorten(s: &mut String, n: usize) {
         tail += 1
     }
     s.replace_range(head..tail, "\n[…]\n");
+    if s.capacity() > 2 * n { s.shrink_to_fit(); }
 }
 
 /// Re-reading a successful, scoped observation is safe and can reveal a
@@ -302,6 +320,52 @@ fn retryable(result: &ToolResult) -> bool {
 mod tests {
     use super::*;
     use crate::{FunctionCall, ToolCall};
+    #[test]
+    fn repeated_reads_release_storage_and_preserve_different_versions() {
+        let mut b = Budget::new(&ModelSettings::default(), "", &[]);
+        b.bytes = 200_000;
+        let mut groups = vec![];
+        for (id, value) in [("first","a"),("changed","b"),("repeat","b")] {
+            b.record_read(id,"source.rs",false);
+            b.push(&mut groups,ToolGroup {
+                calls:vec![ToolCall {id:id.into(),kind:"function",function:FunctionCall {
+                    name:"shell".into(),arguments:r#"{"command":"cat source.rs"}"#.into()
+                }}],
+                results:vec![value.repeat(16384)]
+            });
+        }
+        assert_eq!(groups[0].results[0],"a".repeat(16384));
+        assert!(groups[1].results[0].capacity()<256);
+        assert_eq!(groups[2].results[0],"b".repeat(16384));
+        assert_eq!(groups[1].calls[0].id,"changed");
+        let mut large="я".repeat(32768);
+        shorten(&mut large,240);
+        assert!(large.capacity()<=240);
+        assert!(large.starts_with('я') && large.ends_with('я'));
+    }
+
+    #[test]
+    fn large_writes_release_payload_after_next_exchange() {
+        let mut b = Budget::new(&ModelSettings::default(), "", &[]);
+        b.bytes = 200_000;
+        let mut groups = vec![];
+        for id in ["one","two"] {
+            let args = serde_json::json!({"path":format!("{id}.txt"),"content":"x".repeat(16384)}).to_string();
+            b.push(&mut groups, ToolGroup {
+                calls:vec![ToolCall {id:id.into(),kind:"function",function:FunctionCall {
+                    name:"project_write".into(),arguments:args
+                }}],
+                results:vec!["ok".into()],
+            });
+        }
+        let old=&groups[0].calls[0].function.arguments;
+        let new=&groups[1].calls[0].function.arguments;
+        assert!(old.capacity()<512 && old.contains("one.txt"));
+        assert!(new.len()>16384);
+        assert!(crate::context::tokens(old)<128);
+        assert_eq!(groups[0].results,["ok"]);
+    }
+
     #[test]
     fn bounded_evidence_preserves_complete_exchanges() {
         let mut b = Budget::new(&ModelSettings::default(), "", &[]);
@@ -442,15 +506,15 @@ mod tests {
     #[test]
     fn consecutive_failures_and_time_are_independent_limits() {
         let mut b = Budget::new(&ModelSettings::default(), "", &[]);
-        let err = ToolResult::error("file_missing", "x");
+        let err = || ToolResult::error("file_missing", "x");
         for i in 1..=2 {
-            b.observe(&err, i, false);
+            b.observe(err(), i, false);
         }
-        assert_eq!(b.observe(&ToolResult::ok("exit=0\ncode".into()), 3, true), "code");
-        b.observe(&err, 4, false);
+        assert_eq!(b.observe(ToolResult::ok("exit=0\ncode".into()), 3, true), "code");
+        b.observe(err(), 4, false);
         assert!(!b.finish(4));
-        b.observe(&err, 5, false);
-        b.observe(&err, 6, false);
+        b.observe(err(), 5, false);
+        b.observe(err(), 6, false);
         assert!(b.finish(6));
         b.start -= Duration::from_secs(1801);
         assert!(b.expired());

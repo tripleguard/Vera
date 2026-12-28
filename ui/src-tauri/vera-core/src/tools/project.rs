@@ -46,6 +46,12 @@ mod tests {
             let i = intent(text, false).unwrap();
             assert!(i.write && !i.preview && !i.auto_preview && !i.run);
         }
+        let files = intent("В проекте создай список без пробелов и без кавычек.", false).unwrap();
+        assert!(files.write && !files.run && !files.preview && !files.auto_preview);
+        for text in ["В проекте не создай файл без комментариев",
+            "В проекте создай список без пробелов и без разрешения", "In the project do not write files without headers"] {
+            assert!(intent(text, false).is_none());
+        }
         let launch = intent("Запусти сайт в браузере", false).unwrap();
         assert!(launch.preview && !launch.run && !launch.write);
         let ps = intent("Выполни тесты проекта в PowerShell", false).unwrap();
@@ -276,7 +282,19 @@ pub(crate) fn intent(text: &str, recent: bool) -> Option<Intent> {
                     "запуска" | "выполнения" | "открытия" | "проверки" | "предпросмотра"
                 ))
     });
-    let blocked = is(&["не", "without", "not", "без"])
+    // A negative output modifier can restrict the representation of a file.
+    // It must never relax a prohibition on an action or enable execution.
+    let format_only = project && action && is(&["без", "without"])
+        && !is(&["не","not"])
+        && w.iter().enumerate().all(|(i,word)| match word.as_str() {
+            "без" | "without" => w.get(i+1).is_some_and(|s| matches!(s.as_str(),
+                "заголовка" | "заголовков" | "префикса" | "суффикса" | "кавычек" |
+                "пробелов" | "отступов" | "комментариев" | "разметки" | "пояснений" |
+                "headers" | "prefixes" | "suffixes" | "quotes" | "spaces" | "indentation" |
+                "comments" | "markup" | "explanations")),
+            _ => true,
+        });
+    let blocked = !format_only && is(&["не", "without", "not", "без"])
         && !(no_launch
             && w.iter()
                 .filter(|x| matches!(x.as_str(), "не" | "без"))
@@ -328,7 +346,7 @@ pub(crate) fn intent(text: &str, recent: bool) -> Option<Intent> {
                     "исправ",
                     "измени",
                 ]));
-    if no_launch {
+    if no_launch || format_only {
         return write.then_some(Intent {
             write,
             ..Default::default()
@@ -465,7 +483,7 @@ struct Change {
 }
 #[cfg(test)]
 fn change(root: &Path, args: serde_json::Value, dir: bool, stop: &AtomicBool) -> ToolResult {
-    record_change(root, args, dir, false, stop, |_, _, _| {})
+    record_change(root, args, dir, false, None, stop, |_, _, _| {})
 }
 // Small models sometimes return an entire corrected source file for one matched
 // fragment. Only strip context if both unchanged sides are present verbatim.
@@ -510,6 +528,7 @@ pub(crate) fn record_change(
     args: serde_json::Value,
     dir: bool,
     repair: bool,
+    format: Option<&crate::requirements::Format>,
     stop: &AtomicBool,
     record: impl FnOnce(&str, Option<String>, String),
 ) -> ToolResult {
@@ -596,7 +615,7 @@ pub(crate) fn record_change(
     } else {
         read()
     };
-    let data = if let Some(s) = &existing {
+    let mut data = if let Some(s) = &existing {
         let crlf = s.contains("\r\n");
         let normalize = |v: &str| {
             if crlf {
@@ -651,6 +670,9 @@ pub(crate) fn record_change(
             "Не удалось записать файл. Проверьте права доступа.",
         )
     };
+    if format.is_some_and(|spec| !spec.prepare_file(&mut data, existing.is_none())) {
+        return ToolResult::error("output_format", "Файл не записан. Содержимое не соответствует заданному формату.");
+    }
     let Ok(mut temp) = tempfile::NamedTempFile::new_in(target) else {
         return failed();
     };

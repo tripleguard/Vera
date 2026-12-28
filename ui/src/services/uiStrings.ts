@@ -24,7 +24,7 @@ export const english: Readonly<Record<string, string>> = {
   "Projector на CPU": "Projector on CPU",
   "Projector на GPU": "Projector on GPU",
   "Vera готова принимать текстовые запросы": "Vera is ready for text requests",
-  "Vulkan, при недоступности — процессор": "Vulkan with CPU fallback",
+  "CUDA или Vulkan по скорости, при сбое — процессор": "CUDA or Vulkan based on speed, with CPU fallback",
   "auto или полный путь к совместимому .gguf": "auto or a full path to a compatible .gguf",
   "auto — автовыбор, none — только CPU. Имя GPU берётся из списка llama-server --list-devices.": "auto selects automatically; none uses only the CPU. Find your GPU name with llama-server --list-devices.",
   "llama.cpp {0} подготовлен к следующему запуску": "llama.cpp {0} is ready for the next launch",

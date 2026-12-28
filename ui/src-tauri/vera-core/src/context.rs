@@ -649,6 +649,16 @@ impl Kernel {
         self.record_context(input, step, report.clone());
         let mut generation_settings = settings.clone();
         generation_settings.max_tokens = report.answer_reserve.saturating_sub(settings.thinking_level.tokens());
+        // Strict text contracts need the complete answer. All other replies keep streaming.
+        let format = matches!(phase,"chat"|"chat-tools"|"agent-final"|"workspace"|"research")
+            .then(|| crate::requirements::Format::answer(input)).flatten();
+        let mut draft = String::new();
+        let mut output = |s: &str| {
+            if format.is_none() { return emit(s); }
+            if draft.len() + s.len() > crate::MAX_OUTPUT_BYTES { return Err(StreamError::TooLarge); }
+            draft.push_str(s);
+            Ok(())
+        };
         let mut published = false;
         let result = self
             .provider
@@ -661,7 +671,7 @@ impl Kernel {
                 |s| thought(s),
                 |s| {
                     published = true;
-                    emit(s)
+                    output(s)
                 },
             )
             .await;
@@ -720,15 +730,11 @@ impl Kernel {
                     choice,
                     None,
                     &mut thought,
-                    &mut emit,
+                    &mut output,
                 )
                 .await?;
-            if let Some(n) = usage {
-                next.input_tokens = n;
-                next.source = "usage";
-                self.record_context(input, step, next)
-            }
-            return Ok(calls);
+            report = next;
+            (calls, usage)
         } else {
             result?
         };
@@ -736,6 +742,13 @@ impl Kernel {
             report.input_tokens = count;
             report.source = "usage";
             self.record_context(input, step, report)
+        }
+        if let Some(spec) = format.filter(|_| calls.is_empty() && !draft.trim().is_empty()) {
+            match spec.check(&draft) {
+                Some(checked) => emit(&checked)?,
+                None => emit(input.language.pick("Не удалось подтвердить запрошенный формат ответа.",
+                    "I couldn't verify the requested response format."))?,
+            }
         }
         Ok(calls)
     }

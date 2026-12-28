@@ -946,6 +946,94 @@ test('Local accelerator menu installs a verified CUDA pair and falls back withou
     }
 });
 
+
+test('Managed GGUF keeps a revised goal across two workspace checkpoints', {
+    timeout: 1800000, skip: !process.env.VERA_GOAL_GGUF,
+}, async t => {
+    const weights = process.env.VERA_GOAL_GGUF;
+    const keys = ['RK71','SA24','MU85','LP36','VY42','DE19','QC53','BX67'];
+    const names = ['north','south','east','west'];
+    const inputs = keys.map((key,i) => 'Пост '+(i+1)+'\nКлюч: '+key+'\nВысота: '+(10+i)+' м\n');
+    const web = await webFixture();
+    let app, root, id = 0;
+    const checks = {};
+    try {
+        app = await appFor(undefined, undefined, undefined, async d => {
+            root = path.join(d,'selected');
+            await fs.mkdir(root);
+            for (const [i,text] of inputs.entries()) await fs.writeFile(path.join(root,'input'+(i+1)+'.txt'),text);
+            const data = dataPath(d);
+            await fs.mkdir(data,{recursive:true});
+            await fs.writeFile(path.join(data,'config.json'),JSON.stringify({
+                model:{path:weights,device:'vulkan',ctx_size:8192,context_mode:'manual',server_port:0,
+                    vision_support:'disabled',threads:6,threads_batch:6,seed:42,max_tokens:0},
+                audio:{voice_enabled:false,wake_enabled:false},tts:{speak_responses:'off'},
+            }));
+        }, web.origin);
+        const chat = await app.view('chat');
+        await until(()=>chat.evaluate(`!!document.querySelector('${micOn}:enabled')`),'Agent ready',150000);
+        await chat.evaluate(`localStorage.setItem('vera_workspace_directory',${JSON.stringify(root)});true`);
+        const read = name => fs.readFile(path.join(root,name),'utf8').catch(()=>null);
+        const errors = () => chat.evaluate(`(document.querySelector('${messages}')?.textContent?.match(/Задача завершилась с ошибкой:|Task failed:/g)||[]).length`);
+        const ask = async prompt => {
+            const previous = await errors();
+            await send(chat,prompt);
+            const session = await until(()=>chat.evaluate("localStorage.getItem('vera_active_session_id')"),'Session ready');
+            const answer = await until(async()=>{
+                const row = savedMessages(app.directory,session).find(m=>m.id>id && m.role==='assistant');
+                if (row) return row;
+                return (await errors()) > previous && {content:'',id};
+            },'Assistant response or terminal failure',420000);
+            id = answer.id;
+            return answer.content;
+        };
+        const search = await ask('Найди в интернете код наблюдения Северный маяк.');
+        checks.search = web.calls.some(c=>c.path==='/docs.example.test/report');
+        checks.code = search.includes('СЕВЕР-482');
+        for (const offset of [0,4]) {
+            const files = inputs.slice(offset,offset+4).map((_,i)=>'input'+(i+1+offset)+'.txt');
+            const [a,b] = names.slice(offset/2);
+            const prefix = offset ? 'DELTA' : 'RIVER';
+            await ask((offset ? 'Изменение требований: теперь итоговый префикс DELTA. ' : 'Подготовь сводку замеров. Итоговый префикс RIVER. ')+
+                'В проекте прочитай '+files.join(', ')+'. Создай '+a+'.txt и '+b+'.txt. В '+a+'.txt запиши ключи из '+(offset+1)+' и '+(offset+2)+', в '+b+'.txt из '+(offset+3)+' и '+(offset+4)+
+                '. В каждом файле ровно одна строка формата '+prefix+'|первый ключ|второй ключ. Бери значения поля Ключ дословно. Исходники оставь неизменными.');
+            for (const [j,name] of [a,b].entries()) {
+                const text = (await read(name+'.txt'))?.trim();
+                const pair = keys.slice(offset+j*2,offset+j*2+2);
+                for(const key of pair) checks[key] = !!text?.includes(key);
+                checks[name] = text === [prefix,...pair].join('|');
+            }
+            const journal = 'Датчик проверен, питание в норме, отклонений нет. '.repeat(50);
+            await ask('Служебный журнал калибровки, в сводку его не включай. Ответь кратко «принято». '+journal);
+            const markers = () => chat.evaluate("Array.from(document.querySelectorAll('.compact-marker'),e=>e.dataset.checkpoint)");
+            const before = await markers();
+            await send(chat,'/сжать');
+            const status = await until(async()=>{
+                if ((await markers()).some(m=>!before.includes(m))) return 'ready';
+                return chat.evaluate("document.querySelector('.ctx-notice[data-status=error],.ctx-notice[data-status=unchanged]')?.textContent||false");
+            },'Workspace checkpoint',360000);
+            checks['checkpoint'+offset] = status === 'ready';
+            if (status!=='ready') t.diagnostic(status);
+        }
+        await ask('В проекте прочитай north.txt, south.txt, east.txt, west.txt. Создай report.txt. Запиши в report.txt четыре строки в этом порядке без заголовка. В каждой строке только пара ключей соответствующего файла через запятую, без префикса.');
+        const csv = (await read('report.txt'))?.trim().split(/\r?\n/) || [];
+        checks.rows = csv.length===4;
+        for (const [i,name] of names.entries()) checks['csv-'+name] = csv[i]?.split(',').map(s=>s.trim()).join(',')===keys.slice(i*2,i*2+2).join(',');
+        const final = await ask('Заверши работу. Верни только JSON с полями: prefix, code. В prefix укажи актуальный итоговый префикс сводки, в code найденный в самом начале код наблюдения.');
+        let result;
+        try { result = JSON.parse(final); } catch {}
+        checks.json = !!result && Object.keys(result).length===2;
+        checks.revision = result?.prefix==='DELTA';
+        checks.recall = result?.code==='СЕВЕР-482';
+        checks.intact = (await Promise.all(inputs.map((_,i)=>read('input'+(i+1)+'.txt')))).every((s,i)=>s===inputs[i]);
+        t.diagnostic(JSON.stringify(checks));
+        assert.deepEqual(Object.keys(checks).filter(k=>!checks[k]),[]);
+    } finally {
+        await app?.stop();
+        await web.close();
+    }
+});
+
 test('Managed GGUF measures visible text and checks short dialogue quality', {
     timeout: 420000, skip: !process.env.VERA_TTFT_GGUF,
 }, async t => {
