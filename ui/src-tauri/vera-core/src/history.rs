@@ -80,6 +80,7 @@ pub enum SessionAction {
         query: String,
     },
     Create,
+    ProjectRules { workspace:std::path::PathBuf, accept:Option<String> },
     ContextEmpty,
     ContextState {session_id:String, workspace:Option<std::path::PathBuf>},
     RewindStart{session_id:String,workspace:Option<std::path::PathBuf>,message_id:u64},
@@ -717,7 +718,7 @@ impl History {
                 Ok(json!({"session":self.get(&id,&active)?}))
             }
             SessionAction::ContextState {session_id,workspace} => {let scope=self.enter(&session_id,workspace.as_deref())?; Ok(json!({"epoch":scope.epoch,"report":null,"checkpoint":self.checkpoint_for(&session_id,&scope)?}))},
-            SessionAction::ContextEmpty|SessionAction::ContextPreview {..}|SessionAction::RewindPreview{..}|SessionAction::RewindApply{..}|SessionAction::RewindStart{..}|SessionAction::RewindState{..}|SessionAction::RewindCancel{..}=>Err("Kernel context is required".into()),
+            SessionAction::ProjectRules{..}|SessionAction::ContextEmpty|SessionAction::ContextPreview {..}|SessionAction::RewindPreview{..}|SessionAction::RewindApply{..}|SessionAction::RewindStart{..}|SessionAction::RewindState{..}|SessionAction::RewindCancel{..}=>Err("Kernel context is required".into()),
             SessionAction::ContextMarkers {session_id,epoch}=>self.context_markers(&session_id,&epoch),
             SessionAction::ContextSnapshot {session_id,epoch,checkpoint_id}=>self.context_snapshot(&session_id,&epoch,&checkpoint_id),
             SessionAction::ContextOriginal {session_id,epoch,message_id}=> self.original(&session_id,&epoch,i64::try_from(message_id).map_err(disk_error)?),

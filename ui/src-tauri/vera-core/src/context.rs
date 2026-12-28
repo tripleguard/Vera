@@ -44,21 +44,41 @@ fn long_form(text:&str)->bool{
     let lower=text.to_lowercase();
     ["analy", "audit", "compare", "detailed", "step by step", "architecture", "анализ", "разбер", "сравн", "пошаг", "подробн", "архитектур"].iter().any(|word|lower.contains(word))
 }
-fn answer_reserve(settings: &ModelSettings, w: usize, phase: &str, parts: &Parts, task: &str) -> usize {
+fn answer_reserve(settings: &ModelSettings, w: usize, phase: &str, parts: &Parts, task: &str, tools:&[Value], choice:&str) -> usize {
     if settings.max_tokens != 0 { return reply(settings); }
     let thinking = settings.thinking_level.tokens();
     let complex = matches!(phase, "workspace" | "agent-final" | "artifact" | "report" | "research")
         || parts.current >= 160 || long_form(task);
-    let cap = if complex { 8192 } else { 1024 };
-    let desired = (w / 4).clamp(MIN_AUTO_REPLY, cap);
+    let observation = choice=="required" && !tools.is_empty() && tools.iter().all(|d|
+        matches!(d["function"]["name"].as_str(),Some("shell"|"read_document"|"read_text_file"|"web_search")));
+    let writing = tools.iter().any(|d|matches!(d["function"]["name"].as_str(),Some("project_write"|"excel_workbook")));
+    let desired = if observation {
+        (w/8).clamp(MIN_AUTO_REPLY,1024)
+    } else if writing {
+        // Allow larger payloads only with room left after the actual inputs.
+        let free = w.saturating_sub(margin(w)+parts.total()+thinking);
+        (w/4 + (parts.evidence/2).min(w/4)).min(free).clamp(MIN_AUTO_REPLY,8192)
+    } else {
+        (w/4).clamp(MIN_AUTO_REPLY,if complex {8192} else {1024})
+    };
     let available = w.saturating_sub(margin(w) + parts.total().saturating_sub(parts.evidence) + thinking);
     desired.min(available.max(MIN_AUTO_REPLY)) + thinking
+}
+#[test]
+fn operation_reserve_respects_explicit_limits() {
+    let parts=Parts{evidence:2400,..Default::default()};
+    let reserve=|max_tokens,name:&str|{
+        let settings=ModelSettings{max_tokens,..Default::default()};
+        answer_reserve(&settings,16384,"workspace",&parts,"",&[serde_json::json!({"function":{"name":name}})],"required")
+    };
+    assert!(reserve(0,"shell")<reserve(0,"project_write"));
+    assert_eq!(reserve(900,"shell"),reserve(900,"project_write"));
 }
 /// Admission uses the same estimate and minimum reserve as the real packer.
 pub(crate) fn fits_input(system: &str, text: &str, settings: &ModelSettings, w: usize) -> bool {
     if text.len() > crate::MAX_INPUT_BYTES || text.contains('\0') { return false; }
     let parts = Parts { instructions: tokens(system)+20, current: tokens(text)+6, ..Default::default() };
-    parts.total() + answer_reserve(settings,w,"plain-draft",&parts,text) + margin(w) <= w
+    parts.total() + answer_reserve(settings,w,"plain-draft",&parts,text,&[],"none") + margin(w) <= w
 }
 pub(crate) fn margin(window: usize) -> usize {
     (window / 32).clamp(64, 4096)
@@ -94,8 +114,17 @@ impl Parts {
             + self.attachments
     }
 }
+/// Estimated subparts of the final instructions and current message. These
+/// numbers never enter the prompt or get added to the total a second time.
+#[derive(Clone,Copy,Debug,Default,Serialize)]
+pub(crate) struct Layers {
+    pub core:usize, pub profile:usize, pub skill:usize, pub runtime:usize,
+    pub workflow:usize, pub operation:usize, pub rules:usize, pub project:usize,
+}
+
 #[derive(Clone, Serialize, Debug)]
 pub struct Report {
+    pub(crate) layers: Layers,
     pub model_name: String,
     pub phase: String,
     pub epoch: String,
@@ -231,7 +260,7 @@ fn pack_bounded<'a>(
         middle.extend(pin_pair);
     }
     let task=messages.iter().rev().find(|m|m.role=="user"&&!m.historical).and_then(ModelMessage::plain_text).unwrap_or("");
-    let mut reserve = answer_reserve(settings,w,phase,&parts,task);
+    let mut reserve = answer_reserve(settings,w,phase,&parts,task,tools,choice);
     let mut budget = w.saturating_sub(reserve + slack).min(ceiling.unwrap_or(usize::MAX));
     // If fixed tool evidence is too large, discard only stale *complete* exchanges.
     // The latest result and its exact call stay together even on a tiny window.
@@ -308,6 +337,7 @@ fn pack_bounded<'a>(
     Ok((
         fixed,
         Report {
+            layers:messages.first().and_then(|m|m.layers).copied().unwrap_or_default(),
             model_name: String::new(),
             phase: phase.into(),
             epoch: view.epoch.clone(),
@@ -508,6 +538,8 @@ impl Kernel {
         }
         // Turn settings carry the effective slot. Keep the independent retained user setting for display.
         report.configured_window=inner.settings.ctx_size;
+        let l=&mut report.layers;
+        l.workflow=report.parts.instructions.saturating_sub(l.core+l.profile+l.runtime+l.skill+l.operation);
         let mut data = serde_json::to_value(&report).unwrap_or_default();
         data["step"] = step.into();
         data["task_id"] = input.task_id.as_str().into();
@@ -539,6 +571,10 @@ impl Kernel {
         if input.stop.load(Ordering::Acquire) {
             return Err(StreamError::Cancelled);
         }
+        let (tools,choice) = if !tools.is_empty() && !self.provider.tools_available() {
+            if choice=="required" { return Err(StreamError::ToolsUnavailable); }
+            (&[][..],"none")
+        } else { (tools,choice) };
         let now = self
             .inner
             .lock()

@@ -78,7 +78,10 @@ impl Fake {
                 let overflow =
                     mode == 7 || mode == 9 && payload["messages"].as_array().unwrap().len() > 42;
                 let schema_error = mode == 14 && payload.get("response_format").is_some();
-                let data = if mode == 16 {
+                let rejected_choice = mode == 18 && payload.get("tool_choice").is_some();
+                let data = if rejected_choice {
+                    r#"{"error":"unsupported parameter tool_choice"}"#.into()
+                } else if mode == 16 {
                     let requested=payload["messages"].as_array().unwrap();
                     let result=requested.iter().find(|m|m["role"]=="tool");
                     let frame=if let Some(result)=result{
@@ -150,12 +153,12 @@ impl Fake {
                     };
                     format!("data: {content}\n\n{observed}data: [DONE]\n\n")
                 };
-                let status = if overflow || mode == 8 || schema_error {
+                let status = if overflow || mode == 8 || schema_error || rejected_choice {
                     "400 Bad Request"
                 } else {
                     "200 OK"
                 };
-                let ct = if overflow || mode == 8 || schema_error {
+                let ct = if overflow || mode == 8 || schema_error || rejected_choice {
                     "application/json"
                 } else {
                     "text/event-stream"
@@ -330,6 +333,25 @@ fn count(k: &Kernel, session: &str) -> i64 {
         )
         .unwrap()
 }
+#[test]
+fn rejected_tool_choice_is_removed_once_and_remembered() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let f = Fake::new();
+        f.flags.store(18,Ordering::Release);
+        let d = tempfile::tempdir().unwrap();
+        let k = local(d.path(),&f);
+        let sid = create(&k);
+        for id in ["first","second"] {
+            turn(&k,req(&sid,id,"Меня зовут Илья, я люблю читать книги.",None)).await.unwrap();
+        }
+        let requests=f.payloads.lock().unwrap();
+        assert_eq!(requests.len(),3);
+        assert!(requests[0]["tool_choice"].is_string());
+        assert!(requests[1..].iter().all(|r|r.get("tool_choice").is_none() && r["tools"].is_array()));
+        assert_eq!(requests[0]["messages"],requests[1]["messages"]);
+    });
+}
+
 #[test]
 fn strict_format_failure_is_local_and_does_not_replace_normal_streaming() {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {

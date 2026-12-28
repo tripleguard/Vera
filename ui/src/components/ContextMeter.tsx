@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Archive, ChevronDown, ChevronRight, RotateCcw, X } from 'lucide-react';
 import { intlLocale, tr, useVeraLocale } from '../services/i18n';
 import {
-    contextParts, loadContext, rollbackContext, watchContext,
+    contextParts, loadContext, rollbackContext, watchContext, projectRules, type RulePreview, type ContextReport, type PromptLayers,
     type Checkpoint, type ContextEvent, type ContextPart, type ContextOccupancy, type ContextState,
 } from '../services/sessionContext';
 import './contextMeter.css';
@@ -18,6 +18,67 @@ const validNumber = (value: unknown): value is number => typeof value === 'numbe
 const usableWindow = (report: ContextOccupancy | null) => report && report.window_source !== 'configured' && validNumber(report.window) && report.window > 0 ? report.window : null;
 const fitsModel = (report: ContextOccupancy | null, model: string) => !report?.model_name || !model || report.model_name === model;
 const localText = (a: string, b: string) => tr(a, b);
+
+const layerTitles:Record<keyof PromptLayers,[string,string]>={
+    core:['Ядро','Core'],profile:['Память','Memory'],skill:['Навык','Skill'],runtime:['Среда','Environment'],
+    workflow:['Режим и обвязка','Workflow and framing'],operation:['Текущий шаг','Current step'],
+    rules:['AGENTS.md','AGENTS.md'],project:['История проекта','Project history'],
+};
+
+function LastRequest({report:r}:{report:ContextReport}){
+    const layers=r.layers;
+    if(!layers || !r.parts)return null;
+    const rows=(Object.keys(layerTitles) as (keyof PromptLayers)[]).map(k=>({
+        label:localText(...layerTitles[k]),value:layers[k],
+    }));
+    for(const key of contextParts){
+        if(key==='instructions')continue;
+        rows.push({label:localText(...titles[key]),value:key==='current'?
+            Math.max(0,r.parts.current-layers.rules-layers.project):r.parts[key]});
+    }
+    const items=rows.filter(x=>validNumber(x.value)&&x.value>0);
+    const total=items.reduce((sum,x)=>sum+x.value,0);
+    return <div className="ctx-checkpoint ctx-request">
+        <strong>{tr('Последний запрос модели','Last model request')}</strong>
+        <dl className="ctx-stats">
+            <dt>{r.source==='usage'?tr('Вход по данным модели','Reported input'):tr('Оценка входа','Estimated input')}</dt>
+            <dd>{r.source==='usage'?'':'≈'}{number(r.input_tokens)}</dd>
+            <dt>{tr('Резерв ответа','Answer reserve')}</dt><dd>{number(r.answer_reserve)}</dd>
+        </dl>
+        <p className="ctx-sub">{tr('По источникам, оценка в токенах','Estimated tokens by source')}</p>
+        <dl className="ctx-stats">{items.map(({label,value})=><div key={label}>
+            <dt>{label}<span className="ctx-share" style={{width:100*value/total+'%'}}/></dt>
+            <dd>{number(value)}</dd>
+        </div>)}</dl>
+    </div>;
+}
+
+function ProjectRules({workspace}:{workspace:string}){
+    const [preview,setPreview]=useState<RulePreview>();
+    const [pending,setPending]=useState(false);
+    const [failed,setFailed]=useState(false);
+    const load=async (accept?:string)=>{
+        setPending(true);setFailed(false);
+        try{setPreview(await projectRules(workspace,accept))}
+        catch{setFailed(true)}
+        finally{setPending(false)}
+    };
+    return <div className="ctx-checkpoint ctx-rules">
+        <button type="button" className="ctx-disclosure" aria-expanded={!!preview} disabled={pending}
+            onClick={()=>preview?setPreview(undefined):void load()}>
+            {preview?<ChevronDown size={14}/>:<ChevronRight size={14}/>} AGENTS.md
+        </button>
+        {failed&&<p role="status">{tr('Не удалось прочитать правила.','Unable to read rules.')}</p>}
+        {preview&&(preview.text?<><p className="ctx-sub">
+            {tr('Только для правок в этой папке до перезапуска. Этот текст получит выбранная модель.','Only for edits in this folder until restart. The selected model will receive this text.')}
+            {preview.truncated&&tr(' Показана доступная часть.',' Showing the portion that fits.')}
+        </p><pre>{preview.text}</pre>
+        <button type="button" className="ctx-action ctx-secondary" disabled={pending}
+            onClick={()=>void load(preview.enabled?'':preview.text)}>
+            {preview.enabled?tr('Отключить правила','Disable rules'):tr('Использовать правила','Use rules')}
+        </button></>:<p className="ctx-sub">{tr('Нет доступных правил в корне проекта.','No readable rules at the project root.')}</p>)}
+    </div>;
+}
 
 function CheckpointView({ checkpoint: cp, session, epoch, onRollback, busy }: {
     checkpoint: Checkpoint; session: string; epoch: string; busy: boolean; onRollback: (state: ContextState) => void;
@@ -120,7 +181,12 @@ export function ContextMeter({session,workspace,model,connected,activeTask,empty
             if(ev.type==='context_dirty'){refresh();return;}
             // Generation usage is still kept by the native diagnostics, but it does
             // not replace the persistent conversation occupancy.
-            if(ev.type==='context_report')return;
+            if(ev.type==='context_report'){
+                if(ev.report.epoch===scope && (!model||!ev.report.model_name||ev.report.model_name===model)){
+                    setState(old=>old?.epoch===scope?{...old,report:ev.report}:old);
+                }
+                return;
+            }
             if(scope===null){buffered=ev;return;}
             if(ev.epoch!==scope)return;
             if(ev.status==='reset'){setState(old=>old?{...old,occupancy:null}:old);refresh();return;}
@@ -210,7 +276,9 @@ export function ContextMeter({session,workspace,model,connected,activeTask,empty
                     {breakdown&&<dl className="ctx-stats ctx-parts">{contextParts.filter(part=>occupancy.parts[part]>0).map(part=><div key={part}>
                         <dt>{localText(...titles[part])}</dt><dd>≈{number(occupancy.parts[part])}</dd>
                     </div>)}</dl>}
+                    {breakdown&&state?.report?.epoch===epoch&&state?.report&&<LastRequest report={state.report}/>}
                 </>}
+            {workspace&&connected&&<ProjectRules key={workspace} workspace={workspace}/>}
             {state?.checkpoint&&session&&<CheckpointView key={state.epoch+'/'+state.checkpoint.id} checkpoint={state.checkpoint}
                 session={session} epoch={state.epoch} busy={activeTask||queueing} onRollback={next=>{
                     setState(next);setNotice({status:'undone',message:tr('Сжатие отменено. История сохранена.','Compaction undone. Chat history is unchanged.')});

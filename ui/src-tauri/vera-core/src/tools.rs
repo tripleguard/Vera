@@ -18,6 +18,7 @@ pub(crate) mod open_path;
 pub(crate) mod preview;
 pub(crate) mod project;
 pub(crate) mod project_memory;
+pub(crate) mod project_rules;
 pub(crate) mod reminders;
 pub(crate) mod ping;
 pub(crate) mod system;

@@ -10,6 +10,48 @@ use std::{
 mod tests {
     use super::*;
     #[test]
+    fn scope_modifiers_and_nouns_do_not_grant_actions(){
+        for q in ["Inspect the project and read the build number","Find the release identifier in this project",
+            "Do not change the workspace","Не меняй файл в проекте","Change directory to src in the project",
+            "Explain how to build a project","Find the build identifier in the project workspace"]{
+            assert!(intent(q,false).is_none(),"{q}");
+        }
+        for q in ["В папке проекта измени только размер в config.toml, ничего больше не меняй.",
+            "In the project workspace, change only the size in config.toml. Do not change anything else."]{
+            let i=intent(q,false).unwrap();
+            assert!(i.write&&!i.run&&!i.terminal);
+            let steps=crate::plan::project::stages(q,&i,false);
+            assert_eq!(steps,[crate::plan::Stage::File("config.toml".into()),crate::plan::Stage::Output("config.toml".into())]);
+        }
+    }
+    #[test]
+    fn held_out_project_intents_keep_scope_and_nested_targets() {
+        for q in [
+            "Read the project version and build metadata",
+            "Find the release tag and build number in the repository",
+            "Show the project revision and build hash",
+            "Inspect the project source and explain how to build it",
+            "Read the repository; do not write files",
+            "В проекте только прочитай конфигурацию, не запускай её.",
+        ] {
+            assert!(intent(q,false).is_none(), "{q}");
+        }
+        for q in ["Inspect the project and build the executable", "Please build the project", "Build version 2 of the project"] {
+            assert!(intent(q,false).is_some(), "{q}");
+        }
+        for q in [
+            r"In the project workspace, change the timeout in config\client.toml. Do not change anything else.",
+            r"В папке проекта измени только таймаут в config\client.toml, ничего больше не меняй.",
+            "Edit the retry limit in config/client.toml in this project",
+        ] {
+            let i=intent(q,false).unwrap_or_else(||panic!("{q}"));
+            assert!(i.write&&!i.run&&!i.terminal,"{q}");
+            let steps=crate::plan::project::stages(q,&i,false);
+            assert_eq!(steps,[crate::plan::Stage::File("config/client.toml".into()),crate::plan::Stage::Output("config/client.toml".into())],"{q}");
+        }
+    }
+
+    #[test]
     fn explicit_intent() {
         for s in [
             "Пример: создай сайт",
@@ -178,6 +220,24 @@ pub(crate) struct Intent {
 }
 pub(crate) fn intent(text: &str, recent: bool) -> Option<Intent> {
     let w = words_outside_quotes(text);
+    // Strip only a complete trailing scope restriction, never a negated action.
+    let mut words = w.as_slice();
+    for suffix in ["ничего больше не меняй","больше ничего не меняй","ничего другого не меняй",
+        "do not change anything else","don t change anything else","change nothing else"] {
+        let n = suffix.split_whitespace().count();
+        if words.len()>n && words[words.len()-n..].iter().map(String::as_str).eq(suffix.split_whitespace()) {
+            words=&words[..words.len()-n];
+            break;
+        }
+    }
+    let w=words;
+    // Coordinated metadata nouns ("release tag and build number") are not
+    // commands. The verb still works when followed by an explicit object.
+    let build=w.iter().enumerate().any(|(i,word)| word=="build"
+        && (i==0 || matches!(w[i-1].as_str(),"please"|"then"|"now")
+            || matches!(w[i-1].as_str(),"and"|"also")
+                && !w.get(i+1).is_some_and(|object|matches!(object.as_str(),
+                    "id"|"identifier"|"number"|"metadata"|"hash"|"version"|"date"|"tag"|"status"))));
     let has = |stems: &[&str]| w.iter().any(|a| stems.iter().any(|s| a.starts_with(s)));
     let is = |list: &[&str]| w.iter().any(|a| list.contains(&a.as_str()));
     if is(&[
@@ -240,7 +300,10 @@ pub(crate) fn intent(text: &str, recent: bool) -> Option<Intent> {
         "bat", "cmd",
     ]);
     let ps = is(&["powershell", "pwsh", "пауэршелл"]);
-    let action = is(&[
+    let change = w.iter().enumerate().any(|(i,s)|s=="change" &&
+        !w.get(i+1).is_some_and(|s|matches!(s.as_str(),"directory"|"folder"|"directories"|"to"))
+        && (i==0 || matches!(w[i-1].as_str(),"workspace"|"project"|"repository"|"please"|"then"|"and"|"now")));
+    let action = build || change || is(&[
         "создай",
         "сделай",
         "реализуй",
@@ -260,7 +323,6 @@ pub(crate) fn intent(text: &str, recent: bool) -> Option<Intent> {
         "исправьте",
         "измените",
         "create",
-        "build",
         "make",
         "implement",
         "write",
@@ -409,7 +471,7 @@ pub(crate) fn intent(text: &str, recent: bool) -> Option<Intent> {
             || has(&["сервер", "devserver", "server"])
             || !preview
                 && !wait
-                && (is(&["скомпилируй", "build"])
+                && (build || is(&["скомпилируй"])
                     || is(&["собери"])
                         && (project || source || recent || is(&["cargo", "npm", "приложение"]))));
     let terminal =
@@ -440,6 +502,31 @@ pub(crate) fn intent(text: &str, recent: bool) -> Option<Intent> {
         may_detach: run && !background && !preview && !write && !ps && !wait,
         interact,
     })
+}
+
+pub(crate) fn operation(language:crate::Language, tools:&[serde_json::Value], discover:bool, read:bool)->String {
+    let offered=|name:&str| tools.iter().any(|d| d["function"]["name"]==name);
+    let mut hints=Vec::new();
+    if offered("shell"){
+        hints.push(super::shell::workflow(language.is_en()));
+        if discover && !read {
+            hints.push(language.pick(
+                "Список корня не доказывает отсутствия файла. Прочитай подходящий файл по относительному пути из дерева. Если список неполный, уточни поиск.",
+                "A root listing cannot prove absence. Read the relevant file using its relative path from the tree. Narrow the search if incomplete."));
+        } else if read {
+            hints.push(language.pick("Копируй точные значения целиком, сохраняя дефисы и начальные нули.",
+                "Copy exact values intact, including hyphens and leading zeros."));
+        }
+    }
+    if tools.iter().any(|d|d["function"]["name"]=="project_write" && d.pointer("/function/parameters/properties/content").is_some()){
+        hints.push(language.pick(
+            "Для правки прочитай файл и передай в project_write точный уникальный old и замену content. content — только замена old, без окружающих строк. Сохрани остальные данные. Для нового файла нужны path и content.",
+            "For edits read the file and pass the exact unique old fragment and its replacement content to project_write. content is only the replacement for old, not the surrounding lines. Preserve other data. New files need path and content."));
+    }
+    if offered("project_mkdir"){
+        hints.push(language.pick("project_mkdir не меняет каталог.","project_mkdir does not change the working directory."));
+    }
+    hints.join(" ")
 }
 
 mod receipts;
@@ -489,24 +576,78 @@ fn change(root: &Path, args: serde_json::Value, dir: bool, stop: &AtomicBool) ->
 // fragment. Only strip context if both unchanged sides are present verbatim.
 fn repair_fragment<'a>(source: &str, old: &str, replacement: &'a str) -> Option<&'a str> {
     let (left, right) = source.split_once(old)?;
-    let left = left.trim_start();
-    let right = right.trim_end();
-    let candidate = replacement.trim();
-    if left.len() + right.len() < 96 || candidate.len() < 96 {
-        return Some(replacement);
+    if left.is_empty() && right.is_empty() {
+        return Some(replacement); // Explicit whole-file replacement.
     }
-    let prefix = candidate.strip_prefix(left);
-    let suffix = candidate.strip_suffix(right);
-    if let Some(inner) = prefix.and_then(|s| s.strip_suffix(right)) {
-        return Some(inner);
+    let has_context = |side: &str| !side.trim().is_empty()
+        && (side.contains('\n') || side.len() >= 96);
+    let mut repeated = false;
+    // Some models omit the file's outer whitespace when returning a full
+    // corrected file. Try exact boundaries first; relaxed boundaries affect
+    // only unchanged source context, never the replacement itself.
+    let outer_left=left.trim_start_matches('\u{feff}').trim_start();
+    for (l, r) in [(left,right), (outer_left,right),
+                    (left,right.trim_end()),(outer_left,right.trim_end())] {
+        let prefix = replacement.strip_prefix(l);
+        let suffix = replacement.strip_suffix(r);
+        if !(has_context(l) && prefix.is_some() || has_context(r) && suffix.is_some()) {
+            continue;
+        }
+        repeated=true;
+        if let Some(inner)=prefix.and_then(|s|s.strip_suffix(r)) {
+            // A copied file with unchanged/empty or multiline inner text
+            // could instead be an intentional insertion. Ask for the exact
+            // fragment rather than silently deleting or duplicating data.
+            return (!inner.is_empty() && inner!=old && (old.contains('\n') || !inner.contains('\n')))
+                .then_some(inner);
+        }
     }
-    if left.len() >= 96 && prefix.is_some() || right.len() >= 96 && suffix.is_some() {
+    if repeated {
         return None;
+    }
+    // A model may flatten mixed LF/CRLF when returning surrounding context.
+    // Detect that ambiguity, but never rewrite such a candidate implicitly.
+    if source.contains("\r\n") || replacement.contains("\r\n") {
+        let flat=replacement.replace("\r\n","\n");
+        let l=left.replace("\r\n","\n");
+        let r=right.replace("\r\n","\n");
+        let l=l.trim_start_matches('\u{feff}').trim_start();
+        let r=r.trim_end();
+        if has_context(l) && flat.starts_with(l) || has_context(r) && flat.ends_with(r) {
+            return None;
+        }
     }
     Some(replacement)
 }
+
 #[test]
 fn patch_does_not_duplicate_source() {
+    let boundary="transport=safe\nretry=07\ntimeout=11\n";
+    let changed=boundary.replace("timeout=11","timeout=23");
+    assert_eq!(repair_fragment(boundary,"timeout=11",&changed),Some("timeout=23"));
+    let changed_first=boundary.replace("transport=safe","transport=fast");
+    assert_eq!(repair_fragment(boundary,"transport=safe",&changed_first),Some("transport=fast"));
+    assert_eq!(repair_fragment(boundary,boundary," first\n"),Some(" first\n"));
+    assert_eq!(repair_fragment(boundary,"timeout=11","timeout=23\nwait=5"),Some("timeout=23\nwait=5"));
+    assert_eq!(repair_fragment(boundary,"retry=07","retry=07\nretry=07"),Some("retry=07\nretry=07"));
+    // Deliberate neighboring-context duplication is ambiguous without an explicit old fragment.
+    assert_eq!(repair_fragment(boundary,"timeout=11",boundary.trim_end()),None);
+    let without_nl=boundary.trim_end();
+    let changed_without_nl=without_nl.replace("timeout=11","timeout=23");
+    assert_eq!(repair_fragment(without_nl,"timeout=11",&changed_without_nl),Some("timeout=23"));
+    assert_eq!(repair_fragment("  old\nline\nend\n","  old","    new\nline\nend\n"),Some("    new"));
+    assert_eq!(repair_fragment("before\nmore\nold","old","before\nmore\nnew  "),Some("new  "));
+    assert_eq!(repair_fragment(boundary,"timeout=11","transport=safe\nretry=07\ntimeout=23\n\n"),None);
+    assert_eq!(repair_fragment("a\r\nb\nold\r\n","old","a\r\nb\r\nnew\r\n"),None);
+    let crlf=boundary.replace('\n',"\r\n");
+    let changed_crlf=crlf.replace("timeout=11","timeout=23");
+    assert_eq!(repair_fragment(&crlf,"timeout=11",&changed_crlf),Some("timeout=23"));
+    assert_eq!(repair_fragment(boundary,"retry=07","transport=safe\nretry=08\ntimeout=99"),None);
+    let source="first=one\nnext=two\nlast=three\n";
+    let edited=source.replace("two","new");
+    assert_eq!(repair_fragment(source,"next=two",&edited),Some("next=new"));
+    assert_eq!(repair_fragment(source,"two",&edited),Some("new"));
+    assert_eq!(repair_fragment(source,"two","new"),Some("new"));
     let left = "const item = 1;\n".repeat(10);
     let source = format!("\n    {left}broken();\nrender();\n");
     let fixed = source.replace("broken", "working");
@@ -522,6 +663,29 @@ fn patch_does_not_duplicate_source() {
         repair_fragment(&source, "broken", &fixed.replace("render", "other")),
         None
     );
+}
+#[cfg(windows)]
+#[test]
+fn edited_file_bytes_and_conflicts_are_verified() {
+    let root=tempfile::tempdir().unwrap();
+    let file=root.path().join("probe.txt");
+    let stop=AtomicBool::new(false);
+    let write=|old:&str,content:&str| change(root.path(),serde_json::json!({"path":"probe.txt","old":old,"content":content}),false,&stop);
+    let source="\u{feff}transport=safe\nretry=07\ntimeout=11\n";
+    std::fs::write(&file,source).unwrap();
+    assert_eq!(write("timeout=11","transport=safe\nretry=07\ntimeout=23").outcome,"ok");
+    assert_eq!(std::fs::read(&file).unwrap(),source.replace("timeout=11","timeout=23").as_bytes());
+    let saved=std::fs::read(&file).unwrap();
+    assert_eq!(write("retry=07","transport=safe\nretry=08\ntimeout=99").error_code,Some("project_conflict"));
+    assert_eq!(std::fs::read(&file).unwrap(),saved);
+    let source="  old\r\nline\r\nend\r\n";
+    std::fs::write(&file,source).unwrap();
+    assert_eq!(write("  old","    new\nline\nend\n").outcome,"ok");
+    assert_eq!(std::fs::read(&file).unwrap(),source.replace("  old","    new").as_bytes());
+    let source="a\r\nb\nold\r\n";
+    std::fs::write(&file,source).unwrap();
+    assert_eq!(write("old","a\r\nb\r\nnew\r\n").error_code,Some("project_conflict"));
+    assert_eq!(std::fs::read(&file).unwrap(),source.as_bytes());
 }
 pub(crate) fn record_change(
     root: &Path,
@@ -616,7 +780,7 @@ pub(crate) fn record_change(
         read()
     };
     let mut data = if let Some(s) = &existing {
-        let crlf = s.contains("\r\n");
+        let crlf = s.contains("\r\n") && !s.as_bytes().iter().enumerate().any(|(i,b)| *b==b'\n' && (i==0 || s.as_bytes()[i-1]!=b'\r'));
         let normalize = |v: &str| {
             if crlf {
                 v.replace("\r\n", "\n").replace('\n', "\r\n")
@@ -641,7 +805,7 @@ pub(crate) fn record_change(
             return ToolResult::error("project_ambiguous",format!("В {rel} найдено {count} совпадений. Вызови project_write с уникальным old из этих строк или all=true для замены всех совпадений.\n{samples}"));
         }
         let replacement = normalize(&content);
-        let new = if repair && count == 1 {
+        let new = if count == 1 && (repair || replacement.contains('\n') && !old.contains('\n')) {
             let Some(fragment) = repair_fragment(s, &old, &replacement) else {
                 return ToolResult::error(
                     "project_conflict",

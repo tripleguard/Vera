@@ -24,6 +24,9 @@
 .ctx-stats dt { color: var(--vera-workspace-subtle); }
 .ctx-stats dd { text-align: right; font-variant-numeric: tabular-nums; }
 .ctx-parts { padding-inline: 8px; border-left: 2px solid var(--vera-workspace-line); font-size: 11px; }
+.ctx-request dt { position: relative; padding-bottom: 4px; }
+.ctx-share { position: absolute; bottom: 1px; left: 0; height: 2px; min-width: 2px; background: var(--vera-workspace-accent); border-radius: 2px; opacity: .7; }
+.ctx-rules pre { max-height: 145px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; padding: 8px; margin-block: 8px; border-radius: 6px; background: var(--vera-workspace-hover); }
 .ctx-disclosure { min-height: 28px; gap: 5px; border-radius: 5px; }
 .ctx-disclosure:hover, .ctx-ref:hover { color: var(--vera-workspace-accent); }
 .ctx-action { gap: 4px; min-height: 29px; padding: 4px 8px; border-radius: 6px; font-size: 12px; font-weight: 550; }

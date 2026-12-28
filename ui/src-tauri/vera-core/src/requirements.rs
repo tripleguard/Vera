@@ -394,6 +394,170 @@ impl Format {
     }
 }
 
+// Bind explicitly ordered verbatim transfers to actual tool receipts. Retain
+// only the named fields, never a second copy of the input files.
+pub(crate) struct Transfer {
+    columns: Vec<String>,
+    delimiter: char,
+    pairs: Vec<(String, String, Option<String>)>,
+}
+
+impl Transfer {
+    // A named web field must have a single consistent scalar in the excerpts.
+    fn scalar(pages: &serde_json::Value, label: &str) -> Option<String> {
+        let mut found = None;
+        let pattern = Regex::new(&format!(
+            r"(?i)(?:^|[^\w]){}\s*(?:[:=]\s*|\s+)([\w-]+)(?:$|[.,;!?]?(?:\s|$))",
+            regex::escape(label)
+        ))
+        .ok()?;
+        for page in pages["evidence"].as_array()? {
+            for c in pattern.captures_iter(page["excerpt"].as_str()?) {
+                if found.as_deref().is_some_and(|v| v != &c[1]) || c[1].len() > 512 {
+                    return None;
+                }
+                found = Some(c[1].to_owned());
+            }
+        }
+        found
+    }
+
+    pub fn new(
+        task: &str,
+        stages: &[crate::plan::Stage],
+        format: Option<&Format>,
+        evidence: Option<&str>,
+    ) -> Option<Self> {
+        use crate::plan::Stage;
+        let Format::Row { delimiter, columns } = format? else {
+            return None;
+        };
+        let lower = task.to_lowercase();
+        if !["дословно", "verbatim"].iter().any(|w| lower.contains(w)) {
+            return None;
+        }
+        let mut sources = vec![];
+        let mut targets = vec![];
+        for stage in stages {
+            match stage {
+                Stage::File(p) => sources.push(p.clone()),
+                Stage::Output(p) => targets.push(p.clone()),
+                _ => {}
+            }
+        }
+        if sources.is_empty()
+            || sources.len() != targets.len()
+            || sources.len() > 1
+                && !["по порядку", "том же порядке", "respectively", "in order"]
+                    .iter()
+                    .any(|w| lower.contains(w))
+        {
+            return None;
+        }
+        let mut columns = columns.clone();
+        let pages = evidence
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        for c in columns.iter_mut().filter(|c| placeholder(c)) {
+            if let Some(label) = c[1..c.len() - 1].strip_prefix("web:") {
+                *c = Self::scalar(&pages, label.trim()).unwrap_or_default();
+            }
+        }
+        Some(Self {
+            delimiter: *delimiter,
+            columns,
+            pairs: sources
+                .into_iter()
+                .zip(targets)
+                .map(|(s, t)| (s, t, None))
+                .collect(),
+        })
+    }
+    pub fn observe(&mut self, path: &str, result: &str, clipped: bool) {
+        let Some((_, _, row)) = self.pairs.iter_mut().find(|(s, _, _)| s == path) else {
+            return;
+        };
+        if clipped {
+            return;
+        }
+        let values: Option<Vec<_>> = self
+            .columns
+            .iter()
+            .map(|column| {
+                if !placeholder(column) {
+                    return (!column.is_empty()).then_some(column.as_str());
+                }
+                let key = &column[1..column.len() - 1];
+                let mut found = result.lines().filter_map(|line| {
+                    let (k, v) = line.split_once([':', '='])?;
+                    (k.trim() == key).then_some(v.trim())
+                });
+                let value = found.next()?;
+                (!value.is_empty()
+                    && value.len() <= 512
+                    && !value.contains(self.delimiter)
+                    && found.next().is_none())
+                .then_some(value)
+            })
+            .collect();
+        *row = values.map(|v| v.join(&self.delimiter.to_string()));
+    }
+    pub fn expected(&self, path: &str) -> Option<&str> {
+        self.pairs.iter().find(|(_, p, _)| p == path)?.2.as_deref()
+    }
+    pub fn accepts(&self, args: &serde_json::Value) -> bool {
+        args.get("old").is_none()
+            && args["path"]
+                .as_str()
+                .and_then(|p| self.expected(p))
+                .is_some_and(|row| {
+                    args["content"]
+                        .as_str()
+                        .is_some_and(|s| s.trim_end_matches(['\r', '\n']) == row)
+                })
+    }
+}
+
+#[test]
+fn verify_transfer() {
+    use crate::plan::Stage::*;
+    let stages = [
+        File("a".into()),
+        File("b".into()),
+        Output("c".into()),
+        Output("d".into()),
+    ];
+    let mut t = Transfer::new(
+        "copy verbatim in order",
+        &stages,
+        Format::row("{ID}|{web:Value}").as_ref(),
+        Some(r#"{"evidence":[{"excerpt":"Value W-101."}]}"#),
+    )
+    .unwrap();
+    let check = |p: &str, c: &str| serde_json::json!({"path":p,"content":c});
+    t.observe("a", "ID: A", true);
+    assert!(!t.accepts(&check("c", "A|W-101")));
+    t.observe("a", "ID: A", false);
+    t.observe("b", "ID=B", false);
+    assert!(t.accepts(&check("c", "A|W-101")));
+    assert!(!t.accepts(&check("d", "A|W-101")));
+    assert!(!t.accepts(&check("d", "B|101")));
+    t.observe("b", "ID=B\nID=C", false);
+    assert!(!t.accepts(&check("d", "B|W-101")));
+}
+
+// Drop a generated label only when the user requested a bare answer and
+// the complete field value was observed verbatim in a tool result.
+pub(crate) fn bare_value<'a>(goal:&str,answer:&'a str,groups:&[crate::ToolGroup])->&'a str{
+    static ONLY:LazyLock<Regex>=LazyLock::new(||Regex::new(r"(?i)\b(?:верни|выведи|ответь|return|reply|output)\s+(?:только|only)\b").unwrap());
+    if !ONLY.is_match(goal) || answer.trim().contains('\n'){return answer}
+    let Some((label,v))=answer.trim().split_once(':') else{return answer};
+    let value=v.trim().trim_matches('\x60');
+    if !label.chars().all(|c|c.is_alphabetic()||c==' ') || value.is_empty() || value.contains(char::is_whitespace){return answer}
+    if groups.iter().flat_map(|g|&g.results).flat_map(|s|s.lines()).any(|line|
+        line.split_once([':', '=']).is_some_and(|(_,v)|v.trim()==value)) {value}else{answer}
+}
+
 fn placeholder(s: &str) -> bool {
     s.len() > 2
         && ((s.starts_with('{') && s.ends_with('}')) || (s.starts_with('<') && s.ends_with('>')))

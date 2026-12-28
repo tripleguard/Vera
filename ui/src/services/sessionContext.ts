@@ -12,7 +12,9 @@ export function suggestCompact(input: string, preferred: keyof typeof compactCom
 
 export const contextParts = ['instructions', 'tools', 'history', 'summary', 'current', 'evidence', 'attachments'] as const;
 export type ContextPart = typeof contextParts[number];
+export type PromptLayers = Record<'core'|'profile'|'skill'|'runtime'|'workflow'|'operation'|'rules'|'project', number>;
 export type ContextReport = {
+    layers?: PromptLayers;
     epoch: string; phase: string; model_name?: string; source: 'estimate' | 'usage';
     input_tokens: number; estimate: number; window: number | null; configured_window: number; context_mode?: string;
     window_source: string; answer_reserve: number; margin: number; input_budget: number;
@@ -30,6 +32,9 @@ export type ContextOccupancy = {
     margin:number; truncated:boolean; overflow:boolean; parts:Record<ContextPart,number>;
 };
 export type ContextState = { epoch: string; occupancy?: ContextOccupancy | null; report: ContextReport | null; checkpoint: Checkpoint | null };
+export type RulePreview = {text:string; enabled:boolean; truncated:boolean};
+export const projectRules = (workspace:string, accept?:string) =>
+    invoke<RulePreview>('agent_session',{action:{type:'project_rules',workspace,accept}});
 export type ContextOriginal = { id: number; role: string; text: string; truncated: boolean;
     receipts?: Array<{name: string; outcome: string; error_code?: string | null}> | null;
 };

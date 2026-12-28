@@ -20,6 +20,8 @@ const MAX_MODEL_LIST_BYTES: usize = 64 * 1024;
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ModelMessage<'a> {
     #[serde(skip)]
+    pub(crate) layers: Option<&'a crate::context::Layers>,
+    #[serde(skip)]
     pub(crate) progress: Option<&'a str>,
     #[serde(skip)]
     pub historical: bool,
@@ -55,7 +57,7 @@ struct ImageUrl<'a> {
 impl<'a> ModelMessage<'a> {
     pub fn text(role: &'static str, text: &'a str) -> Self {
         Self {
-            historical:false,attachment_tokens:0,progress:None,
+            historical:false,attachment_tokens:0,progress:None,layers:None,
             role,
             content: Some(Content::Text(text)),
             tool_calls: None,
@@ -77,7 +79,7 @@ impl<'a> ModelMessage<'a> {
 
     pub fn calls(calls: &'a [ToolCall]) -> Self {
         Self {
-            historical:false,attachment_tokens:0,progress:None,
+            historical:false,attachment_tokens:0,progress:None,layers:None,
             role: "assistant",
             content: None,
             tool_calls: Some(calls),
@@ -114,12 +116,37 @@ impl<'a> ModelMessage<'a> {
     }
 }
 
+// Negative capabilities only. Missing metadata is not evidence of incompatibility.
+const NO_TOOLS: u8 = 1;
+const AUTO_CHOICE: u8 = 2;
+const SERIAL: u8 = 4;
+const OMIT_CHOICE: u8 = 8;
+
+fn tool_limits(meta: &Value) -> u8 {
+    let disabled = |paths: &[&str]| paths.iter().any(|path| meta.pointer(path).and_then(Value::as_bool)==Some(false));
+    let mut flags = 0;
+    if disabled(&["/capabilities/tools","/capabilities/tool_calls","/supports_tools","/supports_tool_calls"]) {
+        flags |= NO_TOOLS;
+    }
+    if disabled(&["/capabilities/tool_choice","/supports_tool_choice"]) {flags |= OMIT_CHOICE;}
+    if disabled(&["/capabilities/required_tool_choice","/chat_template_caps/supports_tools",
+        "/chat_template_caps/supports_tool_calls"]) {
+        // A server can still supply its generic adapter for a text template.
+        flags |= AUTO_CHOICE;
+    }
+    if disabled(&["/chat_template_caps/supports_parallel_tool_calls","/capabilities/parallel_tool_calls"]) {
+        flags |= SERIAL;
+    }
+    flags
+}
+
 pub(crate) struct Provider {
     http: reqwest::Client,
     base: Result<reqwest::Url, &'static str>,
     requested_model: String,
     selected_model: OnceLock<String>,
     advertised_vision: AtomicU8,
+    tool_limits: AtomicU8,
     ollama: AtomicBool,
     llama_cpp:AtomicBool,
     managed: bool,
@@ -151,12 +178,17 @@ impl Provider {
             requested_model: model.trim().to_owned(),
             selected_model: OnceLock::new(),
             advertised_vision: AtomicU8::new(0),
+            tool_limits: AtomicU8::new(0),
             ollama: AtomicBool::new(false),
             llama_cpp:AtomicBool::new(false),
             managed,
             slot:0.into(),
             planned_slot: 0.into(),
         })
+    }
+
+    pub fn tools_available(&self) -> bool {
+        self.tool_limits.load(Ordering::Acquire) & NO_TOOLS == 0
     }
 
     pub fn model(&self) -> &str {
@@ -199,6 +231,7 @@ impl Provider {
             let mut r=self.http.get(base.join("/props").unwrap()).send().await?.error_for_status()?;
             let mut data=Vec::new();while let Some(chunk)=r.chunk().await? {if data.len()+chunk.len()>65536{return Ok(None)}data.extend(chunk);}
             let v:Value=serde_json::from_slice(&data).unwrap_or_default();
+            self.tool_limits.fetch_or(tool_limits(&v), Ordering::Release);
             Ok::<_,reqwest::Error>(v.pointer("/default_generation_settings/n_ctx").and_then(Value::as_u64).and_then(|n|usize::try_from(n).ok()).filter(|n|(256..=4_194_304).contains(n)))
         }).await {self.slot.store(n,Ordering::Release); crate::perf::mark("observed_context",0,Some(n));}
     }
@@ -305,6 +338,7 @@ impl Provider {
                 .find(|entry| entry.id == self.requested_model)
         };
         if let Some(entry) = selected {
+            self.tool_limits.store(tool_limits(&entry.rest),Ordering::Release);
             self.read_slot(base).await;
             let _ = self.selected_model.set(entry.id.clone());
             self.ollama.store(ollama, Ordering::Release);
@@ -380,10 +414,19 @@ impl Provider {
         let mut options = serde_json::json!({"model": self.model(), "stream": true,
             "max_tokens": limit, "temperature": settings.temperature,
             "top_p": settings.top_p, "seed": settings.seed});
+        let limits = self.tool_limits.load(Ordering::Acquire);
+        let tools = if limits & NO_TOOLS != 0 && !tools.is_empty() {
+            if tool_choice=="required" { return Err(StreamError::ToolsUnavailable); }
+            &[][..]
+        } else {tools};
         if !tools.is_empty() {
-            options["tools"] =
-                serde_json::to_value(tools).map_err(|_| StreamError::InvalidFrame)?;
-            options["tool_choice"] = tool_choice.into();
+            options["tools"] = serde_json::to_value(tools).map_err(|_| StreamError::InvalidFrame)?;
+            if limits & OMIT_CHOICE == 0 {
+                options["tool_choice"] = if limits & AUTO_CHOICE != 0 && tool_choice=="required" {"auto"} else {tool_choice}.into();
+            }
+            if self.managed && limits & SERIAL != 0 {
+                options["parallel_tool_calls"] = false.into();
+            }
         }
         if self.managed {
             options["stream_options"] = serde_json::json!({"include_usage":true});
@@ -425,6 +468,17 @@ impl Provider {
                 let detail=String::from_utf8_lossy(&raw).to_lowercase();
                 if compact.is_some_and(|(_,guided)|guided)&&self.known_llama() && ["json_schema","response_format","grammar"].iter().any(|k|detail.contains(k)){return Err(StreamError::StructuredUnavailable)}
                 if ["context_length_exceeded","exceed_context_size_error","maximum context length","exceeds the available context","longer than the context","context window is too small","prompt is too long"].iter().any(|key|detail.contains(key)){return Err(StreamError::ContextLimit)}
+                if !tools.is_empty() && response.status().as_u16()!=413
+                    && ["unsupported","not support","not allowed","unknown parameter","unrecognized"].iter().any(|s|detail.contains(s)) {
+                    let flag = if detail.contains("tool_choice") {OMIT_CHOICE}
+                        else if ["tools are not supported", "tools not supported", "does not support tools",
+                            "does not support function calling","unknown parameter: tools","unsupported parameter tools"]
+                            .iter().any(|s|detail.contains(s)) {NO_TOOLS}
+                        else {0};
+                    if flag!=0 && self.tool_limits.fetch_or(flag, Ordering::AcqRel)&flag==0 {
+                        return Err(StreamError::ToolOptions);
+                    }
+                }
             } return Err(StreamError::Transport)
         }
         if !response
@@ -533,6 +587,8 @@ pub(crate) enum StreamError {
     Incomplete,
     TooLarge,
     UnsupportedTool,
+    ToolOptions,
+    ToolsUnavailable,
     SkillToolDenied,
     MissingTool,
     ToolLimit,
@@ -559,6 +615,7 @@ impl StreamError {
                 "Модель закрыла поток без завершения ответа",
             ),
             Self::TooLarge => ("response_limit", "Ответ модели превысил допустимый размер"),
+            Self::ToolOptions | Self::ToolsUnavailable => ("tools_unavailable","Провайдер или шаблон модели не поддерживает запрошенный режим инструментов."),
             Self::UnsupportedTool => (
                 "unsupported_tool",
                 "Модель запросила недоступный инструмент",
@@ -978,6 +1035,15 @@ impl Sse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capability_metadata_is_conservative() {
+        use serde_json::json;
+        assert_eq!(tool_limits(&json!({"id":"unknown"})),0);
+        assert_eq!(tool_limits(&json!({"capabilities":{"tools":false}})),NO_TOOLS);
+        assert_eq!(tool_limits(&json!({"chat_template_caps":{"supports_tools":false,"supports_parallel_tool_calls":false}})),AUTO_CHOICE|SERIAL);
+        assert_eq!(tool_limits(&json!({"supports_tool_choice":false})),OMIT_CHOICE);
+    }
 
     #[test]
     fn observed_window_is_not_stale_or_above_plan() {

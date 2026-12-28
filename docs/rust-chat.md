@@ -6,6 +6,36 @@
 
 Окно чата отправляет команды через Tauri invoke и получает события по Channel. Виджет слушает события окна. Тесты интерфейса используют имитацию IPC, а интеграционные проверки подключены к Rust напрямую. WebSocket в тестовом драйвере управляет WebView2 через DevTools.
 
+## Сборка промпта
+
+Встроенные короткие ядра RU и EN применяются при отсутствии пользовательских переопределений. В системную роль добавляются данные времени, рабочий режим, подходящий навык и указания для текущего набора функций. Для одной генерации используется одно системное сообщение. Доступность инструментов определяет Rust до добавления [правил проекта](session-context.md).
+
+Для поиска неизвестного файла внутри проекта Вера сначала получает ограниченное дерево с относительными путями через штатный инструмент чтения. Ограничения обхода составляют 64 каталога, до шести уровней записей и около 1600 байт вывода. Неполная выдача помечается. Имя сборки само по себе не разрешает создание файлов. Для правок в явно указанном файле сначала читается источник. При подстановке целого файла вместо фрагмента проверяются обе неизменённые стороны.
+
+Сценарии сравнения доступны в `ui/tests/rust-chat.smoke.cjs` по фильтру `Managed GGUF prompt routing audit` с переменной `VERA_PROMPT_GGUF`. Каждый случай открывает временный профиль с отдельной рабочей папкой. Тест сверяет ответы, журнал инструментов и точный результат записи.
+
+## Вызов инструментов
+
+Ядро читает ограничения из метаданных выбранной модели в `/v1/models` и шаблона управляемого сервера в `/props`. Для неизвестного провайдера сохраняется стандартный протокол. Отсутствие встроенной поддержки в шаблоне допускает адаптер сервера. Явный запрет провайдера отключает инструменты. Обычная беседа остаётся доступной.
+
+При явном отказе HTTP 400 или 422 от параметра `tool_choice` ядро запоминает ограничение и убирает параметр. До запуска действий допускается одна коррекция на ход при ошибке протокола. Весь пакет проверяется на доступность функций до первого действия. Текст ответа и теги шаблона не дают разрешения на выполнение. Неопределённый результат записи не служит поводом для повтора.
+
+В составном запросе отдельная начальная команда публичного поиска может предшествовать чтению и созданию файлов. В поиск попадает только проверенная публичная тема. Явный дословный перенос с одинаковым числом входов и выходов в указанном порядке поддерживает строку вида `Формат файла: {ID}|{web:Артикул}`. Поля локальной записи читаются из строк `имя: значение` или `имя=значение`. Метка с префиксом `web:` обозначает однословное значение из фрагментов источников. При неоднозначном или отсутствующем значении запись блокируется.
+
+Для серии новых файлов модель выбирает первую запись. Ядро подставляет проверенные поля и после успешной записи продолжает по именованным парам через обычный диспетчер с проверкой прав, отменой, журналом и контролем результата. Для свободного текста сверка формата не доказывает фактическую достоверность.
+
+Нативный тест `Managed GGUF autonomous` включается через `VERA_AUTONOMY_GGUF`. Одно сообщение инициирует один поиск на локальном стенде, 12 чтений и 12 записей. Это 25 операций, число обращений к модели может быть существенно меньше.
+
+### Prompt assembly and tool calls (English)
+
+Vera uses one system message: the active core (user override or built-in RU/EN text), environment information, any selected skill, and guidance for the current operation. Rust selects the allowed tools before adding [approved project conventions](session-context.md#rules-for-the-selected-project). Those conventions are reference data, not permissions.
+
+For an unknown project path, the native read tool can return a bounded tree: up to 64 directories, six levels of entries and about 1,600 bytes of output. Partial results are marked. Mentioning a build identifier does not authorize file creation. For an edit, Vera reads the named file first; when a replacement looks like an entire file, it checks the unchanged boundaries. See the [routing comparison and its limits](prompt-routing-audit.md), or run the `Managed GGUF prompt routing audit` scenarios with `VERA_PROMPT_GGUF`.
+
+Capabilities from `/v1/models` and the managed server’s `/props` affect which tools are offered. An explicit provider restriction disables tools, not chat. For an unsupported `tool_choice` (an explicit HTTP 400/422 rejection), the kernel records the limitation and drops the parameter. A protocol correction is bounded before side effects, and an entire batch must pass the tool allowlist before dispatch. Model text or template tags do not authorize actions; an uncertain write is never a reason to retry it.
+
+An explicitly ordered copy task can combine one verified public lookup with local reads and writes. With matching input/output pairs and an explicit format, the kernel checks field values before writing and handles later pairs through the same permission, cancellation and result checks. Format validation is not fact-checking. The optional `Managed GGUF autonomous` fixture (`VERA_AUTONOMY_GGUF`) tests one isolated search, 12 reads and 12 writes; 25 tool operations do not imply 25 model calls.
+
 ## Журнал диалога / Chat log
 
 Журнал доступен через кнопку логов внизу чата. Для текущей сессии он показывает запрос, вызовы инструментов, переданное локальным сервером мышление и итоговый ответ Веры. Поля `reasoning_content`, `reasoning` и явные блоки `<think>…</think>` не смешиваются с ответом. Если сервер не передал мышление, запись не создаётся. Мысли группируются перед вызовом инструмента или завершением хода; остановленный черновик не считается ответом. Историю сообщений, настройки и запрос к серверу журнал не копирует. Кнопка копирования берёт только отображаемую сессию. Этот диагностический буфер находится в оперативной памяти окна, ограничен 300 записями и общим лимитом текста, сбрасывается при перезапуске. Перед отправкой журнала проверьте его: там могут присутствовать личные данные из самого разговора.

@@ -67,6 +67,7 @@ pub(crate) fn goal(text: &str, recent_project: bool, recent_tab: bool) -> Goal {
         "inspect",
         "check",
         "find",
+        "search",
         "summar",
         "review",
         "scan",
@@ -206,7 +207,8 @@ pub(crate) fn goal(text: &str, recent_project: bool, recent_tab: bool) -> Goal {
             "now",
         ]);
     let local = has(&["файл", "папк", "каталог", "директори", "file", "folder"]);
-    let navigate = exact(&["cd", "перейди", "зайди", "switch", "change"])
+    let navigate = (exact(&["cd", "перейди", "зайди", "switch"])
+        || words.windows(2).any(|p|p[0]=="change" && matches!(p[1].as_str(),"directory"|"folder"|"directories"|"to")))
         && (local || project || shell);
     if (inspect || navigate) && (shell || project || continuation || local) && !write {
         return Workspace;

@@ -104,6 +104,7 @@ pub(crate) fn cwd_text()->&'static str{
     #[cfg(windows)] { "Get-Location" }
     #[cfg(not(windows))] { "pwd" }
 }
+pub(crate) fn tree_command()->String{platform::render(&ReadCommand::List(".",true),".")}
 pub(crate) fn list_command(path:&str)->String{platform::render(&ReadCommand::List(path,false),path)}
 pub(crate) fn read_command(path:&str)->String{platform::render(&ReadCommand::File(path,FileMode::All),path)}
 fn legacy_render(op:&ReadCommand<'_>,path:&str)->String{
@@ -272,24 +273,34 @@ fn list(base:&Path,recursive:bool,stop:&AtomicBool)->ToolResult{
         }
         out.sort_unstable_by(|a,b|a.0.cmp(&b.0));Ok((out,partial))
     }
-    let (names,mut partial)=match entries(base,stop){Ok(v)=>v,Err(e)=>return e};
     let mut out=String::from("exit=0\n");
-    for (n,is_dir) in &names{
-        out.push_str(n);if *is_dir{out.push('/')}out.push('\n');
-        if out.len()>=1600{partial=true;break}
-    }
-    if recursive&&!partial{
-        for (n,is_dir) in names.into_iter().take(64){
-            if !is_dir||matches!(n.as_str(),"target"|"node_modules"|"build"|"dist"){continue}
-            let Some(path)=resolve(base,&n)else{continue};
-            if let Ok((children,p))=entries(&path,stop){
-                out.push_str(&format!("\n{n}:\n"));
-                for (child,d) in children{out.push_str(&child);if d{out.push('/')}out.push('\n');if out.len()>=1600{break}}
-                partial|=p;
-            }else{if stop.load(Ordering::Acquire){return ToolResult::error("cancelled","Отменено.")}partial=true}
-            if out.len()>=1600{partial=true;break}
+    let mut queue=std::collections::VecDeque::from([(base.to_owned(),String::new(),0usize)]);
+    let mut partial=false;
+    let mut dirs=1;
+    'walk: while let Some((dir,prefix,depth))=queue.pop_front(){
+        let (names,skipped)=match entries(&dir,stop){
+            Ok(v)=>v,
+            Err(e) if depth==0||stop.load(Ordering::Acquire)=>return e,
+            Err(_)=>{partial=true;continue}
+        };
+        partial|=skipped;
+        for (name,is_dir) in names{
+            let rel=format!("{prefix}{name}");
+            out.push_str(&rel);
+            if is_dir{
+                out.push('/');
+                if recursive{
+                    if dirs>=64 || depth>=5 || matches!(name.as_str(),"target"|"node_modules"|"build"|"dist"){
+                        partial=true;
+                    }else if let Some(path)=resolve(&dir,&name){
+                        dirs+=1;
+                        queue.push_back((path,format!("{rel}/"),depth+1));
+                    }
+                }
+            }
+            out.push('\n');
+            if out.len()>=1600{partial=true;break 'walk}
         }
-        out.push_str("\n[глубина до двух уровней, список ограничен]\n");
     }
     if partial{out.push_str("\n[проверена часть файлов]")}
     ToolResult::ok(bounded(out))

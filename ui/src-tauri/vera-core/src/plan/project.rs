@@ -89,6 +89,9 @@ fn targets(text: &str) -> (bool, Vec<String>) {
                 | "отредактируй"
                 | "fix"
                 | "edit"
+                | "change"
+                | "replace"
+                | "замени"
                 | "update" => Some(true),
                 "создай" | "напиши" | "сделай" | "create" | "write" => {
                     Some(false)
@@ -126,6 +129,19 @@ fn targets(text: &str) -> (bool, Vec<String>) {
         }
         if paths.len() > crate::tools::MAX_NAMED_PATHS {
             break;
+        }
+    }
+    // A property may precede a single unquoted, preposition-bound target.
+    if action==Some(true) && paths.is_empty() {
+        static LOCATION: std::sync::LazyLock<regex::Regex>=std::sync::LazyLock::new(||
+            regex::Regex::new(r"(?i)\b(?:в|in|inside)\s+(?:(?:файле|the|file)\s+)*([\w./\\-]+\.[\w-]+)(?:$|[\s,;.!])").unwrap());
+        let clause=text.split(|c:char|local_path::end_quote(c).is_some()||matches!(c,';'|'\n'|'='|'\x60')).next().unwrap_or("");
+        let mut names=LOCATION.captures_iter(clause);
+        if let Some(name)=names.next(){
+            let path=name[1].replace('\\', "/");
+            if names.next().is_none() && super::relative_file(&path) {
+                paths.push(path);
+            }
         }
     }
     (action.unwrap_or(false), paths)

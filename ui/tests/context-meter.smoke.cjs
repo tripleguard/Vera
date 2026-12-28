@@ -350,8 +350,12 @@ test('Checkpoint markers: two durable summaries, native keyboard, exact model te
         assert.ok(cp1.checkpoint.summary?.length,'A model-written handoff, not a list of quotes');
         const firstNode=wrapper(id1)+' .compact-summary-text';
         const copied=await chat.evaluate('(()=>{const el=document.querySelector('+q(firstNode)+'),r=new Range();r.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(r);const result=s.toString();s.removeAllRanges();return result})()');
-        assert.equal(copied,cp1.checkpoint.summary);
-        assert.equal(one,cp1.checkpoint.summary);
+        // The reference sent to the model includes protected source quotes.
+        const reference=async cp=>(await get({type:'context_snapshot',session_id:session,epoch:cp.epoch,checkpoint_id:cp.checkpoint.id})).reference;
+        assert.equal(copied,await reference(cp1));
+        assert.equal(one,copied);
+        assert.ok(one.startsWith(cp1.checkpoint.summary));
+        assert.ok(one.includes('Не менять index.html, создай отдельный demo.html, не подключай сеть.'));
         assert.equal(await chat.evaluate('document.querySelector('+q(wrapper(id1))+').querySelectorAll("dl,ul,ol,h2,h3,details,pre").length'),0,'The marker contains only prose');
         await chat.evaluate('document.querySelector('+q(wrapper(id1))+').scrollIntoView({block:"center"});true');
         if(process.env.VERA_CONTEXT_SCREENSHOTS){
@@ -381,7 +385,7 @@ test('Checkpoint markers: two durable summaries, native keyboard, exact model te
         await start();await nmarkers(1);await click(chat,button(id1));assert.equal(await details(id1),one);
         await typeCommand('/compact');await nmarkers(2);
         const cp2=await get({type:'context_state',session_id:session,workspace:null}),id2=cp2.checkpoint.id;assert.notEqual(id2,id1);
-        await click(chat,button(id2));const two=await details(id2);assert.notEqual(two,one);assert.ok(cp2.checkpoint.summary?.length);assert.equal(two,cp2.checkpoint.summary);assert.ok(two.includes("Дополнительная проверка сборки"));
+        await click(chat,button(id2));const two=await details(id2);assert.notEqual(two,one);assert.ok(cp2.checkpoint.summary?.length);assert.equal(two,await reference(cp2));assert.ok(two.startsWith(cp2.checkpoint.summary));assert.ok(two.includes("Дополнительная проверка сборки"));
         if(await chat.evaluate('document.querySelector('+q(button(id1))+').getAttribute("aria-expanded")')==="false")await click(chat,button(id1));
         assert.equal(await details(id1),one);
         const denied=async action=>{try{await get(action);return false;}catch{return true;}};
