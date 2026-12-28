@@ -110,10 +110,10 @@ test('overview, custom settings controls, autosave queue, restart, scheduling an
     assert.equal(await run('window.testAgent.saves.length'),2);
     await screenshot('model-generation-light');
 
-    await number('#settings-generation input[max="4096"]',100000);
+    await number('#settings-generation input[aria-label="Лимит токенов ответа"]',100000);
     await wait(`Boolean(document.querySelector('.settings-notice.error[role=alert]'))`,'invalid draft blocked');
     assert.equal(await run('window.testAgent.saves.length'),2,'invalid value never written');
-    await number('#settings-generation input[max="4096"]',256);
+    await number('#settings-generation input[aria-label="Лимит токенов ответа"]',256);
     await wait(`window.testAgent.settings.model.max_tokens===256`,'valid correction saved');
     await number('#settings-model input[max="262144"]',16384);
     await wait(`window.testAgent.settings.model.ctx_size===16384 && Boolean(document.querySelector('[data-settings-restart]'))`,'explicit restart action');
@@ -197,7 +197,7 @@ test('real Rust profile autosaves model and disabled reminder, close flushes pen
             await wait(`Boolean(document.querySelector('button[title="Настройки"]:enabled'))`,'settings ready');
             await click('button[title="Настройки"]'); await wait(`Boolean(document.querySelector('.settings-home-row'))`,'overview');
             await page('model'); await click('#settings-generation summary');
-            await number('#settings-generation input[max="4096"]',256);
+            await number('#settings-generation input[aria-label="Лимит токенов ответа"]',256);
             await wait(`document.querySelector('[data-settings-save-state]').dataset.settingsSaveState==='saved'`,'confirmed native model save');
             const configFile=path.join(app.directory,'Vera','data','config.json');
             assert.equal(JSON.parse(await fs.readFile(configFile,'utf8')).model.max_tokens,256);
@@ -214,7 +214,7 @@ test('real Rust profile autosaves model and disabled reminder, close flushes pen
             await click('.sidebar-settings');
             await wait('!!document.querySelector(".settings-home-row")','return to preferences');
             await page('model'); await click('#settings-generation summary');
-            await number('#settings-generation input[max="4096"]',384,false);
+            await number('#settings-generation input[aria-label="Лимит токенов ответа"]',384,false);
             await click('.settings-close-button'); await wait(`!document.querySelector('.vera-settings')`,'close flushes valid draft');
             assert.equal(JSON.parse(await fs.readFile(configFile,'utf8')).model.max_tokens,384);
         },{args:['--rust-chat'],environment:root=>({VERA_RUST_CHAT_PROFILE:root,

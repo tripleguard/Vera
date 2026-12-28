@@ -79,15 +79,11 @@ pub fn copy_profile(source_base: &Path, target_base: &Path) -> Result<(), String
             source.display()
         )),
     };
-    // Preserve user-authored files when importing existing profiles.
+    // Copy only files used by the current Rust profile. The source stays intact.
     for name in [
         "config.json",
         "memory.json",
         "CORE.md",
-        "IDENTITY.md",
-        "SOUL.md",
-        "TOOLS.md",
-        "USER.md",
         "system_prompt.txt",
         "vera.db",
         "vera.db-wal",
@@ -120,6 +116,62 @@ pub fn copy_profile(source_base: &Path, target_base: &Path) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const RETIRED_PROMPTS: [&str; 4] = ["IDENTITY.md", "SOUL.md", "TOOLS.md", "USER.md"];
+
+    #[test]
+    fn fresh_profile_uses_embedded_prompt_without_retired_files() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let data = sandbox.path().join("Vera/data");
+        let profile = Profile::open(&data).unwrap();
+        assert_eq!(profile.prompt().unwrap().content(), include_str!("default_prompt.md").trim());
+        for name in RETIRED_PROMPTS.into_iter().chain(["CORE.md", "system_prompt.txt"]) {
+            assert!(!data.join(name).exists(), "unexpected profile file: {name}");
+        }
+        assert!(data.join("config.json").is_file());
+    }
+
+    #[test]
+    fn import_skips_retired_prompts_but_preserves_active_profile() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let source = sandbox.path().join("source");
+        let target = sandbox.path().join("pilot");
+        let data = source.join("Vera/data");
+        let profile = Profile::open(&data).unwrap();
+        let config = fs::read(data.join("config.json")).unwrap();
+        let memory = br#"{"profile":{"name":"Example"},"facts":[]}"#;
+        let core = b"# Core\n\nExisting base";
+        let custom = "Explicit override";
+        fs::write(data.join("memory.json"), memory).unwrap();
+        fs::write(data.join("CORE.md"), core).unwrap();
+        profile.save_prompt(Some(custom)).unwrap();
+        for name in RETIRED_PROMPTS {
+            fs::write(data.join(name), b"Unused legacy fixture").unwrap();
+        }
+        let skill = source.join("Vera/skills/example");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), b"# Example").unwrap();
+        drop(profile);
+
+        copy_profile(&source, &target).unwrap();
+        let saved = target.join("Vera/data");
+        for name in RETIRED_PROMPTS {
+            assert!(!saved.join(name).exists(), "retired prompt was copied: {name}");
+            assert_eq!(fs::read(data.join(name)).unwrap(), b"Unused legacy fixture");
+        }
+        assert_eq!(fs::read(saved.join("config.json")).unwrap(), config);
+        assert_eq!(fs::read(saved.join("memory.json")).unwrap(), memory);
+        assert_eq!(fs::read(saved.join("CORE.md")).unwrap(), core);
+        assert_eq!(fs::read(saved.join("system_prompt.txt")).unwrap(), custom.as_bytes());
+        assert!(crate::skills::catalog(&saved).contains_key("example"));
+        let memory = crate::memory::Memory::new(&saved).api(crate::memory::MemoryAction::Read).unwrap();
+        assert_eq!(memory["profile"]["name"], "Example");
+        let copied = Profile::open(&saved).unwrap();
+        assert_eq!(copied.prompt().unwrap().content(), custom);
+        copied.save_prompt(None).unwrap();
+        assert_eq!(copied.prompt().unwrap().content(), "Existing base");
+        assert_eq!(fs::read(data.join("system_prompt.txt")).unwrap(), custom.as_bytes());
+    }
 
     #[test]
     fn copies_committed_wal_and_never_replaces_a_profile() {
