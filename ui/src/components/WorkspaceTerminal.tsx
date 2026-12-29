@@ -7,7 +7,7 @@ import '@xterm/xterm/css/xterm.css';
 
 export type TerminalOpenRequest = { id: string; done(ready: boolean): void };
 
-export default function WorkspaceTerminal({ active, request }: { active: boolean; request: TerminalOpenRequest | null }) {
+export default function WorkspaceTerminal({ active, shown, request }: { active: boolean; shown: boolean; request: TerminalOpenRequest | null }) {
     const hostRef = useRef<HTMLDivElement>(null);
     const terminalRef = useRef<Terminal | null>(null);
     const fitRef = useRef<(() => void) | null>(null);
@@ -47,7 +47,7 @@ export default function WorkspaceTerminal({ active, request }: { active: boolean
             };
         };
         const fit = () => {
-            if (disposed || host.clientWidth === 0 || host.clientHeight === 0) return;
+            if (disposed || !activeRef.current || host.clientWidth === 0 || host.clientHeight === 0) return;
             fitAddon.fit();
             if (started) desktop?.send('terminal-resize', { cols: term.cols, rows: term.rows });
         };
@@ -140,7 +140,7 @@ export default function WorkspaceTerminal({ active, request }: { active: boolean
     }, [active]);
 
     return (
-        <div className="workspace-terminal-view" data-phase={phase} style={{ display: active ? undefined : 'none' }}>
+        <div className="workspace-terminal-view" data-phase={phase} style={{ display: shown ? undefined : 'none' }}>
             <div className="workspace-panel-heading">
                 <strong>CMD</strong>
                 <div className="workspace-heading-actions">

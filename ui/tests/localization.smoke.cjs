@@ -12,7 +12,7 @@ test('RU ↔ EN changes the open UI and widget in place; drafts and locale survi
     const run = chat.evaluate;
     const wait = (code, msg) => until(() => run(code), msg, 20000);
     const change = (selector, value) => run('(()=>{const n=document.querySelector('+JSON.stringify(selector)+');'+
-      'Object.getOwnPropertyDescriptor(n instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype,"value").set.call(n,'+JSON.stringify(value)+');'+
+      'Object.getOwnPropertyDescriptor(Object.getPrototypeOf(n),"value").set.call(n,'+JSON.stringify(value)+');'+
       'n.dispatchEvent(new Event(n instanceof HTMLSelectElement?"change":"input",{bubbles:true}));})()');
     const click = selector => run('document.querySelector('+JSON.stringify(selector)+').click()');
     const select='[role=combobox][aria-label="Язык интерфейса"]', selectEn='[role=combobox][aria-label="Interface language"]';

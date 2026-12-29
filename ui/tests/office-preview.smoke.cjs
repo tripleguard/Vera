@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const { renderer, until, createSmokeDirectory } = require('./webview2.cjs');
+const { renderer, until, createSmokeDirectory, clickPoint } = require('./webview2.cjs');
 const { seed, word: revisedWord } = require('./office-preview-fixtures.cjs');
 const q = JSON.stringify;
 async function workingSet(pid) {
@@ -42,7 +42,7 @@ for(const locale of ['ru','en']) test('Office files open inside the workspace (n
         const text=(x,s)=>wait(sel(x)+'?.textContent.includes('+q(s)+')',x+' contains '+s);
         const visible=x=>wait('!!'+sel(x),x+' present');
         const click=async (x,count=1)=>{
-            const pos=await run('(()=>{const e='+sel(x)+'; if(!e)throw new Error('+q('missing ' + x)+');e.scrollIntoView({block:"nearest",inline:"nearest"});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()');
+            const pos=await clickPoint(chat,x);
             for(let c=1;c<=count;c++) for(const type of ['mousePressed','mouseReleased']) await chat.command('Input.dispatchMouseEvent',{type,button:'left',clickCount:c,...pos});
         };
         const keyboard=async(x,key)=>{
@@ -134,7 +134,7 @@ test('Choose workspace folder returns from Office preview to the live tree',{tim
         const button='.welcome-directory', file='.workspace-tree button[title='+q(path.join(root,'Example.docx'))+']';
         const visible=(s)=>wait('!!document.querySelector('+q(s)+')',s+' present');
         const click=async(s,count=1)=>{
-            const p=await run('(()=>{const e=document.querySelector('+q(s)+');e.scrollIntoView({block:"nearest"});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()');
+            const p=await clickPoint(chat,s);
             for(let c=1;c<=count;c++) for(const type of ['mousePressed','mouseReleased']) await chat.command('Input.dispatchMouseEvent',{type,button:'left',clickCount:c,...p});
         };
         await visible(button);await click(button);await visible(file);await click(file,2);await visible('.office-document');

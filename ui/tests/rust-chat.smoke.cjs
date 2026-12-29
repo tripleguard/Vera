@@ -11,7 +11,7 @@ const { desktop, until, createSmokeDirectory, smokeBinary } = require('./webview
 const { readMessages, seedHistory, seedLegacyAttachment } = require('./profile-fixture.cjs');
 const { digest, runtimeArchive } = require('./runtime-archive.cjs');
 
-const composer = '.vera-workspace-composer input[role="combobox"]';
+const composer = '.vera-workspace-composer-input';
 const messages = '.vera-workspace-messages';
 const repo = path.resolve(__dirname, '../..');
 const dataPath = directory => path.join(directory, 'Vera', 'data');
@@ -49,7 +49,7 @@ async function send(chat, text) {
     await chat.evaluate(`(() => {
         const input = document.querySelector(${JSON.stringify(composer)});
         input.focus();
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(text)});
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, ${JSON.stringify(text)});
         input.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await until(() => chat.evaluate(`document.querySelector(${JSON.stringify(composer)})?.value === ${JSON.stringify(text)}`), 'Composer input set');
@@ -781,8 +781,13 @@ test('Background release check discovers a compatible update before the chat ope
             'Cached update shown in the reopened chat');
         await chat.evaluate(`window.confirm = () => { throw Error('Unexpected browser confirmation') };
             document.querySelector('.vera-workspace-update-badge').click()`);
-        await until(() => chat.evaluate(`document.querySelector('.runtime-confirm:modal strong')?.textContent.includes('${tag}')`), 'In-app update confirmation');
+        await until(() => chat.evaluate(`document.querySelector('.runtime-confirm:modal .runtime-version-path b')?.textContent==='${tag}'`), 'In-app update confirmation');
         assert.equal(await chat.evaluate("document.activeElement === document.querySelector('.runtime-confirm button')"), true);
+        if(process.env.VERA_SETTINGS_QA_DIR){
+            await fs.mkdir(process.env.VERA_SETTINGS_QA_DIR,{recursive:true});
+            const png=await chat.command('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+            await fs.writeFile(path.join(process.env.VERA_SETTINGS_QA_DIR,'runtime-update.png'),Buffer.from(png.data,'base64'));
+        }
         await chat.command('Input.dispatchKeyEvent', {type:'keyDown', key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
         await chat.command('Input.dispatchKeyEvent', {type:'keyUp', key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
         await until(() => chat.evaluate("!document.querySelector('.runtime-confirm:modal')"), 'Escape cancels update');
@@ -4336,7 +4341,7 @@ test('Manual microphone streams TinyASR into a disposable preview, preserves typ
         const first = await until(async () => { const s=await read(); return s.text.trim() && s.id && s; }, 'manual microphone produced a partial before submit', 20000);
         assert.equal(savedMessages(app.directory, first.id).length,0);
         await chat.evaluate(`(() => {const e=document.querySelector(${JSON.stringify(composer)});
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(marker)});
+            Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value').set.call(e,${JSON.stringify(marker)});
             e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
         await chat.evaluate(`document.querySelector(${JSON.stringify(stopSelector)}).click()`);
         await until(async () => {const s=await read();return !s.text && s.draft===marker;}, 'cancel clears partial, not draft');
@@ -5664,7 +5669,7 @@ test('Real Qwen in Rust pilot activates a selected skill and reads a Word 97 DOC
         await chat.evaluate(`(() => {
             const input = document.querySelector(${JSON.stringify(composer)});
             input.focus();
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(request + ' @prov')});
+            Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, ${JSON.stringify(request + ' @prov')});
             input.dispatchEvent(new Event('input', { bubbles: true }));
         })()`);
         await until(() => chat.evaluate(`document.querySelector('.composer-skill-menu [role=option]')?.textContent.includes('@proverka')`), 'Подсказка @proverka');

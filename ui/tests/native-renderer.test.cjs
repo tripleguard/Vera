@@ -4,7 +4,7 @@ const { execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { desktop, renderer, until } = require('./webview2.cjs');
+const { desktop, renderer, until, clickPoint } = require('./webview2.cjs');
 
 const backend = '';
 
@@ -50,11 +50,11 @@ test('skill cards and mention menu share distinct custom glyphs across themes', 
     await run(`window.__skills.push({ name: 'test-skill', title: 'Свой навык', description: 'Для проверки', allowed_tools: [], source: 'user', activation: '', model_profile: '' }); document.querySelector('.skills-view button[title="Обновить"]').click()`);
     await until(() => run(`document.querySelector('[data-skill-glyph="test-skill"] text')?.textContent === 'TS'`), 'Custom skill gets a monogram');
     await run(`document.querySelector('.skills-view button[title="Закрыть"]').click()`);
-    await until(() => run(`!!document.querySelector('.vera-workspace-composer input[role="combobox"]:enabled')`), 'Composer available');
+    await until(() => run(`!!document.querySelector('.vera-workspace-composer-input:enabled')`), 'Composer available');
     await run(`(() => {
-        const input = document.querySelector('.vera-workspace-composer input[role="combobox"]');
+        const input = document.querySelector('.vera-workspace-composer-input');
         input.focus();
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '@');
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, '@');
         input.setSelectionRange(1,1);
         input.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
@@ -76,16 +76,27 @@ test('welcome, composer and settings fit compact and wide windows', { timeout: 3
             const folder = rect('.welcome-directory');
             const input = rect('.vera-workspace-composer-input');
             const send = rect('.composer-send');
-            return folder.width > 0 && folder.top > 0 && folder.bottom <= input.top &&
-                input.bottom <= send.top && send.right <= innerWidth && send.bottom < innerHeight;
+            const hero = rect(".conversation-welcome");
+            const form = rect(".vera-workspace-composer");
+            const main = rect(".vera-workspace-main");
+            return folder.width > 0 && hero.bottom <= input.top && input.bottom <= folder.top + 1 &&
+                input.bottom <= send.top + 1 && send.right <= innerWidth && send.bottom < innerHeight &&
+                form.width <= 620 && Math.abs((form.left + form.right) / 2 - (main.left + main.right) / 2) <= 2;
         })()`));
     }
     await chat.evaluate(`document.querySelector('[title="Настройки"]').click()`);
-    await until(() => chat.evaluate("document.querySelectorAll('.theme-option').length === 6"), 'Six themes');
+    await until(() => chat.evaluate("!!document.querySelector('.settings-window-layer:modal .settings-section-jump [role=combobox]')"), 'Settings modal and compact section selector');
+    await chat.evaluate("document.querySelector('.settings-section-jump [role=combobox]').click()");
+    await until(() => chat.evaluate("!!document.querySelector('.settings-control-popup [data-value=schemes]')"), 'Color scheme option');
+    await chat.evaluate("document.querySelector('.settings-control-popup [data-value=schemes]').click()");
+    await until(() => chat.evaluate("document.querySelectorAll('#settings-schemes.active .palette-choice').length === 30"), 'Thirty visible schemes in current mode');
     assert.ok(await chat.evaluate(`(() => {
-        const nav = document.querySelector('.settings-nav');
-        return nav.scrollWidth <= nav.clientWidth + 1 && document.querySelector('.settings-intro h2').id ===
-            document.querySelector('.vera-settings').getAttribute('aria-labelledby');
+        const dialog = document.querySelector('.settings-window-layer:modal');
+        const content = dialog.querySelector('.settings-content');
+        const rect=dialog.getBoundingClientRect();
+        return content.scrollWidth <= content.clientWidth + 1 && rect.left>=0 && rect.right<=innerWidth && rect.top>=0 && rect.bottom<=innerHeight &&
+            dialog.getAttribute('aria-label')==='Настройки' && !!dialog.querySelector('#vera-settings-title') &&
+            !!dialog.querySelector('.settings-section-jump [role=combobox][data-value=schemes]');
     })()`));
     await chat.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await until(() => chat.evaluate("!document.querySelector('.vera-settings')"), 'Escape returns to chat');
@@ -440,7 +451,7 @@ test('transparent mini runs, jumps, toggles chat and hides from the close button
         await until(() => chat.evaluate(`Boolean(document.querySelector('.vera-workspace-composer-wrap'))`), 'chat ready');
         await chat.evaluate(`document.querySelector('button[title="Настройки"]').click(); true`);
         await until(() => chat.evaluate(`Boolean(document.querySelector('#settings-general button[role="switch"]'))`), 'widget switch rendered');
-        await chat.evaluate(`Array.from(document.querySelectorAll('.settings-nav-item')).find(item => item.getAttribute('aria-label') === 'Общие').click(); true`);
+        await chat.evaluate(`document.querySelector('.settings-nav-item[data-section=general]').click(); true`);
         const control = `document.querySelector('#settings-general button[role="switch"]')`;
         await until(() => chat.evaluate(`${control}?.getAttribute('aria-checked') === 'false'`), 'settings reflect the close button');
         await chat.evaluate(`${control}.click(); true`);
@@ -575,7 +586,7 @@ test('mini starts activities on idle, stops for work and remembers the autonomy 
 
         await chat.evaluate(`document.querySelector('button[title="Настройки"]').click()`);
         await until(() => chat.evaluate(`!!document.querySelector('#settings-general button[role="switch"]')`), 'General settings loaded');
-        await chat.evaluate(`[...document.querySelectorAll('.settings-nav-item')].find(item => item.getAttribute('aria-label') === 'Общие').click()`);
+        await chat.evaluate(`document.querySelector('.settings-nav-item[data-section=general]').click()`);
         const control = `[...document.querySelectorAll('#settings-general button[role="switch"]')]
             .find(button => button.textContent.includes('Самостоятельные занятия мини-Веры'))`;
         await until(() => chat.evaluate(`${control}?.getAttribute('aria-checked') === 'true'`), 'Autonomy switch on');
@@ -748,16 +759,16 @@ test('local model resource settings and text-only mode are sent to the backend',
         const run = chat.evaluate;
         await until(() => run(`Boolean(document.querySelector('.vera-workspace-composer-wrap'))`), 'chat ready');
         await run(`document.querySelector('button[title="Настройки"]').click(); true`);
-        const navigate = async label => {
-            await run(`document.querySelector('.settings-home-button')?.click(); true`);
-            const row = `[...document.querySelectorAll('.settings-home-row')].find(item => item.getAttribute('aria-label') === ${JSON.stringify(label)})`;
+        const navigate = async section => {
+            const row = "document.querySelector("+JSON.stringify(".settings-nav-item[data-section="+section+"]")+")";
             await until(() => run(`Boolean(${row})`), 'Settings page available');
             await run(`${row}.click(); true`);
+            await until(() => run(`Boolean(document.querySelector('#settings-${section}.active'))`), 'Settings section active');
         };
         const device = `document.querySelector('#settings-model input[placeholder="auto, none, Vulkan1"]')`;
         const engine = `document.querySelector('[aria-label="Движок модели"]')`;
         await until(() => run(`${engine}?.textContent.includes('CPU')`), 'saved device loaded');
-        await navigate('Модель');
+        await navigate('model');
         await run(`${engine}.closest('details').open = true; ${engine}.scrollIntoView({block:'nearest'}); ${engine}.click(); true`);
         await until(() => run(`Boolean([...document.querySelectorAll('[role="option"]')].find(item => item.textContent.includes('Вручную')))`), 'Model engine options');
         await run(`Array.from(document.querySelectorAll('[role="option"]')).find(item => item.textContent.includes('Вручную')).click(); true`);
@@ -777,7 +788,7 @@ test('local model resource settings and text-only mode are sent to the backend',
         await chat.command('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
         await until(() => run(`document.querySelector('[aria-label="Точность KV-кэша модели"]')?.getAttribute('aria-expanded')==='true' && Boolean([...document.querySelectorAll('[role="option"]')].find(item => item.textContent.includes('KV-кэш Q8')))`), 'KV cache options');
         await run(`Array.from(document.querySelectorAll('[role="option"]')).find(item => item.textContent.includes('KV-кэш Q8')).click(); true`);
-        await navigate('Голос');
+        await navigate('voice');
         const voice = `document.querySelector('#settings-voice button[role="switch"]')`;
         assert.equal(await run(`${voice}.getAttribute('aria-checked')`), 'true');
         await run(`${voice}.click(); true`);
@@ -814,8 +825,8 @@ test('memory map lays out saved data, keeps zoom anchored and opens entry cards'
     })()`);
     const openMemory = async () => {
         await run(`document.querySelector('button[title="Настройки"]').click(); true`);
-        await check(`Array.from(document.querySelectorAll('.settings-nav-item')).some(item => item.getAttribute('aria-label') === 'Память')`, 'Memory settings navigation is present');
-        await run(`Array.from(document.querySelectorAll('.settings-nav-item')).find(item => item.getAttribute('aria-label') === 'Память').click(); true`);
+        await check(`!!document.querySelector('.settings-nav-item[data-section=memory]')`, 'Memory settings navigation is present');
+        await run(`document.querySelector('.settings-nav-item[data-section=memory]').click(); true`);
     };
     const pointer = (type, x, y, extra = {}) => chat.command('Input.dispatchMouseEvent', { type, x, y, ...extra });
     const press = async (key, code, windowsVirtualKeyCode) => {
@@ -928,7 +939,7 @@ test('memory map explores shared words and filters without writing', { timeout: 
     await wait('!!document.querySelector(".vera-workspace-composer")');
     await click('button[title="Настройки"]');
     await wait('!!document.querySelector(".settings-nav-item")');
-    await run(`[...document.querySelectorAll('.settings-nav-item')].find(el=>el.getAttribute('aria-label')==='Память').click();true`);
+    await run(`document.querySelector('.settings-nav-item[data-section=memory]').click();true`);
     await wait("!!document.querySelector('.memory-map-edges line[stroke-dasharray]')");
     await view('inline');
     await click('[title="Развернуть граф"]');
@@ -978,10 +989,7 @@ test('workspace context menu creates files in the chosen directory without overw
     await check(`document.querySelector('.workspace-panel-heading strong')?.textContent === 'workspace'`, 'Empty workspace selected');
 
     async function rightClick(selector, bottomRight = false) {
-        const point = await run(`(() => {
-            const rect = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
-            return { x: ${bottomRight ? 'rect.right - 10' : 'rect.left + rect.width / 2'}, y: ${bottomRight ? 'rect.bottom - 10' : 'rect.top + rect.height / 2'} };
-        })()`);
+        const point = await clickPoint(chat, selector, { bottomRight });
         await chat.command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'right', buttons: 2, clickCount: 1, ...point });
         await chat.command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'right', buttons: 0, clickCount: 1, ...point });
         await check(`document.querySelector('${menu} [role="menuitem"]')?.textContent.includes('Создать файл')`, 'Vera context menu opened');
@@ -1204,8 +1212,8 @@ test('memory map merges saved profile fields into one centered card', { timeout:
     const run = chat.evaluate;
     await until(() => run("!!document.querySelector('.vera-workspace-composer')"), 'Chat ready');
     await run(`document.querySelector('button[title="Настройки"]').click(); true`);
-    await until(() => run(`Array.from(document.querySelectorAll('.settings-nav-item')).some(item => item.getAttribute('aria-label') === 'Память')`), 'Memory navigation');
-    await run(`Array.from(document.querySelectorAll('.settings-nav-item')).find(item => item.getAttribute('aria-label') === 'Память').click(); true`);
+    await until(() => run(`!!document.querySelector('.settings-nav-item[data-section=memory]')`), 'Memory navigation');
+    await run(`document.querySelector('.settings-nav-item[data-section=memory]').click(); true`);
     await widget.evaluate(`window.veraDesktop.send('theme-updated', 'obsidian'); true`);
     const check = () => run(`(() => {
         const box = document.querySelector('.memory-map-viewport')?.getBoundingClientRect();

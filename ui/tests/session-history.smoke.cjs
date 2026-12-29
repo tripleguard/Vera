@@ -59,7 +59,7 @@ test('startup, draft sessions, stop and stale history in WebView2', { timeout: 7
   const composer = "document.querySelector('.vera-workspace-composer-input')";
   const emit = message => run(`window.testAgent.emit(${JSON.stringify(message)}); true`);
   const setInput = text => run(`(() => { const input=${composer};
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(text)});
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input),'value').set.call(input,${JSON.stringify(text)});
     input.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
   const submit = "document.querySelector('.vera-workspace-composer').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))";
 

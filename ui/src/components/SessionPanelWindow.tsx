@@ -1,5 +1,5 @@
 import { tr } from "../services/i18n";
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { SessionSidebar } from './SessionSidebar';
 import {
   deleteSession,
@@ -21,6 +21,7 @@ type AuthFetch = (url: RequestInfo, options?: RequestInit) => Promise<Response>;
 const EMPTY_WORKING_SESSION_IDS = new Set<string>();
 
 interface SessionPanelWindowProps {
+  visible: boolean;
   onHide: () => void;
   navigate?: (action: () => void) => void;
   onSchedule: () => void;
@@ -36,7 +37,7 @@ interface SessionPanelWindowProps {
 }
 
 export function SessionPanelWindow({
-  veraFetch,
+  visible, veraFetch,
   navigate = action => action(), onHide, onSchedule, onSettings, settingsDisabled, onTitle,
   onSkills,
   onProjects,
@@ -49,6 +50,8 @@ export function SessionPanelWindow({
   const [archiveMode, setArchiveMode] = useState(false);
   const [deleteCandidate, setDeleteCandidate] = useState<SessionRecord | null>(null);
   const [deletePending, setDeletePending] = useState(false);
+  const shell = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { if (shell.current) shell.current.inert = !visible; }, [visible]);
   const mountedRef = useRef(true);
   const refreshTimerRef = useRef<number | null>(null);
 
@@ -71,8 +74,9 @@ export function SessionPanelWindow({
   }, [refresh]);
 
   useEffect(() => {
+    if (!visible) return;
     mountedRef.current = true;
-
+    setActiveSessionId(readActiveSessionId());
     void refresh();
     const intervalId = window.setInterval(() => {
       if (document.visibilityState !== 'hidden') {
@@ -104,7 +108,7 @@ export function SessionPanelWindow({
       window.removeEventListener(ACTIVE_SESSION_EVENT, onActiveSession);
       window.removeEventListener(SESSIONS_REV_EVENT, scheduleRefresh);
     };
-  }, [refresh, scheduleRefresh]);
+  }, [visible, refresh, scheduleRefresh]);
 
   useEffect(() => {
     const current = sessions.find(item => item.id === activeSessionId);
@@ -172,7 +176,7 @@ export function SessionPanelWindow({
   };
 
   return (
-    <div className="session-window-shell" onKeyDown={event => {
+    <div ref={shell} id="sessions-drawer" className="session-window-shell" data-open={visible} aria-hidden={!visible} onKeyDown={event => {
       if (event.key === 'Escape' && window.innerWidth <= 820 && !event.defaultPrevented) onHide();
     }}>
       <SessionSidebar

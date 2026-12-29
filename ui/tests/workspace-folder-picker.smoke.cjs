@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const { renderer, until } = require('./webview2.cjs');
+const { renderer, until, clickPoint } = require('./webview2.cjs');
 
 const q = JSON.stringify;
 const store = 'vera_workspace_directory';
@@ -21,7 +21,7 @@ for (const locale of ['ru', 'en']) test('Workspace navigation: ' + locale + ' in
     const run = chat.evaluate;
     const wait = (code,msg) => until(() => run(code), msg, 12000);
     const click = async selector => {
-      const p=await run('(()=>{const n=document.querySelector('+q(selector)+');if(!n)throw Error("Missing row: "+'+q(selector)+');n.scrollIntoView({block:"nearest"});const r=n.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()');
+      const p=await clickPoint(chat,selector);
       for(const type of ['mousePressed','mouseReleased']) await chat.command('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...p});
     };
     const enter = async selector => {
@@ -29,7 +29,7 @@ for (const locale of ['ru', 'en']) test('Workspace navigation: ' + locale + ' in
       assert.equal(await run('document.activeElement?.matches('+q(selector)+')'),true,'Keyboard focus reaches the row');
       for(const type of ['keyDown','keyUp']) await chat.command('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
     };
-    const change = (selector, value) => run('(()=>{const n=document.querySelector('+q(selector)+');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(n,'+q(value)+');n.dispatchEvent(new Event("input",{bubbles:true}));})()');
+    const change = (selector, value) => run('(()=>{const n=document.querySelector('+q(selector)+');Object.getOwnPropertyDescriptor(Object.getPrototypeOf(n),"value").set.call(n,'+q(value)+');n.dispatchEvent(new Event("input",{bubbles:true}));})()');
     const selected = () => run('localStorage.getItem('+q(store)+')');
     const isPage = p => wait('localStorage.getItem('+q(store)+') === '+q(p)+' && document.querySelector(".workspace-panel-heading strong")?.title === '+q(p)+' && !!document.querySelector(".workspace-parent-row:not(:disabled)")', 'Opened '+path.basename(p));
     const tree = '.workspace-tree';

@@ -95,9 +95,11 @@ test('notes, canvas and keyboard behavior in WebView2', { timeout: 75000 }, () =
   await run(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
   await command('Emulation.setDeviceMetricsOverride', { width: 900, height: 950, deviceScaleFactor: 1, mobile: false });
   await run(`document.querySelector('.settings-home-button').click(); true`);
-  await until(`Boolean(document.querySelector('.settings-home-row[data-section="appearance"]'))`);
-  await run(`document.querySelector('.settings-home-row[data-section="appearance"]').click()`);
-  await run(`Array.from(document.querySelectorAll('.theme-option')).find(b=>b.textContent.includes('Дневной')).click()`);
+  await until(`Boolean(document.querySelector('.settings-home-row[data-section="schemes"]'))`);
+  await run(`document.querySelector('.settings-home-row[data-section="schemes"]').click()`);
+  await run(`document.querySelector('.palette-modes [data-mode="light"]').click()`);
+  await until(`Boolean(document.querySelector('.palette-choice[data-theme-id="daylight"]'))`);
+  await run(`document.querySelector('.palette-choice[data-theme-id="daylight"]').click()`);
   await until(`document.documentElement.dataset.veraTheme === 'daylight'`);
   await run(`document.querySelector('.settings-home-button').click(); true`);
   await until(`Boolean(document.querySelector('.settings-home-row[data-section="model"]'))`);

@@ -52,6 +52,8 @@ Prefer to keep her out of the way? In **Settings → General → Mini-Vera**, tu
 | In Vera | Try it |
 | --- | --- |
 | **Chat and voice** | Type, click the microphone for one phrase, or enable wake-by-name. Sherpa-ONNX recognizes speech on-device; Supertonic 3 reads replies with a choice of five stock female voices. Text chat still works without a microphone or voice models. |
+| **Chat workspace** | New chats open with a simple welcome screen. Write multiline prompts with Shift+Enter; expand the input for longer messages and collapse it again without losing the draft. Open or hide the left session sidebar and the right workspace independently. |
+| **Rich replies** | Read formatted Markdown tables, scroll wide tables horizontally, copy their Markdown or copy a code block with its indentation intact. Completed snippets in supported languages get local syntax highlighting; plain text remains available for large or unfinished blocks. |
 | **Project workspace** | Select a folder and ask **“Make a Snake game in HTML.”** Vera can navigate, write files and preview the page without overwriting an existing `index.html`. Use `../` to go up a folder or pick a drive. Looking for a file? Give its name or extension; local search tolerates small typos and transliteration. The selected folder’s root `AGENTS.md` supplies its rules automatically on ordinary model requests, space permitting; you can turn it off for that folder. It supplies project conventions, not additional permissions. [Project rules and context](docs/session-context.md#english) |
 | **Terminal and browser** | Say **“Open terminal”** to open the built-in CMD next to chat without a confirmation dialog. Running a command through the agent’s separate PowerShell still requires approval. To read a web page instead, open it in the built-in browser and ask for a summary. |
 | **Office and notes** | Preview Word documents and switch between Excel sheets in the right panel, without Office. Ask Vera to create a workbook, update a range, or make a presentation with native charts and local pictures. Keep notes, checklists and sketches alongside the chat. [Examples and format limits](docs/workflows.md#english) |
@@ -65,26 +67,37 @@ Prefer to keep her out of the way? In **Settings → General → Mini-Vera**, tu
 
 <div align="center">
 
-<a href="https://raw.githubusercontent.com/tripleguard/tripleguard.github.io/695095ee636f1f984b997fb1beb14be77b1d5f25/public/vera-app-en.webp"><img src="https://raw.githubusercontent.com/tripleguard/tripleguard.github.io/695095ee636f1f984b997fb1beb14be77b1d5f25/public/vera-app-en.webp" width="820" alt="Vera chat in English, with the session sidebar and workspace picker in the Sakura theme"></a>
+<a href="docs/images/chat-en.webp"><img src="docs/images/chat-en.webp" width="820" alt="Vera chat in English with a comparison table and syntax-highlighted Python example"></a>
 
-<sub>Chat preview in the Sakura theme</sub>
+<sub>Example conversation with rich Markdown in the Daylight scheme</sub>
 
 </div>
+
+<details>
+<summary>See the new welcome screen</summary>
+
+<a href="docs/images/welcome-en.webp"><img src="docs/images/welcome-en.webp" width="820" alt="New chat welcome screen in the Obsidian scheme, with Vera's portrait and local model controls"></a>
+
+</details>
 
 ### Make Vera yours
 
 Start at **Settings → Appearance → Interface language** to switch between English and Russian. On a fresh profile the labels are **Настройки → Оформление → Язык интерфейса**. The choice applies to the interface, built-in command phrases and voice language; your messages and notes aren’t translated. Offline recognition loads one language model at a time.
 
-Search across **Appearance, Chat, General, Model, Voice, Memory and Automation**. Choose from six themes, change message size and density, configure context size, CPU/GPU resources and sampling, test a microphone or speaker, and tune the voice speed or volume. Ordinary changes save automatically; applying a system prompt or restarting the model remains explicit.
+Settings open in a compact dialog over the chat, with a searchable navigation rail and an expand button. Choose **Color scheme** for 60 searchable palettes (30 light, 30 dark), or **Appearance → Interface font** for bundled Inter, the Windows system font, Arial, Tahoma, Verdana or Calibri. No online fonts are needed. Separate **Chat, General, Model, Voice and Memory** sections configure message size and density, the widget, context and hardware resources, speech and remembered facts. Scheduled tasks have their own entry in the left sidebar. Ordinary settings save automatically; applying a system prompt or restarting the model remains explicit.
+
+**About** shows the actual application version, release notes, help and project links. Click **Check now** there to check the latest public GitHub release. This is a manual version check, not an automatic download or installation. Model-runtime (llama.cpp) updates remain separate, under **More information**.
 
 **To save memory while typing**, leave **Speak replies** set to **Voice requests only**. In the Balanced profile, speech synthesis starts warming up when you press the microphone or Vera hears her name, then unloads after three idle minutes. Economy loads it on demand and unloads after one idle minute. If you also hide Mini Vera, her window is released after 30 seconds; you can bring her back from the tray. [Measured memory use](docs/idle-memory.md#english)
 
 <details>
-<summary>See the settings overview</summary>
+<summary>See the color scheme catalog</summary>
 
-<img src="docs/images/settings-en.png" width="800" alt="The English settings overview in Vera, with search, Appearance, Chat, General, Model, Voice and Memory">
+<a href="docs/images/settings-en.webp"><img src="docs/images/settings-en.webp" width="820" alt="Compact dialog for color scheme selection, displaying all thirty dark themes with search"></a>
 
 </details>
+
+[Explore the current settings](docs/settings-workspace.md#english)
 
 ### Run Vera
 
@@ -97,7 +110,7 @@ npm --prefix ui ci
 npm --prefix ui start
 ```
 
-1. **Connect a model.** Use a local GGUF with llama.cpp, or run Ollama / LM Studio on the same PC. To install or update Vera’s managed llama.cpp, use the status bar and confirm in Vera. The update takes effect on restart; save any terminal work first. For the latter, enable **Settings → Model → External LLM server** and enter its local address, e.g. `http://localhost:11434/v1` for Ollama or `http://localhost:1234/v1` for LM Studio. Apply a restart if prompted. Model weights aren’t bundled in the repository.
+1. **Connect a model.** Use a local GGUF with llama.cpp, or run Ollama / LM Studio on the same PC. To install or update Vera’s managed llama.cpp, use **Settings → About → More information → Model runtime** and confirm in Vera. The update takes effect on restart; save any terminal work first. To use Ollama or LM Studio, enable **Settings → Model → External LLM server** and enter its local address, e.g. `http://localhost:11434/v1` for Ollama or `http://localhost:1234/v1` for LM Studio. Apply a restart if prompted. Model weights aren’t bundled in the repository.
 2. **Add voice if you want it.** A source checkout doesn’t include the native voice libraries or speech models. See [voice setup](docs/rust-voice.md) for Sherpa and Supertonic. For English recognition, `node scripts/fetch_english_asr.cjs` fetches and verifies the English model; it doesn’t install the rest of the voice stack. You can start with text alone.
 
 <details>
@@ -109,7 +122,7 @@ With an empty path or `auto`, Vera checks the runtime’s search root (the repos
 
 </details>
 
-**What stays local?** With a local model and the voice assets installed, chat, speech recognition and synthesis run on your PC. History and memory stay in your profile. Browsing, web search, weather, exchange rates and component downloads need network access. The model connection accepts a loopback address, not a hosted cloud provider. Telegram integration is disabled.
+**What stays local?** With a local model and the voice assets installed, chat, speech recognition and synthesis run on your PC. History and memory stay in your profile. Browsing, web search, weather, exchange rates, manual GitHub release checks and component downloads need network access. The model connection accepts a loopback address, not a hosted cloud provider. Telegram integration is disabled.
 
 ### Under the hood
 
@@ -160,6 +173,8 @@ The [Rust core](ui/src-tauri/vera-core/src/) handles conversations with the mode
 | Возможность | Как пользоваться |
 | --- | --- |
 | **Чат и голос** | Пишите, нажмите на микрофон, чтобы сказать одну фразу, или включите обращение по имени. Sherpa-ONNX распознаёт речь на компьютере, а Supertonic 3 озвучивает ответы одним из пяти штатных женских голосов. Текстовый чат работает без микрофона и голосовых моделей. |
+| **Рабочая область чата** | Новый чат открывается с лаконичным приветствием. Shift+Enter добавляет строку; длинное сообщение можно редактировать в развёрнутом поле и свернуть его без потери черновика. Левая панель сессий и правая рабочая панель открываются и скрываются независимо. |
+| **Форматирование ответов** | Читайте Markdown-таблицы, прокручивайте широкие таблицы по горизонтали и копируйте их Markdown или код с сохранением отступов. В готовых фрагментах поддерживаемых языков есть локальная подсветка синтаксиса; длинный или ещё генерируемый код остаётся читаемым обычным текстом. |
 | **Работа с проектом** | Выберите папку и попросите: **«Напиши игру змейка на HTML»**. Вера умеет создать файл и открыть предпросмотр, не перезаписывая существующий `index.html`. Строка `../` ведёт на уровень выше, а из корня диска к списку дисков. Файлы можно искать по имени и расширению, даже с небольшой опечаткой или в транслите. Правила корневого `AGENTS.md` выбранной папки автоматически включаются в обычные запросы к модели, когда хватает контекста; его можно отключить для этой папки. Правила проекта не дают дополнительных полномочий. [Правила проекта и контекст](docs/session-context.md#русский) |
 | **Терминал и браузер** | Скажите **«Открой терминал»**: рядом с чатом откроется CMD без подтверждения. Для выполнения команды через отдельный PowerShell агента разрешение по-прежнему нужно. А чтобы прочитать веб-страницу, откройте её во встроенном браузере и попросите Веру пересказать текст. |
 | **Документы и заметки** | Читайте Word и переключайте листы Excel в правой панели без установки Office. В чате Вера может создать книгу, обновить диапазон ячеек или собрать презентацию с редактируемой диаграммой и вашей иллюстрацией. Рядом с чатом есть заметки, чек-листы и холст. [Примеры и ограничения форматов](docs/workflows.md#русский) |
@@ -173,26 +188,37 @@ The [Rust core](ui/src-tauri/vera-core/src/) handles conversations with the mode
 
 <div align="center">
 
-<a href="https://raw.githubusercontent.com/tripleguard/tripleguard.github.io/4d1b519ae165d3f1b146854159008dbca94af423/public/vera-app.png"><img src="https://raw.githubusercontent.com/tripleguard/tripleguard.github.io/4d1b519ae165d3f1b146854159008dbca94af423/public/vera-app.png" width="820" alt="Предпросмотр окна чата в светлой теме Sakura с сайта проекта Vera"></a>
+<a href="docs/images/chat-ru.webp"><img src="docs/images/chat-ru.webp" width="820" alt="Чат Веры на русском с таблицей сравнения и подсветкой синтаксиса примера Python"></a>
 
-<sub>Предпросмотр чата в теме Sakura</sub>
+<sub>Пример беседы с Markdown-таблицей и кодом в дневной теме</sub>
 
 </div>
+
+<details>
+<summary>Посмотреть новый стартовый экран</summary>
+
+<a href="docs/images/welcome-ru.webp"><img src="docs/images/welcome-ru.webp" width="820" alt="Новый чат с портретом Веры и элементами управления локальной моделью в теме Обсидиан"></a>
+
+</details>
 
 ### Настройки
 
 В разделе **Настройки → Оформление → Язык интерфейса** можно выбрать русский или английский. Вместе с интерфейсом меняются встроенные командные фразы и язык голоса. Ваши сообщения и заметки не переводятся. Для распознавания речи Вера загружает модель только одного выбранного языка.
 
-Поиск охватывает все семь разделов: **Оформление, Чат, Общие, Модель, Голос, Память и Автоматизация**. Можно выбрать одну из шести тем, поменять размер и плотность сообщений, настроить контекст, ресурсы CPU/GPU и параметры генерации, проверить микрофон или динамики, подобрать скорость и громкость речи. Обычные правки сохраняются автоматически. Применение нового системного промпта и перезапуск модели остаются отдельными действиями.
+Настройки открываются компактным диалогом поверх чата, с боковой навигацией, поиском и кнопкой разворачивания. В разделе **Цветовая схема** доступны 60 тем с поиском (30 светлых и 30 тёмных). В **Оформление → Шрифт интерфейса** можно выбрать встроенный Inter, системный шрифт Windows, Arial, Tahoma, Verdana или Calibri. Скачивать шрифты из интернета не нужно. Разделы **Чат, Общие, Модель, Голос и Память** отвечают за размер и плотность сообщений, виджет, контекст и ресурсы, речь и сохранённые факты. Расписание открывается отдельно из левого меню. Обычные правки сохраняются автоматически; применение системного промпта и перезапуск модели остаются отдельными действиями.
+
+В разделе **О программе** указана фактическая версия Vera, доступны описание релиза, помощь и ссылки проекта. Кнопка **Проверить** вручную сверяет версию с последним опубликованным релизом GitHub, но не скачивает и не устанавливает приложение. Обновления движка llama.cpp выполняются отдельно через **Дополнительно**.
 
 **Чтобы экономить память при переписке**, оставьте в настройке **Когда озвучивать ответы** вариант **Только на голосовые запросы**. В сбалансированном профиле Вера начинает готовить синтез речи, когда вы нажимаете микрофон или зовёте её по имени, и освобождает память синтеза после трёх минут простоя. В экономном профиле синтез загружается по запросу и выгружается через минуту простоя. Если скрыть мини-Веру, её окно освобождается через 30 секунд; вернуть её можно из трея. [Замеры памяти](docs/idle-memory.md)
 
 <details>
-<summary>Посмотреть экран настроек</summary>
+<summary>Посмотреть каталог цветовых схем</summary>
 
-<img src="docs/images/settings-ru.png" width="800" alt="Экран настроек Веры с поиском и семью разделами: от оформления и чата до памяти и автоматизации">
+<a href="docs/images/settings-ru.webp"><img src="docs/images/settings-ru.webp" width="820" alt="Компактные настройки с поиском и каталогом тридцати светлых тем"></a>
 
 </details>
+
+[Подробнее об актуальных настройках](docs/settings-workspace.md)
 
 ### Запуск
 
@@ -205,7 +231,7 @@ npm --prefix ui ci
 npm --prefix ui start
 ```
 
-1. **Подключите модель.** Используйте локальную GGUF с llama.cpp или запустите Ollama / LM Studio на том же компьютере. Чтобы установить или обновить llama.cpp для Веры, нажмите на него в строке состояния и подтвердите установку в самой Вере. Обновление применяется после перезапуска; сначала завершите работу в терминале. Во втором случае включите **Настройки → Модель → Внешний LLM-сервер** и введите локальный адрес: например, `http://localhost:11434/v1` для Ollama или `http://localhost:1234/v1` для LM Studio. Если Вера предложит перезапуск, подтвердите его. Весов языковой модели в репозитории нет.
+1. **Подключите модель.** Используйте локальную GGUF с llama.cpp или запустите Ollama / LM Studio на том же компьютере. Чтобы установить или обновить llama.cpp для Веры, откройте **Настройки → О программе → Дополнительно → Движок модели** и подтвердите установку в самой Вере. Обновление применяется после перезапуска; сначала завершите работу в терминале. Для Ollama или LM Studio включите **Настройки → Модель → Внешний LLM-сервер** и введите локальный адрес: например, `http://localhost:11434/v1` для Ollama или `http://localhost:1234/v1` для LM Studio. Если Вера предложит перезапуск, подтвердите его. Весов языковой модели в репозитории нет.
 2. **Добавьте голос, если он нужен.** Исходники не содержат нативных голосовых библиотек и моделей речи. Подготовка Sherpa и Supertonic описана в [руководстве по голосу](docs/rust-voice.md). Команда `node scripts/fetch_english_asr.cjs` скачает и проверит модель английского распознавания, но не установит остальные компоненты. Начать можно и с текстового чата.
 
 <details>
@@ -217,7 +243,7 @@ npm --prefix ui start
 
 </details>
 
-**Что остаётся на компьютере?** С локальной моделью и установленными голосовыми компонентами чат, распознавание и озвучивание работают на вашем ПК. История и память хранятся в профиле. Доступ в сеть нужен для браузера, веб-поиска, погоды, курсов валют и скачивания компонентов. Для подключения модели принимается только адрес на этом же компьютере, а не адрес облачного провайдера. Интеграция с Telegram отключена.
+**Что остаётся на компьютере?** С локальной моделью и установленными голосовыми компонентами чат, распознавание и озвучивание работают на вашем ПК. История и память хранятся в профиле. Доступ в сеть нужен для браузера, веб-поиска, погоды, курсов валют, ручной проверки релиза на GitHub и скачивания компонентов. Для подключения модели принимается только адрес на этом же компьютере, а не адрес облачного провайдера. Интеграция с Telegram отключена.
 
 ### Для разработчиков
 

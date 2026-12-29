@@ -56,12 +56,12 @@ async function start(directory,root,model,fileEndpoint) {
     const app=await desktop('window.__veraTestRenderer=true;',{directory,args:['--rust-chat'],environment:d=>({VERA_RUST_CHAT_PROFILE:d,...(fileEndpoint?{VERA_RUST_CHAT_URL:fileEndpoint,VERA_RUST_CHAT_MODEL:'fixture'}:{})})});
     try {
     const chat=await app.view('chat');
-    await until(()=>chat.evaluate("!!document.querySelector('.vera-workspace-composer input[role=combobox]:enabled, .vera-workspace-composer textarea:enabled')"),'Composer loaded',150000);
+    await until(()=>chat.evaluate("!!document.querySelector('.vera-workspace-composer-input:enabled')"),'Composer loaded',150000);
     await chat.evaluate('localStorage.setItem("vera_workspace_directory",'+q(root)+');window.dispatchEvent(new Event("vera-workspace-directory-changed"));true');
     return {app,chat};} catch(error){await app.stop();throw error;}
 }
 async function ask(chat,d,prompt,timeout=90000) {
-    const input='.vera-workspace-composer input[role=combobox], .vera-workspace-composer textarea';
+    const input='.vera-workspace-composer-input';
     const rows=()=>readMessages(dataPath(d));
     const last=rows().at(-1)?.id||0;
     const failState=()=>chat.evaluate(String.raw`document.querySelector(".vera-workspace-messages")?.textContent?.match(/Задача завершилась с ошибкой[^\n]*|Task failed[^\n]*/g)||[]`);

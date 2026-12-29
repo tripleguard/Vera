@@ -1,0 +1,113 @@
+/* One textarea keeps native selection, multiline drafts, clipboard and IME
+   intact in both sizes. Layout uses the main pane, not a second editor/modal. */
+.vera-workspace-composer-wrap {
+    width: 100%; max-width: calc(var(--conversation-width) + 56px);
+    display: flex; flex-direction: column; min-height: 0;
+    flex: 0 1 auto; margin: 0 auto; padding: 0 28px 12px;
+}
+.vera-workspace-composer-wrap > :not(.vera-workspace-composer):not(.vera-workspace-log-panel) { flex-shrink: 0; }
+.is-welcome .vera-workspace-messages { flex: 1 1 0; padding: 0; }
+.is-welcome .vera-workspace-composer-wrap { max-width: 676px; }
+.conversation-welcome-spacer { flex: 1.24 1 0; min-height: 0; }
+.conversation-welcome {
+    display: flex; flex-direction: column; align-items: center; gap: 7px;
+    text-align: center; color: var(--vera-workspace-title); margin: 0 0 20px;
+}
+.conversation-welcome img {
+    width: 80px; height: auto; object-fit: contain; margin-bottom: 5px;
+}
+.conversation-welcome h1 {
+    font-size: 31px; font-weight: 580; line-height: 1.2; letter-spacing: -.025em; margin: 0;
+}
+.conversation-welcome p {
+    margin: 0; font-size: 13px; line-height: 1.55; color: var(--vera-workspace-subtle);
+}
+.vera-workspace-shell .vera-workspace-composer {
+    position: relative; display: flex; flex-direction: column;
+    flex: 0 1 auto; min-height: 0; width: 100%; margin: 0 auto;
+    border: 1px solid var(--vera-workspace-input-line); border-radius: 14px;
+    background: var(--vera-workspace-input-bg);
+}
+.vera-workspace-shell .vera-workspace-composer:focus-within {
+    border-color: color-mix(in srgb, var(--vera-workspace-text) 36%, var(--vera-workspace-line));
+}
+.composer-edit { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 50px; }
+.vera-workspace-composer-input {
+    display: block; flex: 0 1 auto; box-sizing: border-box; width: 100%; min-width: 0;
+    min-height: 58px; max-height: min(154px, 26vh); field-sizing: content; resize: none;
+    border: 0; outline: 0; background: transparent; padding: 13px 42px 10px 13px;
+    color: var(--vera-text); font-size: 15px; line-height: 1.5;
+    overflow-y: auto; scrollbar-width: thin; overflow-wrap: anywhere;
+}
+.vera-workspace-composer-input::placeholder { color: var(--vera-workspace-subtle); }
+.vera-workspace-composer.expanded .vera-workspace-composer-input {
+    field-sizing: fixed; height: min(46vh, 480px); max-height: none;
+}
+.composer-expand {
+    position: absolute; inset-block-start: 5px; inset-inline-end: 5px;
+    display: grid; place-items: center; width: 30px; height: 30px;
+    border-radius: 7px; color: var(--vera-workspace-subtle); opacity: 0;
+    transition: opacity 120ms ease;
+}
+.vera-workspace-composer:hover .composer-expand,
+.vera-workspace-composer:focus-within .composer-expand,
+.composer-expand:focus-visible,
+.vera-workspace-composer.expanded .composer-expand { opacity: 1; }
+.composer-expand:hover, .composer-expand:focus-visible {
+    color: var(--vera-workspace-title); background: var(--vera-workspace-hover);
+}
+@media (hover: none) { .composer-expand { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .composer-expand { transition: none; } }
+.vera-workspace-composer-row {
+    display: flex; flex-wrap: wrap; align-items: center; min-width: 0; flex: 0 0 auto;
+    padding: 0 8px 7px; gap: 2px;
+}
+.vera-workspace-composer-row :is(.vera-workspace-composer-tool, .vera-workspace-mic-button, .composer-send) {
+    flex: 0 0 31px; width: 31px; height: 31px; border-radius: 7px;
+}
+.composer-spacer { flex: 1 1 0; min-width: 0; }
+.vera-workspace-composer-row .vera-workspace-runtime-model {
+    display: block; min-width: 3.2em; max-width: min(33%, 190px); flex: 0 1 auto; text-align: left;
+}
+.vera-workspace-composer.expanded .composer-skill-menu { max-height: min(162px, 26vh); }
+@container conversation (max-width: 520px) {
+    .vera-workspace-composer-wrap { padding-inline: 12px; }
+    .vera-workspace-composer-row { gap: 0; }
+    .vera-workspace-composer-row .vera-workspace-runtime-model { max-width: 27%; }
+}
+@container conversation (max-width: 320px) {
+    .vera-workspace-composer-wrap { padding-inline: 8px; }
+    .vera-workspace-composer-row { padding-inline: 5px; }
+    .vera-workspace-composer-row .vera-workspace-runtime-model { max-width: 26%; }
+    .composer-thinking .audio-device-trigger { padding-inline: 3px; }
+}
+/* An image, a task plan or logs can also occupy the vertical budget. Keep
+   actual input and bottom controls usable on a shorter display. */
+.is-composer-expanded .vera-workspace-composer-wrap:has(.vera-workspace-log-panel) .vera-workspace-composer-input,
+.is-composer-expanded .vera-workspace-composer:has(.composer-image-attachment) .vera-workspace-composer-input {
+    height: min(32vh, 360px);
+}
+@media (max-height: 570px) {
+    .conversation-welcome { gap: 4px; margin-bottom: 12px; }
+    .conversation-welcome img { width: 36px; height: auto; }
+    .conversation-welcome h1 { font-size: 21px; }
+    .vera-workspace-composer.expanded .vera-workspace-composer-input { height: min(38vh, 240px); }
+    .composer-image-open { width: 76px; height: 76px; }
+    .is-welcome:has(.composer-image-attachment) .conversation-welcome p { display: none; }
+}
+@media (max-height: 460px) {
+    .is-welcome.is-composer-expanded:has(.attachment-preview-wrap, .composer-image-attachment) .conversation-welcome img,
+    .is-welcome.is-composer-expanded:has(.attachment-preview-wrap, .composer-image-attachment) .conversation-welcome p { display: none; }
+    .is-welcome.is-composer-expanded:has(.attachment-preview-wrap, .composer-image-attachment) .conversation-welcome { margin-bottom: 7px; }
+    .is-composer-expanded .vera-workspace-composer-wrap:has(.attachment-preview-wrap) .vera-workspace-composer-input,
+    .is-composer-expanded .vera-workspace-composer:has(.composer-image-attachment) .vera-workspace-composer-input { height: clamp(58px, calc(100vh - 285px), 32vh); }
+}
+@media (max-height: 390px) {
+    .conversation-welcome img, .conversation-welcome p { display: none; }
+    .conversation-welcome h1 { font-size: 18px; }
+    .conversation-welcome { margin-bottom: 7px; }
+    .is-welcome:has(.composer-image-attachment) .conversation-welcome { display: none; }
+    .vera-workspace-composer.expanded .vera-workspace-composer-input { height: min(30vh, 130px); }
+    .vera-workspace-composer-input { min-height: 50px; }
+    .composer-image-open { width: 55px; height: 55px; }
+}

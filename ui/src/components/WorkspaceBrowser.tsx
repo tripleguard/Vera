@@ -16,6 +16,8 @@ export default function WorkspaceBrowser({ session, visible, onClose }: { sessio
     useLayoutEffect(() => {
         const element = viewport.current;
         if (!element) return;
+        const layout = element.closest<HTMLElement>('.vera-workspace-layout');
+        const sidebar = layout?.querySelector<HTMLElement>(':scope > .session-window-shell');
         let frame = 0;
         let previous = '';
         let alive = true;
@@ -23,7 +25,12 @@ export default function WorkspaceBrowser({ session, visible, onClose }: { sessio
             frame = 0;
             const rect = element.getBoundingClientRect();
             const scale = window.devicePixelRatio || 1;
-            const bounds = visible && document.visibilityState === 'visible' && rect.width > 0 && rect.height > 0
+            // A native child doesn't obey DOM clipping/z-index; hide it while a compact
+            // sessions drawer covers it, then place it once at its final pixel bounds.
+            const covered = sidebar && window.matchMedia('(max-width: 820px)').matches
+                && ((layout?.dataset.sessionsOpen === 'true' && sidebar.offsetWidth > rect.left + 1)
+                    || sidebar.getBoundingClientRect().right > rect.left + 1);
+            const bounds = visible && !covered && document.visibilityState === 'visible' && rect.width > 0 && rect.height > 0
                 ? { x: Math.round(rect.left * scale), y: Math.round(rect.top * scale),
                     width: Math.floor(rect.width * scale), height: Math.floor(rect.height * scale) } : null;
             const current = JSON.stringify(bounds);
@@ -34,12 +41,19 @@ export default function WorkspaceBrowser({ session, visible, onClose }: { sessio
         const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
         const observer = new ResizeObserver(schedule);
         observer.observe(element);
+        const drawer = new MutationObserver(schedule);
+        if (layout) drawer.observe(layout, { attributes: true, attributeFilter: ['data-sessions-open'] });
+        sidebar?.addEventListener('transitionend', schedule);
+        sidebar?.addEventListener('transitioncancel', schedule);
         window.addEventListener('resize', schedule);
         document.addEventListener('visibilitychange', update);
         update();
         return () => {
             alive = false;
             observer.disconnect();
+            drawer.disconnect();
+            sidebar?.removeEventListener('transitionend', schedule);
+            sidebar?.removeEventListener('transitioncancel', schedule);
             window.removeEventListener('resize', schedule);
             document.removeEventListener('visibilitychange', update);
             cancelAnimationFrame(frame);

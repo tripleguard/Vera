@@ -11,6 +11,5 @@
 .rewind-cancel-button:hover:not(:disabled) { background:var(--vera-workspace-hover); }
 .rewind-cancel-button:disabled { opacity:.55;cursor:default; }
 .rewind-actions button:focus-visible,.rewind-cancel-button:focus-visible { outline:2px solid var(--vera-workspace-accent);outline-offset:1px; }
-.vera-workspace-composer-input.rewound-textarea { resize:vertical;min-height:48px;max-height:min(190px,32vh); }
 .rewind-inline-error,.rewind-inline-note { margin:0 4px 5px;color:var(--vera-workspace-subtle);font-size:11px;line-height:1.4;overflow-wrap:anywhere; }
 .rewind-inline-error { color:var(--vera-text); }

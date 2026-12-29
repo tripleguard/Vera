@@ -96,7 +96,7 @@ export function ScheduledTasks({closeAction,onClose,openChat}: {
                 else onClose();
             }
             if (e.key==='Tab') {
-                const roots = editing ? [drawer.current] : [page.current,window.innerWidth>=980 ? document.querySelector('.session-sidebar') : null];
+                const roots = editing ? [drawer.current] : [page.current,window.innerWidth>=980 ? document.querySelector('.session-window-shell[data-open="true"] > .session-sidebar') : null];
                 const controls = roots.flatMap(root=>root ? Array.from(root.querySelectorAll<HTMLElement>('button:enabled,input:enabled,textarea:enabled')).filter(el=>el.offsetWidth) : []);
                 if (!controls.length) return;
                 if (e.shiftKey && (document.activeElement===controls[0] || document.activeElement===roots[0])) {

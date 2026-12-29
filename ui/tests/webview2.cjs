@@ -130,4 +130,19 @@ async function renderer(script, action, options) {
     }
 }
 
-module.exports = { desktop, renderer, until, createSmokeDirectory, smokeBinary };
+// Renderer drawers now animate. A mounted row can still be outside the viewport.
+// Wait until the actual mouse hit-test reaches the target at its settled position.
+async function clickPoint(chat, selector, { bottomRight = false } = {}) {
+    return until(() => chat.evaluate(`(() => {
+        const el=document.querySelector(${JSON.stringify(selector)});
+        if (!el || el.closest('[inert]') ||
+            [...document.querySelectorAll('.vera-workspace-layout > .session-window-shell, .vera-workspace-layout > .workspace-panel')]
+                .some(panel=>panel.getAnimations().some(a=>a.transitionProperty?.startsWith('margin-') && a.playState!=='finished'))) return false;
+        el.scrollIntoView({block:'nearest',inline:'nearest'});
+        const r=el.getBoundingClientRect();
+        const x=${bottomRight ? 'r.right-10' : 'r.x+r.width/2'}, y=${bottomRight ? 'r.bottom-10' : 'r.y+r.height/2'};
+        return el.contains(document.elementFromPoint(x,y)) ? {x,y} : false;
+    })()`), 'Click target visible and settled: '+selector, 9000);
+}
+
+module.exports = { desktop, renderer, until, createSmokeDirectory, smokeBinary, clickPoint };

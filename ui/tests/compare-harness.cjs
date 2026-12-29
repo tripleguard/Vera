@@ -127,7 +127,7 @@ async function run(agent, q, url) {
         });
         try {
             const c = await app.view('chat'),
-                sel = '.vera-workspace-composer input[role="combobox"]';
+                sel = '.vera-workspace-composer-input';
             await until(
                 () => c.evaluate('!!document.querySelector(' + JSON.stringify(sel + ':enabled') + ')'),
                 'ready',
@@ -136,7 +136,7 @@ async function run(agent, q, url) {
             await c.evaluate(
                 '(()=>{const el=document.querySelector(' +
                     JSON.stringify(sel) +
-                    ');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,' +
+                    ');Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),"value").set.call(el,' +
                     JSON.stringify(q) +
                     ');el.dispatchEvent(new Event("input",{bubbles:true}))})()',
             );

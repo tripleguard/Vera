@@ -124,7 +124,7 @@ export function SessionSidebar({
           aria-expanded={searchOpen} title={tr("Поиск сессий")} aria-label={tr("Поиск сессий")}>
           <Search size={17} />
         </button>
-        <button className="session-icon-button no-drag-region" onClick={onHide} title={tr("Скрыть сессии")} aria-label={tr("Скрыть сессии")}>
+        <button className="session-icon-button no-drag-region" onClick={onHide} id="hide-sessions-drawer" aria-controls="sessions-drawer" aria-expanded="true" title={tr("Скрыть сессии")} aria-label={tr("Скрыть сессии")}>
           <PanelLeft size={17} />
         </button>
       </div>

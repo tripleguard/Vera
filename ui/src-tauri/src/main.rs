@@ -6,6 +6,7 @@ mod browser;
 mod conpty;
 mod files;
 mod terminal;
+mod theme;
 mod widget;
 mod seated;
 mod media_music;
@@ -19,6 +20,8 @@ mod managed_llama;
 mod runtime_install;
 #[cfg(feature = "rust-chat")]
 mod runtime_release;
+#[cfg(feature = "rust-chat")]
+mod app_release;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -34,7 +37,6 @@ use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
     webview::NewWindowResponse,
-    window::Color,
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, RunEvent, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
@@ -109,32 +111,6 @@ impl Preferences {
     }
 }
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Theme {
-    #[default]
-    Obsidian,
-    Daylight,
-    Terminal,
-    Sakura,
-    Graphite,
-    Aurora,
-}
-
-impl Theme {
-    fn background(self) -> Color {
-        let (r, g, b) = match self {
-            Self::Obsidian => (0x17, 0x1b, 0x22),
-            Self::Daylight => (0xf5, 0xf5, 0xf7),
-            Self::Terminal => (0x07, 0x10, 0x0b),
-            Self::Sakura => (0xff, 0xf5, 0xf8),
-            Self::Graphite => (0x1c, 0x20, 0x27),
-            Self::Aurora => (0x08, 0x15, 0x1a),
-        };
-        Color(r, g, b, 255)
-    }
-}
-
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WindowState {
@@ -190,7 +166,7 @@ fn create_window(app: &AppHandle, label: &'static str) -> tauri::Result<WebviewW
             .inner_size(1280.0, 760.0)
             .min_inner_size(980.0, 640.0)
             .center()
-            .background_color(Theme::default().background())
+            .background_color(theme::background("obsidian").expect("built-in default theme"))
             .build()?
     } else {
         builder
@@ -407,7 +383,7 @@ enum WindowOperation {
     SetWidgetSeated(bool),
     WidgetPerch,
     SetWidgetAutonomy(bool),
-    ThemeUpdated(Theme),
+    ThemeUpdated(String),
     StartDragging,
 }
 
@@ -551,8 +527,9 @@ async fn desktop_window(
                 Ok(Value::Null)
             }
             WindowOperation::ThemeUpdated(theme) => {
+                let color = theme::background(&theme).ok_or("Unknown color scheme")?;
                 if let Some(chat) = handle.get_webview_window(CHAT) {
-                    chat.set_background_color(Some(theme.background()))
+                    chat.set_background_color(Some(color))
                         .map_err(err)?;
                 }
                 let other = if window.label() == CHAT { WIDGET } else { CHAT };
@@ -582,6 +559,8 @@ enum ChatOperation {
     RestartApp,
     #[cfg(feature = "rust-chat")]
     RuntimeUpdateStatus,
+    #[cfg(feature = "rust-chat")]
+    CheckVeraRelease,
     WindowState,
 }
 
@@ -593,6 +572,10 @@ async fn desktop_chat(
 ) -> Result<Value, String> {
     chat_only(&window)?;
     #[cfg(feature = "rust-chat")]
+    if matches!(action, ChatOperation::CheckVeraRelease) {
+        return app_release::check(&app).await;
+    }
+    #[cfg(feature = "rust-chat")]
     if matches!(action, ChatOperation::RuntimeUpdateStatus) {
         return Ok(app.try_state::<rust_chat::RustChat>()
             .map_or(Value::Null, |chat| chat.runtime_update_snapshot()));
@@ -601,7 +584,7 @@ async fn desktop_chat(
     on_main(&app, move || {
         match action {
             #[cfg(feature = "rust-chat")]
-            ChatOperation::RuntimeUpdateStatus => unreachable!(),
+            ChatOperation::RuntimeUpdateStatus | ChatOperation::CheckVeraRelease => unreachable!(),
             ChatOperation::WindowState => return Ok(json!(WindowState::read(&window))),
             ChatOperation::MinimizeChat => {
                 window.minimize().map_err(err)?;

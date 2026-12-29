@@ -4,7 +4,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),http=requir
 const fs=require('node:fs/promises'),{once}=require('node:events'),{execFileSync}=require('node:child_process');
 const {desktop,until,createSmokeDirectory}=require('./webview2.cjs');
 const {seedHistory,readMessages}=require('./profile-fixture.cjs');
-const session='native-system-fixture',box='.vera-workspace-composer input[role="combobox"]';
+const session='native-system-fixture',box='.vera-workspace-composer-input';
 function link(shortcut,target,args){
     const script="$ErrorActionPreference='Stop'; $s=New-Object -ComObject WScript.Shell; $l=$s.CreateShortcut($env:QA_LINK); $l.TargetPath=$env:QA_TARGET; $l.Arguments=$env:QA_ARGS; $l.WorkingDirectory=[IO.Path]::GetDirectoryName($env:QA_TARGET); $l.Save()";
     execFileSync('powershell.exe',['-NoProfile','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],
@@ -64,7 +64,7 @@ async function reply(f,invoke,tool,outcome,match){
 }
 const send=(f,text,tool,outcome,match)=>reply(f,async()=>{
     await until(()=>f.chat.evaluate('!!document.querySelector('+JSON.stringify(box+':enabled')+')'),'Composer ready');
-    await f.chat.evaluate('(()=>{const e=document.querySelector('+JSON.stringify(box)+');e.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,'+JSON.stringify(text)+');e.dispatchEvent(new Event("input",{bubbles:true}));})()');
+    await f.chat.evaluate('(()=>{const e=document.querySelector('+JSON.stringify(box)+');e.focus();Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),"value").set.call(e,'+JSON.stringify(text)+');e.dispatchEvent(new Event("input",{bubbles:true}));})()');
     await until(()=>f.chat.evaluate('document.querySelector('+JSON.stringify(box)+').value==='+JSON.stringify(text)),'User input ready');
     await until(()=>f.chat.evaluate('!!document.querySelector(".composer-send:enabled")'),'Send button ready');
     await f.chat.evaluate('document.querySelector(".composer-send").click()');

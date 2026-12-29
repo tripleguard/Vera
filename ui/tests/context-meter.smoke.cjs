@@ -30,7 +30,7 @@ async function key(tab, key, code) {
 }
 async function type(tab, message) {
     await exists(tab,input+':enabled','Composer ready');
-    await tab.evaluate('(()=>{const e=document.querySelector('+q(input)+');e.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,'+q(message)+');e.setSelectionRange(e.value.length,e.value.length);e.dispatchEvent(new Event("input",{bubbles:true}));})()');
+    await tab.evaluate('(()=>{const e=document.querySelector('+q(input)+');e.focus();Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),"value").set.call(e,'+q(message)+');e.setSelectionRange(e.value.length,e.value.length);e.dispatchEvent(new Event("input",{bubbles:true}));})()');
     await wait(tab,'document.querySelector('+q(input)+')?.value === '+q(message),'Draft set');
 }
 async function open(tab) {

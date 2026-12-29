@@ -24,7 +24,7 @@ async function closePanel(chat){if(await chat.evaluate('!!document.querySelector
 async function prompt(chat,message){
     const sel='.vera-workspace-composer-input';
     await exists(chat,sel+':enabled');
-    await chat.evaluate('(()=>{const e=document.querySelector('+q(sel)+');e.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,'+q(message)+');e.dispatchEvent(new Event("input",{bubbles:true}));})()');
+    await chat.evaluate('(()=>{const e=document.querySelector('+q(sel)+');e.focus();Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),"value").set.call(e,'+q(message)+');e.dispatchEvent(new Event("input",{bubbles:true}));})()');
     await wait(chat,'document.querySelector('+q(sel)+').value==='+q(message),'Synthetic user input ready');
     await click(chat,'.composer-send');
 }

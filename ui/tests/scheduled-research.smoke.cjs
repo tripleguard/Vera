@@ -68,7 +68,7 @@ test('Live scheduled research creates a sourced DOCX attached to the right conve
     const launch = async()=>{
         app = await desktop('window.__veraTestRenderer=true;', {directory,args:['--rust-chat'],startupTimeoutMs:55000,environment:root=>({VERA_RUST_CHAT_PROFILE:root,VERA_SMOKE_SYSTEM_FIXTURE:'1'})});
         chat=await app.view('chat');
-        await until(()=>chat.evaluate("!!document.querySelector('.vera-workspace-composer input[role=combobox]:enabled, .vera-workspace-composer textarea:enabled')"),'Composer did not start in the isolated native app',180000);
+        await until(()=>chat.evaluate("!!document.querySelector('.vera-workspace-composer-input:enabled')"),'Composer did not start in the isolated native app',180000);
         await pcall({type:'set_language',language});
     };
     const openResult = async()=>{
@@ -227,7 +227,7 @@ test('Scheduled research never delivers a fabricated file when every source fail
         await setTime(8,59);
         app=await desktop('window.__veraTestRenderer=true;', {directory,args:['--rust-chat'],environment:root=>({VERA_RUST_CHAT_PROFILE:root,VERA_RUST_CHAT_MODEL:'negative-only',VERA_RUST_CHAT_URL:ep,VERA_SMOKE_SYSTEM_FIXTURE:'1',VERA_SMOKE_WEB_FIXTURE:origin})});
         const chat=await app.view('chat'),pcall=action=>chat.evaluate("window.__TAURI_INTERNALS__.invoke('agent_profile',{action:"+JSON.stringify(action)+"})");
-        await until(()=>chat.evaluate("!!document.querySelector('.vera-workspace-composer input[role=combobox]:enabled, .vera-workspace-composer textarea:enabled')"),'composer ready');
+        await until(()=>chat.evaluate("!!document.querySelector('.vera-workspace-composer-input:enabled')"),'composer ready');
         const job={id:'scheduled-negative',name:'QA no sources',task_text:taskText,recurring:'daily',time:'09:00',created_at:'2026-12-24-08-59',enabled:true,agent_task:true,notify_only:false};
         await pcall({type:'save_heartbeat',tasks:[job]});await setTime(9,0);
         await pcall({type:'save_heartbeat',tasks:[job]});
@@ -264,7 +264,7 @@ test('An interrupted scheduled agent turn is not replayed, and a later scheduled
         const launch=async()=>{
             app=await desktop('window.__veraTestRenderer=true;', {directory,args:['--rust-chat'],environment:root=>({VERA_RUST_CHAT_PROFILE:root,VERA_RUST_CHAT_MODEL:'schedule-restart-fixture',VERA_RUST_CHAT_URL:ep,VERA_SMOKE_SYSTEM_FIXTURE:'1',VERA_SMOKE_WEB_FIXTURE:ep.replace(/\/v1$/,'')})});
             chat=await app.view('chat');
-            await until(()=>chat.evaluate("!!document.querySelector('.vera-workspace-composer input[role=combobox]:enabled, .vera-workspace-composer textarea:enabled')"),'composer ready');
+            await until(()=>chat.evaluate("!!document.querySelector('.vera-workspace-composer-input:enabled')"),'composer ready');
         };
         const pcall=action=>chat.evaluate("window.__TAURI_INTERNALS__.invoke('agent_profile',{action:"+JSON.stringify(action)+"})");
         const state=async()=>(await pcall({type:'heartbeat'}))[0];
@@ -302,7 +302,7 @@ test('Two different daily slots deliver same-name text files without overwriting
         await setTime(24,8,59);
         app=await desktop('window.__veraTestRenderer=true;', {directory,args:['--rust-chat'],environment:root=>({VERA_RUST_CHAT_PROFILE:root,VERA_RUST_CHAT_MODEL:'slot-files',VERA_RUST_CHAT_URL:ep,VERA_SMOKE_SYSTEM_FIXTURE:'1',VERA_SMOKE_WEB_FIXTURE:origin})});
         const chat=await app.view('chat'),pcall=action=>chat.evaluate("window.__TAURI_INTERNALS__.invoke('agent_profile',{action:"+JSON.stringify(action)+"})");
-        await until(()=>chat.evaluate("!!document.querySelector('.vera-workspace-composer input[role=combobox]:enabled, .vera-workspace-composer textarea:enabled')"),'composer ready');
+        await until(()=>chat.evaluate("!!document.querySelector('.vera-workspace-composer-input:enabled')"),'composer ready');
         const job={id:'scheduled-same-name',name:'Daily text',task_text:'Create file "daily.txt" with text "slot-isolated".',recurring:'daily',time:'09:00',created_at:'2026-12-24-08-59',enabled:true,agent_task:true,notify_only:false};
         await pcall({type:'save_heartbeat',tasks:[job]});
         for (const [d,n] of [[24,1],[25,2]]){
@@ -344,7 +344,7 @@ test('Repeated public research re-fetches changed evidence without resending the
         await setTime(24,8,59);
         app=await desktop('window.__veraTestRenderer=true;', {directory,args:['--rust-chat'],environment:root=>({VERA_RUST_CHAT_PROFILE:root,VERA_RUST_CHAT_MODEL:'fresh-scope',VERA_RUST_CHAT_URL:ep,VERA_SMOKE_SYSTEM_FIXTURE:'1',VERA_SMOKE_WEB_FIXTURE:origin})});
         const chat=await app.view('chat'),pcall=action=>chat.evaluate("window.__TAURI_INTERNALS__.invoke('agent_profile',{action:"+JSON.stringify(action)+"})");
-        await until(()=>chat.evaluate("!!document.querySelector('.vera-workspace-composer input[role=combobox]:enabled, .vera-workspace-composer textarea:enabled')"),'composer ready');
+        await until(()=>chat.evaluate("!!document.querySelector('.vera-workspace-composer-input:enabled')"),'composer ready');
         const job={id:'scheduled-fresh-sources',name:'Daily paper',task_text:'Research the North Lighthouse on the web. Create a Word document named "daily.docx", give its registry revision with a source and attach the file in chat.',recurring:'daily',time:'09:00',created_at:'2026-12-24-08-59',enabled:true,agent_task:true,notify_only:false};
         await pcall({type:'save_heartbeat',tasks:[job]});
         for (const [d,n] of [[24,1],[25,2]]){

@@ -130,6 +130,8 @@ test('custom settings comboboxes and switches: keyboard, close semantics, theme,
         await screenshot('custom-device-dropdown-compact');
         await key('Tab');
         await wait('!document.querySelector(".settings-control-popup") && !!document.querySelector(".vera-settings")','Tab closes menu without closing settings');
+        await click('.settings-close-button');
+        await wait('!document.querySelector(".settings-window-layer:modal")','settings closed before scheduling');
         await click('.sidebar-schedule');
         await wait('!!document.querySelector("#schedule-page .settings-add-button:enabled")','schedule opens');
         await click('#schedule-page .settings-add-button');

@@ -48,7 +48,7 @@ test('offline scheduled comparison enforces two publishers, six subject-specific
         await setTime(24,8,59);
         app=await desktop('window.__veraTestRenderer=true;', {directory,args:['--rust-chat'],environment:root=>({VERA_RUST_CHAT_PROFILE:root,VERA_RUST_CHAT_MODEL:'comparison-fixture',VERA_RUST_CHAT_URL:ep,VERA_SMOKE_SYSTEM_FIXTURE:'1',VERA_SMOKE_WEB_FIXTURE:origin})});
         const chat=await app.view('chat'),pcall=action=>chat.evaluate("window.__TAURI_INTERNALS__.invoke('agent_profile',{action:"+JSON.stringify(action)+"})");
-        await until(()=>chat.evaluate("!!document.querySelector('.vera-workspace-composer input[role=combobox]:enabled, .vera-workspace-composer textarea:enabled')"),'composer ready');
+        await until(()=>chat.evaluate("!!document.querySelector('.vera-workspace-composer-input:enabled')"),'composer ready');
         const job={id:'fixture-comparison',name:'Two synthetic observatories',task_text:'Research Blue Harbor Observatory and Red Mesa Observatory on the web. Create a Word document named "comparison.docx". Compare their opening years, main instruments and fieldwork goals. Use at least two independent sources and attach the file in chat.',recurring:'daily',time:'09:00',created_at:'2026-12-24-08-59',enabled:true,agent_task:true,notify_only:false};
         await pcall({type:'save_heartbeat',tasks:[job]});
         for(const [d,which] of [[24,'good'],[25,'bad'],[26,'repair']]){

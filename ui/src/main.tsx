@@ -8,6 +8,7 @@ function LocalizedRoute({ View }: { View: ComponentType }) {
 }
 import { initDesktop } from './services/desktop'
 import './index.css'
+import './services/interfacePreferences'
 
 const root = ReactDOM.createRoot(document.getElementById('root')!)
 

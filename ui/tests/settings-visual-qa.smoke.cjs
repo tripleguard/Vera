@@ -29,7 +29,7 @@ test('visual settings QA: every section, light/dark, narrow view and dropdown', 
     // Wait for the scroll event before opening a menu which dismisses on scroll.
     const centerControl=selector=>run('new Promise(resolve=>{document.querySelector('+JSON.stringify(selector)+').scrollIntoView({block:"center"});requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))})');
     const shot=async(name)=>{if(!output)return;const png=await chat.command('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(path.join(output,name+'.png'),Buffer.from(png.data,'base64'));};
-    const home=async()=>{if(!await run('!!document.querySelector(".settings-nav-item[data-section]")')){await click('button.settings-home-button');await wait('!!document.querySelector(".settings-nav-item[data-section]")','settings overview');}await run('document.querySelector(".settings-content").scrollTop=0');};
+    const home=async()=>{await click('button.settings-home-button');await wait('!!document.querySelector("#settings-general.active")','general settings');await run('document.querySelector(".settings-content").scrollTop=0');};
     const select=async id=>{await home();await click('.settings-nav-item[data-section='+JSON.stringify(id)+']');await wait(`!!document.querySelector('#settings-${id}.active')`,'page '+id);await run('document.querySelector(".settings-content").scrollTop=0');await delay(100);};
     const geometry=()=>run(`(()=>{
         const panel=document.querySelector('.vera-settings'), c=document.querySelector('.settings-content');
@@ -37,7 +37,7 @@ test('visual settings QA: every section, light/dark, narrow view and dropdown', 
         const controls=[...panel.querySelectorAll('select,input[type="checkbox"]')].filter(visible).map(e=>e.tagName+':'+e.outerHTML.slice(0,100));
         const active=[...c.querySelectorAll('.settings-anchor.active')].map(e=>e.id);
         const footer=panel.querySelector('.settings-footer');
-        const h=c.querySelector('.settings-intro');
+        const h=panel.querySelector('.settings-intro');
         const bounds=c.getBoundingClientRect(),topbar=panel.querySelector(".settings-header"),close=panel.querySelector(".settings-close-button");
         const closeBounds=close?.getBoundingClientRect();
         // Inspect only visible and enabled styled inputs. Text ellipsis is deliberate.
@@ -51,11 +51,24 @@ test('visual settings QA: every section, light/dark, narrow view and dropdown', 
     const theme=async name=>{await widget.evaluate(`window.veraDesktop.send('theme-updated',${JSON.stringify(name)});true`);await wait('document.documentElement.dataset.veraTheme==='+JSON.stringify(name),'theme');};
     if(output)await fs.mkdir(output,{recursive:true});
     await size(1240,850);await wait('!!document.querySelector(\'button[title="Настройки"]\')','settings button');await click('button[title="Настройки"]');
-    await wait('!!document.querySelector(".settings-content") && document.querySelectorAll(".settings-nav-item[data-section]").length===6','settings mounted');
+    await wait('!!document.querySelector(".settings-content") && document.querySelectorAll(".settings-nav-item[data-section]").length===8','settings mounted');
+    // The UTF-8 test string exercises both shipped subsets, not the Windows fallback.
+    const faces=await run(`(async () => {
+        await document.fonts.load('14px "Vera Inter"', 'Vera Вера');
+        return [...document.fonts].filter(f=>f.family.replace(/["']/g,'')==='Vera Inter'&&f.status==='loaded').length;
+    })()`);
+    assert.equal(faces,2,'Latin and Cyrillic font subsets available locally');
     const ids=await run('[...document.querySelectorAll(".settings-nav-item[data-section]")].map(e=>e.dataset.section)');
     for(const mode of ['obsidian','sakura']){
         await theme(mode);await home();verify(mode+'-overview',await geometry());await shot(mode+'-overview');
-        assert.ok(await run('Math.abs(document.querySelector(".settings-search").getBoundingClientRect().top-document.querySelector(".settings-intro h2").getBoundingClientRect().top)<12'));
+        assert.ok(await run('document.querySelector(".settings-window-layer:modal")?.getBoundingClientRect().width<innerWidth-32 && !!document.querySelector(".settings-window-rail .settings-search")'),'independent modal with persistent search on the rail');
+        const folded=await run('document.querySelector(".settings-window-layer").getBoundingClientRect().width');
+        await click('.settings-window-expand');
+        await wait('document.querySelector(".settings-window-layer").getBoundingClientRect().width>'+folded,'expand dialog');
+        await click('.settings-window-expand');
+        await wait('document.querySelector(".settings-window-layer").getBoundingClientRect().width==='+folded,'restore dialog');
+        await click('.settings-close-button');
+        await wait('!document.querySelector(".settings-window-layer:modal")','return to workspace');
         await click('.sidebar-schedule');
         await wait('!!document.querySelector(".settings-add-button:enabled")','schedule ready');
         await delay(250);await shot(mode+'-schedule');
@@ -106,6 +119,18 @@ test('visual settings QA: every section, light/dark, narrow view and dropdown', 
             await wait('!document.querySelector(".settings-control-popup") && !!document.querySelector(".vera-settings")','escape closed dropdown, not settings');
         }else defects.push(mode+' no custom audio selector');
     }
+    await select('voice');
+    assert.equal(await run('document.querySelector("#settings-tts").open'),false,'advanced synthesis is deferred');
+    await run('document.querySelector(".settings-search").focus()');
+    await chat.command('Input.insertText',{text:'Supertonic'});
+    await wait('!!document.querySelector(".settings-search-result")','find the advanced control without browsing');
+    await click('.settings-search-result');
+    await wait('document.querySelector("#settings-tts").open && !!document.querySelector("#settings-tts input")','search reveals advanced synthesis');
+    await click('#settings-tts summary');
+    for (const id of ['daylight','terminal','aurora','graphite']) {
+        await theme(id);
+        verify(id+'-voice',await geometry());
+    }
     await size(1000,720);await theme('sakura');await select('voice');verify('typical-voice',await geometry());await shot('typical-voice');await select('model');verify('typical-model',await geometry());await shot('typical-model');
     await select('appearance');
     const setLanguage=async value=>{await click('#settings-language [role=combobox]');await wait('!!document.querySelector(".settings-control-popup")','language popup');await click('.settings-control-popup [role=option][data-value='+JSON.stringify(value)+']');await wait('document.documentElement.lang==='+JSON.stringify(value),'language applied');};
@@ -113,7 +138,9 @@ test('visual settings QA: every section, light/dark, narrow view and dropdown', 
     await size(600,560);await theme('obsidian');await home();verify('narrow-overview',await geometry());await shot('narrow-overview');
     for(const id of ids){await select(id);verify('narrow-'+id,await geometry());await shot('narrow-'+id);}
     await size(430,650);
-    await select('voice');verify('xs-voice',await geometry());await shot('xs-voice');
+    await click('.settings-section-jump [role=combobox]');await wait('!!document.querySelector(".settings-control-popup")','compact navigation opens');
+    await click('.settings-control-popup [data-value=voice]');await wait('!!document.querySelector("#settings-voice.active")','compact navigation selects voice');
+    verify('xs-voice',await geometry());await shot('xs-voice');
     if(await run('!!document.querySelector("#settings-voice .audio-device-menu [role=combobox]")')){
         const selector='#settings-voice .audio-device-menu [role=combobox]';
         await centerControl(selector);

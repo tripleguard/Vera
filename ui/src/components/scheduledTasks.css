@@ -5,7 +5,7 @@
 .schedule-inner { max-width:1100px; margin:auto; padding:56px clamp(16px,5vw,60px); }
 .schedule-page header { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:22px; }
 .schedule-inner > header { padding-inline:20px; }
-.schedule-page h2,.schedule-page h3 { font:680 36px/1.2 "Segoe UI Variable Display","Segoe UI",sans-serif; letter-spacing:-.035em; }
+.schedule-page h2,.schedule-page h3 { font:680 36px/1.2 var(--vera-ui-font); letter-spacing:-.035em; }
 .schedule-page h3 { font-size:27px; }
 .schedule-page :is(p,small) { display:block; font-size:13px; color:var(--vera-muted); line-height:1.55; }
 .schedule-page strong { font-weight:600; }
@@ -36,7 +36,7 @@
 .schedule-drawer label > :is(input,textarea),.schedule-drawer .settings-task-mode > strong { display:block; width:100%; margin:8px 0; }
 .schedule-drawer textarea {
     resize:vertical; border-radius:9px; padding:12px; border:1px solid var(--vera-border);
-    font:400 14px/1.5 "Segoe UI",sans-serif; background:var(--settings-surface); user-select:text;
+    font:400 14px/1.5 var(--vera-ui-font); background:var(--settings-surface); user-select:text;
 }
 .schedule-drawer textarea:focus { outline:1px solid var(--vera-accent); }
 .schedule-options { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:20px; }

@@ -16,50 +16,52 @@ type Section = {
 export function settingsCatalog(t: Translate): { label: string; sections: Section[] }[] {
     return [
         { label: t('Приложение', 'Application'), sections: [
-            { id: 'appearance', label: t('Оформление', 'Appearance'), description: t('Цвета, язык и оформление рабочего пространства.', 'Colors, language and workspace appearance.'),
-                entries: [{ label: t('Цветовая тема', 'Color theme'), target: 'settings-themes', aliases: 'skin colours dark светлая тёмная сакура' },
+            { id: 'appearance', label: t('Оформление', 'Appearance'), description: t('Шрифт и язык интерфейса.', 'Interface font and language.'),
+                entries: [{ label: t('Шрифт интерфейса', 'Interface font'), target: 'settings-interface-font', aliases: 'шрифт гарнитура font system системный Inter Segoe Arial Tahoma Verdana Calibri' },
                     { label: t('Язык интерфейса', 'Interface language'), target: 'settings-language', aliases: 'locale русский english' }] },
-            { id: 'chat', label: t('Чат', 'Chat'), description: t('Читаемость сообщений и отображение работы Веры.', 'Message readability and agent activity display.'),
+            { id: 'schemes', label: t('Цветовая схема', 'Color scheme'), description: t('Светлые и тёмные темы Веры.', 'Light and dark color palettes.'),
+                entries: [{ label: t('Каталог тем', 'Theme catalog'), target: 'settings-themes', aliases: 'skin colours colors palette светлая тёмная цветовая тема сакура dark light' }] },
+            { id: 'chat', label: t('Чат', 'Chat'), description: t('Размер текста, интервалы и логи.', 'Type size, spacing and logs.'),
                 entries: [{ label: t('Размер текста', 'Text size'), target: 'settings-chat-font', aliases: 'шрифт масштаб font typography zoom' },
                     { label: t('Плотность сообщений', 'Message density'), target: 'settings-chat-density', aliases: 'compact компактный spacing' },
                     { label: t('Показывать логи при запуске', 'Show logs on startup'), target: 'settings-chat-logs', aliases: 'logs debug trace инструмент tool терминал' }] },
-            { id: 'general', label: t('Общие', 'General'), description: t('Поведение мини-Веры на рабочем столе.', 'Mini-Vera behavior on your desktop.'),
+            { id: 'general', label: t('Общие', 'General'), description: t('Мини-Вера на рабочем столе.', 'Mini Vera on your desktop.'),
                 entries: [{ label: t('Плавающий виджет и автономность', 'Floating widget and autonomy'), target: 'settings-general', aliases: 'pet анимация мини-вера' },
                     { label: t('Общие настройки виджета', 'Widget settings'), target: 'settings-general', aliases: 'виджет widget' }] },
+            { id: 'about', label: t('О программе', 'About'), description: t('Версия Vera, обновления и помощь.', 'Vera version, updates and help.'),
+                entries: [{ label: t('Версия приложения', 'Application version'), target: 'settings-about-version', aliases: 'vera обновления релиз github version update release notes' },
+                    { label: t('Документация и поддержка', 'Documentation and support'), target: 'settings-about-help', aliases: 'help issues помощь руководство' },
+                    { label: t('Сведения о проекте', 'Project information'), target: 'settings-about-details', aliases: 'лицензия автор сайт исходники MIT license source author website llama.cpp' }] },
         ]},
         { label: t('Агент', 'Agent'), sections: [
-            { id: 'model', label: t('Модель', 'Model'), description: t('Локальные ресурсы, контекст, генерация и системные инструкции.', 'Local resources, context, generation and system instructions.'),
+            { id: 'model', label: t('Модель', 'Model'), description: t('Ресурсы, контекст и генерация.', 'Resources, context and generation.'),
                 entries: [{ label: t('Профиль ресурсов и контекст', 'Resource profile and context'), target: 'settings-model', aliases: 'экономный balanced context ctx память ram автосжатие автоматическое сжатие compact compaction' },
                     { label: t('Изображения и OCR', 'Images and OCR'), target: 'settings-vision', aliases: 'mmproj vision projector' },
                     { label: t('Графический ускоритель и GPU', 'Acceleration and GPU'), target: 'settings-acceleration', aliases: 'cuda vulkan cpu видеокарта offload' },
                     { label: t('Параметры генерации', 'Generation parameters'), target: 'settings-generation', aliases: 'temperature top_p top-p top-k top_k min-p min_p max_tokens repeat_penalty лимит токенов температура повтор' },
                     { label: t('Системный промпт', 'System prompt'), target: 'settings-prompt', aliases: 'инструкции instructions personality' }] },
-            { id: 'voice', label: t('Голос', 'Voice'), description: t('Микрофон, распознавание речи, синтез и громкость.', 'Microphone, speech recognition, synthesis and volume.'),
-                entries: [{ label: t('Микрофон и распознавание', 'Microphone and recognition'), target: 'settings-voice-input', aliases: 'mic audio microphone' },
+            { id: 'voice', label: t('Голос', 'Voice'), description: t('Устройства, обращение и озвучивание.', 'Devices, wake name and spoken replies.'),
+                entries: [{ label: t('Микрофон', 'Microphone'), target: 'settings-microphone', aliases: 'mic audio microphone ввод' },
                     { label: t('Голосовое обращение и ожидание фразы', 'Wake word and speech timeout'), target: 'settings-voice-activation', aliases: 'activation имя пауза' },
                     { label: t('Устройство вывода', 'Output device'), target: 'settings-voice-output', aliases: 'speaker звук audio' },
-                    { label: t('Озвучивание, громкость и скорость', 'Speech, volume and speed'), target: 'settings-tts', aliases: 'tts synthesis Supertonic качество' }] },
+                    { label: t('Когда озвучивать ответы', 'When to read replies'), target: 'settings-voice-input', aliases: 'speech output озвучивание режим' },
+                    { label: t('Голос и громкость', 'Voice and volume'), target: 'settings-voice-choice', aliases: 'volume уровень' },
+                    { label: t('Скорость и качество речи', 'Speech rate and quality'), target: 'settings-tts', aliases: 'tts synthesis Supertonic quality шаги' }] },
             { id: 'memory', label: t('Память', 'Memory'), description: t('Профиль, сохранённые факты и карта связей.', 'Profile, remembered facts and the memory graph.'),
                 entries: [{ label: t('Профиль и сохранённые факты', 'Profile and remembered facts'), target: 'settings-memory', aliases: 'memory граф поиск' }] },
         ]},
     ];
 }
 
-export function SettingsHome({ onSelect }: { onSelect: (id: string, target?: string) => void }) {
+export function SettingsNavigation({active,onSelect}:{active:string;onSelect:(id:string)=>void}) {
     const { t } = useVeraLocale();
-    const groups = settingsCatalog(t);
-    return <nav className="settings-nav settings-home" aria-label={t('Разделы настроек', 'Settings sections')}>
-        {groups.map(group => <section key={group.label} className="settings-home-group">
+    return <nav className="settings-nav settings-window-nav" aria-label={t('Разделы настроек','Settings sections')}>
+        {settingsCatalog(t).map(group=><section key={group.label}>
             <h3>{group.label}</h3>
-            <div className="settings-page-card">
-                {group.sections.map(({ id, label, description }) =>
-                    <button key={id} type="button" className="settings-nav-item settings-home-row" data-section={id}
-                        aria-label={label} onClick={() => onSelect(id)}>
-                        <span className="settings-home-icon"><SettingsGlyph section={id}/></span>
-                        <span className="settings-row-copy"><strong>{label}</strong><small>{description}</small></span>
-                        <ChevronRight className="settings-home-chevron" size={17} aria-hidden="true"/>
-                    </button>)}
-            </div>
+            {group.sections.map(({id,label})=><button type="button" key={id} className="settings-home-row settings-nav-item"
+                aria-current={active === id ? 'page' : undefined} data-section={id} onClick={()=>onSelect(id)}>
+                <span className="settings-home-icon"><SettingsGlyph section={id}/></span>{label}
+            </button>)}
         </section>)}
     </nav>;
 }

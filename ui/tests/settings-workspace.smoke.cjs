@@ -61,23 +61,30 @@ test('overview, custom settings controls, autosave queue, restart, scheduling an
     };
     await chat.command('Emulation.setDeviceMetricsOverride',{width:1240,height:850,deviceScaleFactor:1,mobile:false});
     await wait(`Boolean(document.querySelector('button[title="Настройки"]:enabled'))`,'settings ready');
+    await run('document.querySelector(".sidebar-settings").focus()');
     await click('button[title="Настройки"]');
-    await wait(`document.querySelectorAll('.settings-home-row').length===6`,'six overview pages');
+    await wait(`document.querySelectorAll('.settings-home-row').length===8`,'eight overview pages');
+    assert.deepEqual(await run(`[...document.querySelectorAll('.settings-home-row')].map(e=>e.dataset.section).sort()`),["about","appearance","chat","general","memory","model","schemes","voice"]);
     assert.equal(await run(`new Set([...document.querySelectorAll('.settings-home-row')].map(row =>
         row.querySelector('.settings-home-icon svg[aria-hidden="true"] path')?.getAttribute('d')
-    ).filter(Boolean)).size`), 6, 'each settings section has its own decorative glyph');
+    ).filter(Boolean)).size`), 8, 'each settings section has its own decorative glyph');
     assert.equal(await run(`document.querySelectorAll('.vera-settings select,.settings-footer').length`),0);
     await widget.evaluate(`window.veraDesktop.send('theme-updated','sakura');true`);
     await wait(`document.documentElement.dataset.veraTheme==='sakura'`,'light theme');
-    assert.ok(await run(`document.querySelector('.settings-overlay').getBoundingClientRect().left >=
-      document.querySelector('.session-sidebar').getBoundingClientRect().right - 1`), 'sidebar stays visible');
+    assert.ok(await run('(()=>{const d=document.querySelector(".settings-window-layer:modal"),r=d?.getBoundingClientRect();return !!r&&r.left>16&&r.top>16&&r.right<innerWidth-16&&r.bottom<innerHeight-16;})()'), 'centered, non-fullscreen settings window');
+    assert.ok(await run('document.activeElement.matches(".settings-search")'), 'search receives initial focus');
+    await run('document.querySelector(".settings-search").focus()');
+    await chat.command('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',modifiers:8,windowsVirtualKeyCode:9});
+    assert.ok(await run('!!document.activeElement.closest(".settings-window-layer:modal")'), 'Shift-Tab stays inside settings');
     await chat.command('Input.dispatchKeyEvent',{type:'keyDown',key:'k',code:'KeyK',modifiers:2,windowsVirtualKeyCode:75});
     await wait(`document.activeElement.matches('.settings-search')`, 'Ctrl+K focuses settings search');
     await chat.command('Input.dispatchKeyEvent',{type:'keyUp',key:'k',code:'KeyK',windowsVirtualKeyCode:75});
+    await chat.command('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await wait('!document.querySelector(".settings-overlay")','Escape returns focus to workspace');
+    assert.ok(await run('document.activeElement.matches(".sidebar-settings")'),'Escape restores focus to the opener');
     await click('.session-new-button');
-    await wait(`!document.querySelector('.settings-overlay')`, 'new session leaves settings');
     await click('.sidebar-settings');
-    await wait(`document.querySelectorAll('.settings-home-row').length===6`, 'sidebar reopens overview');
+    await wait(`document.querySelectorAll('.settings-home-row').length===8`, 'sidebar reopens overview');
     await screenshot('home-light');
     await page('appearance');
     await screenshot('appearance-light');
@@ -93,7 +100,7 @@ test('overview, custom settings controls, autosave queue, restart, scheduling an
     await wait(`getComputedStyle(document.querySelector('.settings-preview-user')).fontSize === '19px'
         && document.documentElement.dataset.veraChatDensity==='compact'
         && document.querySelector('#settings-chat-logs button').getAttribute('aria-checked')==='true'`,'display applied');
-    assert.deepEqual(await run(`JSON.parse(localStorage.getItem('vera_interface_preferences_v1'))`),{fontSize:19,density:'compact',logsOnStart:true});
+    assert.deepEqual(await run(`JSON.parse(localStorage.getItem('vera_interface_preferences_v1'))`),{fontFamily:'inter',fontSize:19,density:'compact',logsOnStart:true});
     await screenshot('chat-light');
 
     await number('.settings-search','Top-k',false);
@@ -137,6 +144,8 @@ test('overview, custom settings controls, autosave queue, restart, scheduling an
     await screenshot('general-light');
     await page('memory');
     await screenshot('memory-light');
+    await click('.settings-close-button');
+    await wait('!document.querySelector(".settings-window-layer:modal")','settings closed before scheduling');
     await click('.sidebar-schedule');
     await wait('!!document.querySelector("#schedule-page .settings-add-button:enabled")','schedule ready');
     await click('#schedule-page .settings-add-button');
@@ -208,6 +217,8 @@ test('real Rust profile autosaves model and disabled reminder, close flushes pen
             assert.equal(await run('document.querySelector('+JSON.stringify(toggle)+').getAttribute("aria-checked")'),'true');
             await click(toggle);
             await until(async()=>JSON.parse(await fs.readFile(configFile,'utf8')).model.auto_compact===false,'Auto-compaction toggle persisted disabled');
+            await click('.settings-close-button');
+            await wait('!document.querySelector(".settings-window-layer:modal")','settings closed before scheduling');
             await click('.sidebar-schedule');
             await wait('!!document.querySelector("#schedule-page .settings-add-button:enabled")','schedule ready');
             await click('#schedule-page .settings-add-button');

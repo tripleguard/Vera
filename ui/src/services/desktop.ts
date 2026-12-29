@@ -6,7 +6,7 @@ import { configureRustChat, WORKSPACE_DIRECTORY_STORAGE_KEY } from './agentTrans
 const windowActions = new Set(['toggle-chat', 'get-widget-visibility', 'set-widget-visibility', 'theme-updated', 'start-dragging',
     'widget-state', 'widget-run', 'widget-roam', 'widget-stop', 'get-widget-autonomy', 'set-widget-autonomy',
     'get-widget-seated', 'set-widget-seated', 'widget-perch', 'widget-quick-action', 'widget-gaze', 'widget-music-playing', 'widget-cancel-roam', 'take-widget-actions']);
-const chatActions = new Set(['minimize-chat', 'toggle-chat-fullscreen', 'quit-app', 'stop-timer-alarm', 'restart-app', 'window-state', 'runtime-update-status']);
+const chatActions = new Set(['minimize-chat', 'toggle-chat-fullscreen', 'quit-app', 'stop-timer-alarm', 'restart-app', 'window-state', 'runtime-update-status', 'check-vera-release']);
 const fileActions = new Set(['workspace-list-drives', 'workspace-parent-folder', 'workspace-confirm-folder', 'workspace-list-directory', 'workspace-create-file', 'workspace-office-preview', 'workspace-open-file', 'workspace-reveal-item', 'projects-list', 'projects-trash', 'open-external-url', 'clipboard-write-image']);
 const terminalActions = new Set(['terminal-input', 'terminal-resize', 'terminal-ack', 'terminal-clear', 'terminal-stop']);
 const events = new Set(['theme-changed', 'widget-visibility-changed', 'window-state-changed',

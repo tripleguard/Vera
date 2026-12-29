@@ -1,0 +1,13 @@
+.about-settings { display: grid; gap: 20px; }
+.about-settings .settings-page-section { margin: 0; }
+.about-settings .about-version { font-variant-numeric: tabular-nums; color: var(--vera-muted); user-select: text; }
+.about-copy { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 6px; color: var(--vera-muted); }
+.about-copy:hover { background: var(--vera-panel-muted); color: var(--vera-text); }
+.about-settings .settings-action-button { text-decoration: none; }
+.about-changes { border-block: 1px solid var(--vera-border); padding: 14px 0; }
+.about-changes summary { width: fit-content; color: var(--vera-text); cursor: pointer; font-size: 13px; font-weight: 540; }
+.about-changes ul { margin: 10px 0 0; padding-inline-start: 20px; list-style: disc; color: var(--vera-muted); font-size: 13px; line-height: 1.65; }
+.about-details > summary { color: var(--vera-muted); font-size: 13px; cursor: pointer; width: fit-content; }
+.about-details[open] > summary { margin-bottom: 8px; }
+.about-credit,.about-subtle { color: var(--vera-muted); font-size: 12px; }
+.about-credit { margin: 0 2px; }

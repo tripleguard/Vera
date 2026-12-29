@@ -13,10 +13,10 @@ test('A chat-created daily text file has independent verified attachments on suc
         await clock(0,8,59);
         app=await desktop('window.__veraTestRenderer=true;',{directory,args:['--rust-chat'],environment:root=>({VERA_RUST_CHAT_PROFILE:root,VERA_RUST_CHAT_URL:ep,VERA_RUST_CHAT_MODEL:'no-inference',VERA_SMOKE_SYSTEM_FIXTURE:'1'})});
         const chat=await app.view('chat'),pcall=action=>chat.evaluate("window.__TAURI_INTERNALS__.invoke('agent_profile',{action:"+JSON.stringify(action)+"})");
-        const box='.vera-workspace-composer input[role="combobox"]';
+        const box='.vera-workspace-composer-input';
         await until(()=>chat.evaluate("!!document.querySelector("+JSON.stringify(box+':enabled')+")"),'composer ready');
         const text='Запланируй создай файл «brief.txt» с текстом «Сводка готова» каждый день в 09:00';
-        await chat.evaluate("(function(){const i=document.querySelector("+JSON.stringify(box)+");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,"+JSON.stringify(text)+");i.dispatchEvent(new Event('input',{bubbles:true}));})()");
+        await chat.evaluate("(function(){const i=document.querySelector("+JSON.stringify(box)+");Object.getOwnPropertyDescriptor(Object.getPrototypeOf(i),'value').set.call(i,"+JSON.stringify(text)+");i.dispatchEvent(new Event('input',{bubbles:true}));})()");
         await until(()=>chat.evaluate("document.querySelector("+JSON.stringify(box)+").value==="+JSON.stringify(text)),'input set');
         await chat.evaluate('document.querySelector('+JSON.stringify(box)+').form.requestSubmit()');
         const state=()=>pcall({type:'heartbeat'}), first=await until(async()=>(await state())[0]||false,'chat did not schedule file');

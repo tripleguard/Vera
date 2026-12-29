@@ -1,5 +1,17 @@
 @tailwind base;
 
+/* Inter (SIL OFL 1.1). Two local subsets only; Latin-only sessions need
+   no Cyrillic download. Public font assets include the complete license. */
+@font-face {
+    font-family: "Vera Inter"; font-style: normal; font-display: swap; font-weight: 100 900;
+    src: url("/fonts/inter/inter-latin-wght-normal.woff2") format("woff2");
+}
+@font-face {
+    font-family: "Vera Inter"; font-style: normal; font-display: swap; font-weight: 100 900;
+    src: url("/fonts/inter/inter-cyrillic-wght-normal.woff2") format("woff2");
+    unicode-range: U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116;
+}
+
 .voice-live-preview {
     margin: 0 0 .4rem;
     padding-inline: .5rem;
@@ -28,86 +40,6 @@
     --vera-workspace-input-line: #41413f;
 }
 
-:root[data-vera-theme="daylight"] {
-    color-scheme: light;
-    --vera-workspace-main-bg: #ffffff;
-    --vera-workspace-sidebar-bg: #f6f6f5;
-    --vera-workspace-panel-soft: #fafaf9;
-    --vera-workspace-line: #e5e5e3;
-    --vera-workspace-title: #20201f;
-    --vera-workspace-text: #393938;
-    --vera-workspace-subtle: #6b6b68;
-    --vera-workspace-accent: #292927;
-    --vera-workspace-hover: #eeeeed;
-    --vera-workspace-active: #e6e6e3;
-    --vera-workspace-input-bg: #fdfdfc;
-    --vera-workspace-input-line: #d5d5d2;
-}
-
-:root[data-vera-theme="terminal"] {
-    color-scheme: dark;
-    --vera-workspace-main-bg: #121614;
-    --vera-workspace-sidebar-bg: #0e110f;
-    --vera-workspace-panel-soft: #1b211e;
-    --vera-workspace-line: #2d3831;
-    --vera-workspace-title: #e5ece6;
-    --vera-workspace-text: #cad5cd;
-    --vera-workspace-subtle: #96a89c;
-    --vera-workspace-accent: #abc7ac;
-    --vera-workspace-hover: #222a25;
-    --vera-workspace-active: #29362d;
-    --vera-workspace-input-bg: #1a201d;
-    --vera-workspace-input-line: #3e4c42;
-}
-
-:root[data-vera-theme="sakura"] {
-    color-scheme: light;
-    --vera-workspace-main-bg: #fffaf8;
-    --vera-workspace-sidebar-bg: #f8efee;
-    --vera-workspace-panel-soft: #fdf4f3;
-    --vera-workspace-line: #eadeda;
-    --vera-workspace-title: #342b2c;
-    --vera-workspace-text: #4e4143;
-    --vera-workspace-subtle: #796568;
-    --vera-workspace-accent: #8f4e60;
-    --vera-workspace-hover: #f6e9e9;
-    --vera-workspace-active: #f1e0e1;
-    --vera-workspace-input-bg: #fffdfb;
-    --vera-workspace-input-line: #e2cece;
-}
-
-:root[data-vera-theme="graphite"] {
-    color-scheme: dark;
-    --vera-workspace-main-bg: #242526;
-    --vera-workspace-sidebar-bg: #1e1f20;
-    --vera-workspace-panel-soft: #2b2c2d;
-    --vera-workspace-line: #3d3e40;
-    --vera-workspace-title: #f1efeb;
-    --vera-workspace-text: #d9d8d6;
-    --vera-workspace-subtle: #aca9a4;
-    --vera-workspace-accent: #e1be91;
-    --vera-workspace-hover: #303132;
-    --vera-workspace-active: #3b3b3b;
-    --vera-workspace-input-bg: #2d2e30;
-    --vera-workspace-input-line: #505052;
-}
-
-:root[data-vera-theme="aurora"] {
-    color-scheme: dark;
-    --vera-workspace-main-bg: #192027;
-    --vera-workspace-sidebar-bg: #151b21;
-    --vera-workspace-panel-soft: #212a33;
-    --vera-workspace-line: #323e49;
-    --vera-workspace-title: #ecf1f5;
-    --vera-workspace-text: #cbd5de;
-    --vera-workspace-subtle: #99a9b7;
-    --vera-workspace-accent: #abc6da;
-    --vera-workspace-hover: #26313a;
-    --vera-workspace-active: #303f4b;
-    --vera-workspace-input-bg: #202932;
-    --vera-workspace-input-line: #43525e;
-}
-
 :root {
     --vera-bg: var(--vera-workspace-main-bg);
     --setting-accent: #568aeb;
@@ -126,7 +58,9 @@
     --vera-user: var(--vera-workspace-hover);
     --vera-assistant: transparent;
     --vera-workspace-shell-bg: var(--vera-bg);
-    --conversation-width: 716px;
+    --conversation-width: 860px;
+    --vera-ui-font: "Vera Inter", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    --vera-mono-font: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
 }
 
 html,
@@ -146,9 +80,16 @@ html.vera-chat-root #root {
     background: var(--vera-workspace-shell-bg);
 }
 
+:root[data-vera-ui-font="system"] { --vera-ui-font: "Segoe UI", Tahoma, Arial, system-ui, "Vera Inter", sans-serif; }
+:root[data-vera-ui-font="arial"] { --vera-ui-font: Arial, "Segoe UI", "Vera Inter", sans-serif; }
+:root[data-vera-ui-font="tahoma"] { --vera-ui-font: Tahoma, "Segoe UI", "Vera Inter", sans-serif; }
+:root[data-vera-ui-font="verdana"] { --vera-ui-font: Verdana, "Segoe UI", "Vera Inter", sans-serif; }
+:root[data-vera-ui-font="calibri"] { --vera-ui-font: Calibri, "Segoe UI", "Vera Inter", sans-serif; }
+
 body {
     color: var(--vera-text);
-    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    font-family: var(--vera-ui-font);
+    font-synthesis: style;
 }
 
 .vera-shell {
@@ -466,9 +407,15 @@ body {
 }
 
 .runtime-confirm {
-    margin: auto;
-    overflow-wrap: anywhere;
+    margin:auto; width:min(375px,calc(100vw - 32px)); padding:20px;
+    border-radius:12px; box-shadow:0 16px 55px rgba(0,0,0,.24); overflow-wrap:anywhere;
 }
+.runtime-component-label { display:flex; align-items:center; gap:7px; color:var(--vera-muted); font:550 12px/1.4 var(--vera-ui-font); margin-bottom:12px; }
+.runtime-component-label span { width:6px; height:6px; border-radius:50%; background:var(--vera-accent); }
+.runtime-confirm #runtime-title { font:600 19px/1.25 var(--vera-ui-font); letter-spacing:-.035em; }
+.runtime-version-path { display:flex; align-items:center; gap:7px; font:12px/1.5 var(--vera-mono-font); color:var(--vera-muted); margin:8px 0; }
+.runtime-version-path b { color:var(--vera-text); font-weight:600; }
+.runtime-confirm .session-delete-confirm-actions button { min-height:32px; border-radius:6px; padding-inline:12px; }
 .runtime-confirm::backdrop {
     background: rgba(0, 0, 0, 0.56);
 }
@@ -564,14 +511,13 @@ body {
 .user-message-text {
     width: fit-content;
     min-width: 0;
-    max-width: min(100%, max(50%, 260px));
+    max-width: min(100%, max(77%, 260px));
     user-select: text;
     cursor: text;
     white-space: pre-wrap;
-    padding: 11px 15px;
-    border-radius: 13px;
-    border: 1px solid var(--vera-border);
-    background: var(--vera-bg-soft);
+    padding: 9px 14px;
+    border-radius: 11px 4px 11px 11px;
+    background: var(--vera-user);
     color: var(--vera-text);
     font-size: 15px;
     line-height: 1.55;
@@ -689,7 +635,7 @@ body {
     padding: 3px 8px;
     border-radius: 12px;
     background: color-mix(in srgb, currentColor 8%, transparent);
-    font: 500 12px/18px system-ui, sans-serif;
+    font: 500 12px/18px var(--vera-ui-font);
     color: inherit;
 }
 .source-chip span {
@@ -1451,6 +1397,39 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     background: var(--vera-bg-soft);
 }
 
+/* Slide rigid panes by their outside margin: chat takes the released space,
+   but file rows, xterm columns and native browser bounds don't resize each frame. */
+.vera-workspace-layout {
+    --drawer-duration: 180ms;
+    --drawer-curve: cubic-bezier(.22,.72,.24,1);
+    overflow: clip;
+}
+.vera-workspace-layout > .session-window-shell,
+.vera-workspace-layout > .workspace-panel {
+    transition: margin-left var(--drawer-duration) var(--drawer-curve),
+                margin-right var(--drawer-duration) var(--drawer-curve),
+                visibility 0s;
+}
+.vera-workspace-layout > [data-open="false"] {
+    visibility: hidden;
+    pointer-events: none;
+    transition-delay: 0s, 0s, var(--drawer-duration);
+}
+.vera-workspace-layout > .session-window-shell[data-open="false"] {
+    margin-left: calc(0px - var(--sidebar-width));
+}
+.vera-workspace-layout > .workspace-panel[data-open="false"] {
+    margin-right: calc(0px - var(--vera-panel-size));
+}
+@starting-style {
+    .vera-workspace-layout > .workspace-panel[data-open="true"] {
+        margin-right: calc(0px - var(--vera-panel-size));
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .vera-workspace-layout { --drawer-duration: 0s; }
+}
+
 .vera-workspace-layout .session-sidebar {
     width: 100%;
     min-width: 0;
@@ -1466,10 +1445,10 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 
 .session-sidebar-top {
     display: flex;
-    flex: 0 0 68px;
+    flex: 0 0 52px;
     align-items: center;
     justify-content: space-between;
-    padding: 0 13px 0 21px;
+    padding: 0 10px 0 15px;
 }
 
 .session-icon-button,
@@ -1485,15 +1464,15 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 
 .session-nav-item {
     display: flex;
-    width: calc(100% - 26px);
+    width: calc(100% - 16px);
     align-items: center;
-    gap: 12px;
-    min-height: 39px;
-    margin: 1px 13px;
-    border-radius: 7px;
-    padding: 8px 10px;
+    gap: 10px;
+    min-height: 33px;
+    margin: 1px 8px;
+    border-radius: 5px;
+    padding: 6px 9px;
     color: var(--vera-workspace-text);
-    font: 550 14px/1.35 "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    font: 460 13px/1.4 var(--vera-ui-font);
     text-align: left;
     transition: color 100ms ease, background 100ms ease;
 }
@@ -1504,7 +1483,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     color: var(--vera-workspace-accent);
 }
 
-.session-nav-item svg { width: 18px; height: 18px; stroke-width: 1.65; color: var(--vera-muted); }
+.session-nav-item svg { width: 16px; height: 16px; stroke-width: 1.55; color: var(--vera-muted); }
 .session-nav-item.active { background: var(--vera-workspace-active); color: var(--vera-text); }
 .session-nav-item.sidebar-settings { margin-bottom: 14px; }
 .session-sidebar .session-nav-item { flex-shrink: 0; }
@@ -1517,7 +1496,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 }
 
 .vera-workspace-layout .session-list {
-    padding: 18px 13px 20px;
+    padding: 18px 8px 12px;
 }
 
 .vera-workspace-layout .session-section-label {
@@ -1659,16 +1638,17 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     align-items: center;
     gap: 9px;
     color: var(--vera-text);
-    font: 19px/1.1 "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font: 19px/1.1 var(--vera-ui-font);
     letter-spacing: -.035em;
 }
 .vera-workspace-brand img { width: 31px; height: auto; }
-:root:is([data-vera-theme="daylight"], [data-vera-theme="sakura"]) .session-sidebar-top .vera-workspace-brand img {
+:root[data-vera-mode="light"] .session-sidebar-top .vera-workspace-brand img {
     filter: brightness(.72) saturate(1.6);
 }
 
 .vera-workspace-brand strong { font-weight: 650; }
 .conversation-title {
+    display:flex; align-items:baseline; gap:7px;
     flex: 1;
     min-width: 0;
     padding-inline: 12px;
@@ -1683,7 +1663,9 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     text-overflow: ellipsis;
     font-weight: 500;
 }
-.conversation-title small { color: var(--vera-muted); font-weight: 400; }
+.conversation-title small { min-width:0; max-width:32%; color:var(--vera-muted); font-size:12px; font-weight:400; }
+.conversation-title small::after { content:" /"; padding-left:3px; opacity:.6; }
+.conversation-title strong { min-width:0; font-size:12px; font-weight:510; }
 
 .vera-workspace-icon-button {
     display: inline-flex;
@@ -1762,7 +1744,8 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 .workspace-panel {
     position: relative;
     display: flex;
-    width: clamp(300px, var(--vera-workspace-panel-width, 320px), calc(100% - var(--vera-workspace-chat-reserve, 300px)));
+    --vera-panel-size: clamp(300px, var(--vera-workspace-panel-width, var(--vera-panel-default, 320px)), calc(100% - var(--vera-workspace-chat-reserve, 300px)));
+    width: var(--vera-panel-size);
     min-width: 300px;
     height: 100%;
     min-height: 0;
@@ -1803,7 +1786,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 }
 
 @media (width > 820px) {
-    .vera-workspace-layout:has(> .session-window-shell) > .workspace-panel {
+    .vera-workspace-layout[data-sessions-open="true"] > .workspace-panel {
         --vera-workspace-chat-reserve: 540px;
     }
 }
@@ -2885,7 +2868,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     min-height: 0;
     flex: 1;
     overflow-y: auto;
-    padding: 18px 28px;
+    padding: 26px clamp(16px,3vw,40px);
 }
 
 .vera-workspace-message-row {
@@ -2914,49 +2897,6 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     }
 }
 
-
-.conversation-welcome { display: none; }
-@media (min-height: 490px) {
-    .is-welcome .conversation-welcome {
-        display: flex;
-        align-items: center;
-        flex-direction: column;
-        margin-bottom: 18px;
-        color: var(--vera-text);
-    }
-    .conversation-welcome .vera-workspace-brand {
-        flex-direction: column;
-        font-size: clamp(26px, 4vh, 36px);
-        margin-bottom: clamp(10px, 3vh, 26px);
-    }
-    .conversation-welcome img {
-        width: auto;
-        height: clamp(90px, 19vh, 172px);
-    }
-    .welcome-directory {
-        display: inline-flex;
-        max-width: 95%;
-        align-items: center;
-        gap: 7px;
-        padding: 6px 9px;
-        border-radius: 7px;
-        font-size: 13px;
-        color: var(--vera-muted);
-    }
-    .welcome-directory strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--vera-text); }
-    .welcome-directory:hover { background: var(--vera-workspace-hover); color: var(--vera-text); }
-    .is-welcome .vera-workspace-messages { flex: 1.2 1 0; padding: 0; }
-    .is-welcome .vera-workspace-statusbar { margin-top: auto; }
-    .is-welcome .vera-workspace-composer-wrap { margin-block: 0 clamp(6px, 25vh - 60px, 285px); }
-}
-
-.vera-workspace-composer-wrap {
-    width: 100%;
-    max-width: calc(var(--conversation-width) + 56px);
-    flex: 0 0 auto;
-    margin: 0 auto;
-    padding: 0 28px 6px;
-}
 
 .vera-inline-code {
     display: inline;
@@ -3165,7 +3105,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     flex: 1;
     overflow-y: auto;
     padding: 7px 10px 10px;
-    font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+    font-family: var(--vera-mono-font);
 }
 
 .vera-workspace-log-entry {
@@ -3334,24 +3274,6 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     color: var(--vera-workspace-accent);
 }
 
-.vera-workspace-shell .vera-workspace-composer {
-    width: 100%;
-    margin: 0 auto;
-    border: 1px solid var(--vera-workspace-input-line);
-    border-radius: 15px;
-    background: var(--vera-workspace-input-bg);
-}
-
-.vera-workspace-shell .vera-workspace-composer:focus-within {
-    border-color: color-mix(in srgb, var(--vera-text) 36%, var(--vera-border));
-}
-
-.vera-workspace-shell .vera-workspace-composer:has(.composer-thinking .open),
-.vera-workspace-shell .vera-workspace-composer:has(.composer-skill-menu) {
-    position: relative;
-    overflow: visible;
-}
-
 .composer-skill-menu {
     position: absolute;
     z-index: 20;
@@ -3433,14 +3355,6 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     padding: 5px 7px;
 }
 
-.vera-workspace-composer-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    padding: 0 9px 8px;
-    gap: 2px;
-}
-
 .composer-thinking { flex: 0 0 auto; }
 .composer-thinking .audio-device-trigger {
     min-height: 32px;
@@ -3451,7 +3365,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     border-radius: 7px;
     color: var(--vera-workspace-text);
 }
-.composer-thinking .audio-device-trigger-copy strong { font: 500 13px/1.4 system-ui, sans-serif; }
+.composer-thinking .audio-device-trigger-copy strong { font: 500 12px/1.4 var(--vera-ui-font); }
 .composer-thinking .audio-device-trigger-copy > span { display: none; }
 .composer-thinking .audio-device-options {
     inset: auto 0 calc(100% + 10px) auto;
@@ -3523,8 +3437,6 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     border-radius: 8px;
     color: var(--vera-workspace-subtle);
 }
-.vera-workspace-composer-input { margin-bottom: 4px; }
-.vera-workspace-composer-input + * { margin-left: auto; }
 .vera-workspace-composer-tool:hover,
 .vera-workspace-composer-tool.active,
 .vera-workspace-mic-button:hover:not(:disabled),
@@ -3540,23 +3452,6 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 }
 .composer-send:disabled { background: var(--vera-workspace-active); color: var(--vera-muted); }
 .composer-send:hover:enabled { opacity: .84; }
-
-.vera-workspace-composer-input {
-    order: -1;
-    width: 100%;
-    min-width: 0;
-    flex: 1 0 100%;
-    border: 0;
-    outline: 0;
-    background: transparent;
-    padding: 14px 7px 10px;
-    color: var(--vera-text);
-    font-size: 15px;
-}
-
-.vera-workspace-composer-input::placeholder {
-    color: var(--vera-workspace-subtle);
-}
 
 /* The settings screen uses the same restrained surfaces as the workspace. */
 .settings-overlay {
@@ -3676,27 +3571,6 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     font-size: 0.75rem !important;
     opacity: 1 !important;
 }
-
-.theme-list {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
-    gap: 10px;
-}
-.theme-option {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 15px;
-    border: 1px solid var(--vera-border);
-    border-radius: 9px;
-    font-size: 14px;
-    color: var(--vera-text);
-    text-align: left;
-}
-.theme-option:hover { background: var(--vera-workspace-hover); }
-.theme-option.active { border-color: var(--vera-accent); }
-.theme-caption { flex: 1; font-weight: 550; }
-.theme-caption small { display: block; color: var(--vera-muted); font-weight: 400; font-size: 12px; }
 
 .settings-footer-button {
     border-radius: 7px;
@@ -3847,6 +3721,8 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 
 @media (max-width: 820px) {
     .vera-workspace-layout > .session-window-shell {
+        --sidebar-width: 272px;
+        left: 0;
         position: absolute;
         z-index: 20;
         width: 272px;
@@ -3984,25 +3860,12 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     }
 }
 
-.composer-hints {
-    margin: 6px 6px 0;
-    color: var(--vera-muted);
-    font-size: 11px;
-}
-.composer-hints span { padding-inline: 3px; }
 .vera-workspace-runtime-model:hover { color: var(--vera-muted); }
 .vera-workspace-main { container: conversation / inline-size; }
 @container conversation (max-width: 520px) {
-    .vera-workspace-composer-wrap { padding-inline: 12px; }
     .vera-workspace-messages { padding-inline: 16px; }
-    .composer-hints, .vera-workspace-runtime-model { display: none; }
-    .vera-workspace-composer-input + .vera-workspace-runtime-model + * { margin-left: auto; }
     .conversation-title { padding-inline: 3px; }
     .vera-workspace-window-actions button { width: 32px; }
-}
-@media (max-height: 570px) {
-    .conversation-welcome .vera-workspace-brand { flex-direction: row; }
-    .conversation-welcome img { height: 62px; }
 }
 .message-link { color: var(--vera-accent); text-decoration-color: var(--vera-muted); }
 .message-file-action {
@@ -4022,7 +3885,7 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 .vera-shell .lucide { stroke-width: 1.65; }
 .vera-shell .session-sidebar-top { background: transparent; }
 .vera-workspace-layout .session-search { margin: 4px 14px; }
-.vera-workspace-layout .session-row-title { font-size: 13px; }
+.vera-workspace-layout .session-row-title { font-size: 12.5px; }
 .settings-intro h2 {
     font-size: 24px;
     font-weight: 650;
@@ -4049,18 +3912,18 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
     .settings-intro h2 { font-size: 21px; }
 }
 
-.vera-workspace-shell { --sidebar-width: 240px; }
+.vera-workspace-shell { --sidebar-width: 218px; }
 .session-sidebar-top .sidebar-search-button { margin-left:auto; }
-.session-sidebar-top .vera-workspace-brand { font-size:23px; }
-.session-sidebar-top .vera-workspace-brand img { width:35px; }
+.session-sidebar-top .vera-workspace-brand { font-size:18px; gap:7px; }
+.session-sidebar-top .vera-workspace-brand img { width:25px; }
 .session-sidebar :is(button:focus-visible, .sidebar-search-button[aria-expanded=true]) {
     background:var(--vera-workspace-active);
     color:var(--vera-text);
 }
 @media (min-width:980px) {
-    .vera-shell:has(.session-window-shell) > .settings-overlay {
+    .vera-shell:has(.vera-workspace-layout[data-sessions-open="true"]) > .schedule-overlay {
         left:var(--sidebar-width);
-        border-radius:15px 0 0 15px;
+        border-radius:0;
         outline:1px solid var(--vera-workspace-line);
     }
     .vera-shell:has(> .settings-overlay) .session-sidebar :is(.session-nav-item.active,.session-row.active):not(:hover) {

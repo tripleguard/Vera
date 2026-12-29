@@ -1,15 +1,18 @@
+import { AboutSettings } from './components/AboutSettings';
+import { PreferenceGroup, PreferenceRow } from './components/PreferenceRows';
 import { ScheduledTasks } from './components/ScheduledTasks';
-import { SettingsHome, SettingsSearch, settingsCatalog } from './components/SettingsRail';
+import { SettingsNavigation, SettingsSearch, settingsCatalog } from './components/SettingsRail';
 import { AutomationInbox } from './components/AutomationInbox';
 import { SettingsSelect, SettingsSwitch } from './components/SettingsControls';
-import { useInterfacePreferences, setInterfacePreference } from './services/interfacePreferences';
+import { useInterfacePreferences, setInterfacePreference, UI_FONT_FAMILIES, isUIFontFamily } from './services/interfacePreferences';
 import { SkillGlyph } from './components/SkillGlyph';
 import { CompactMarker, useMarkers, type SnapshotScope } from './components/CompactMarker';
 import { ContextMeter } from './components/ContextMeter';
 import { MessageRewindActions, MessageRewindCancel } from './components/MessageRewind';
 import { startRewind, loadRewindState, cancelRewind, type RewindResult } from './services/sessionRewind';
 import { isCompactCommand, suggestCompact } from './services/sessionContext';
-import { VeraWordmark } from './components/VeraWordmark';
+import welcomePortrait from './assets/vera-welcome.webp';
+import './components/ChatComposer.css';
 import { tr, fmt, intlLocale, useVeraLocale, setVeraLocale, type VeraLocale } from './services/i18n';
 import { workspaceFolderError } from './services/workspaceFolderErrors';
 import { WorkspaceLogPanel, type LogEntry } from './components/WorkspaceLogPanel';
@@ -17,13 +20,15 @@ import { addEntry, diagnosticText, TurnLogBuffer } from './services/modelJournal
 import { WorkspaceFileMenu, WorkspaceFileNameDialog, type WorkspaceFileMenuPosition, type WorkspaceFileTarget } from './components/WorkspaceFileMenu';
 import { Fragment, Component, useSyncExternalStore, useEffect, useState, useRef, useCallback, useMemo, useLayoutEffect, useId, memo, lazy, Suspense, type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowLeft, HardDrive, Menu, X, ExternalLink, FolderOpen, FileText, FileStack, FilePlus2, Mic, MicOff, ArrowUp, Check, ChevronDown, ChevronRight, Pin, Trash2, Search, Plus, Save, PanelRight, PanelLeft, Volume2, Globe2, Minus, Maximize2, Minimize2, TerminalSquare, UploadCloud, Folder, File as FileIcon, RefreshCw, BookOpen, Wrench, Settings, Square } from 'lucide-react';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import { HardDrive, Menu, X, ExternalLink, FolderOpen, FileText, FileStack, FilePlus2, Mic, MicOff, ArrowUp, ChevronDown, ChevronRight, Pin, Trash2, Search, Plus, Save, PanelRight, PanelLeft, Volume2, Globe2, Minus, Maximize2, Minimize2, TerminalSquare, UploadCloud, Folder, File as FileIcon, RefreshCw, BookOpen, Wrench, Settings, Square } from 'lucide-react';
+import { AssistantMessageText } from './components/AssistantMessageText';
 import { version as appVersion } from '../package.json';
 import { attachmentImage, connectAgent, type AgentConnection, veraFetch, WORKSPACE_DIRECTORY_STORAGE_KEY, type AttachmentRef } from './services/agentTransport';
 import type { BrowserRequest } from './services/browser';
-import { useVeraTheme, VERA_THEMES, type VeraThemeId } from './services/theme';
+import { ColorSchemes } from './components/ColorSchemes';
+import { useVeraTheme, type VeraThemeId } from './services/theme';
 import { formatFactDate, getCategoryLabel, getMemorySourceLabel, mutateMemory, type MemoryFact, type MemoryPayload } from './services/memory';
+import { usePanelMotion } from './components/usePanelMotion';
 import { SessionPanelWindow } from './components/SessionPanelWindow';
 import {
     createSession,
@@ -106,12 +111,6 @@ type SkillEntry = {
     model_profile: string;
 };
 
-type ParsedMessage = {
-    cleanText: string;
-    sources: string[];
-    docPath: string | null;
-};
-
 const TOOL_ACTIVITY_LABELS: Record<string, string> = {
     get project_context() { return tr("Проверяет окружение проекта") },
     get project_terminal() { return tr("Работает в терминале проекта") },
@@ -165,48 +164,6 @@ async function loadSkillCatalog(signal?: AbortSignal): Promise<SkillEntry[]> {
     const payload = await response.json();
     if (!response.ok) throw new Error(payload?.error || tr("Не удалось загрузить навыки."));
     return Array.isArray(payload?.skills) ? payload.skills : [];
-}
-
-function parseMessage(text: string): ParsedMessage {
-    const sources: string[] = [];
-    let cleanText = text || '';
-    let docPath: string | null = null;
-
-    const docPathRe = /(Презентация создана|Документ сохранен|Документ сохранён|Файл создан):\s*([A-Z]:\\.*?\.(?:pptx|docx|xlsx|pdf|txt|md|csv|json))/i;
-    const docMatch = /^(Файл создан): ([A-Z]:\\[^\r\n]+\.(?:txt|md|docx|xlsx|pptx|py))$/i.exec(cleanText)
-        || docPathRe.exec(cleanText)
-        || /(?:Markdown создан|Документ Word создан|Excel таблица создана):\s*([A-Z]:\\.*?\.(?:docx|xlsx|txt|md))/i.exec(cleanText);
-    if (docMatch) {
-        docPath = (docMatch[2] || docMatch[1]).trim();
-    }
-
-    const sourceBlockRe = /\s*\((?:источники?|sources?):\s*([^)]+)\)/gi;
-    let blockMatch: RegExpExecArray | null = null;
-    while ((blockMatch = sourceBlockRe.exec(cleanText)) !== null) {
-        const urls = (blockMatch[1] || '').match(/https?:\/\/[^\s,)]+/g);
-        if (urls) {
-            for (const url of urls) {
-                if (!sources.includes(url)) sources.push(url);
-            }
-        }
-    }
-    cleanText = cleanText.replace(sourceBlockRe, '');
-
-    const standAloneUrls = cleanText.match(/https?:\/\/[^\s,)]+/g);
-    if (standAloneUrls) {
-        for (const url of standAloneUrls) {
-            if (!sources.includes(url)) sources.push(url);
-        }
-        // Do not show raw URLs in assistant text; show them only as source buttons.
-        cleanText = cleanText.replace(/https?:\/\/[^\s,)]+/g, '');
-    }
-
-    cleanText = cleanText
-        .replace(/[ \t]{2,}/g, ' ')
-        .replace(/\n{3,}/g, '\n\n')
-        .trim();
-
-    return { cleanText, sources, docPath };
 }
 
 function getDomain(url: string): string {
@@ -283,93 +240,6 @@ interface AudioDevicesPayload {
         output?: ActiveAudioDevice;
     };
     error?: string;
-}
-
-function CodeBlock({ code, language, isLightMode }: { code: string, language: string, isLightMode: boolean }) {
-    const [copied, setCopied] = useState(false);
-
-    const handleCopy = async () => {
-        try {
-            await navigator.clipboard.writeText(code);
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1200);
-        } catch {
-            setCopied(false);
-        }
-    };
-
-    return (
-        <div className={`rounded-xl border overflow-hidden ${isLightMode ? 'border-gray-200 bg-gray-50' : 'border-white/10 bg-black/30'}`}>
-            <div className={`flex items-center justify-between px-3 py-2 text-[11px] ${isLightMode ? 'bg-gray-100 text-gray-500' : 'bg-black/30 text-white/50'}`}>
-                <span className="uppercase tracking-wide">{language}</span>
-                <button
-                    onClick={handleCopy}
-                    className={`px-2 py-1 rounded-md transition-colors ${isLightMode
-                        ? 'hover:bg-gray-200 text-gray-600'
-                        : 'hover:bg-white/10 text-white/70'
-                        }`}
-                    title={tr("Скопировать код")}
-                >
-                    {copied ? tr("Скопировано") : tr("Копировать")}
-                </button>
-            </div>
-            <pre className={`m-0 p-3 overflow-x-auto text-[13px] leading-relaxed ${isLightMode ? 'text-gray-800' : 'text-gray-100'}`}>
-                <code>{code}</code>
-            </pre>
-        </div>
-    );
-}
-
-function AssistantMessageText({ text, isLightMode }: { text: string, isLightMode: boolean }) {
-    const markdownComponents = useMemo<Components>(() => ({
-        pre: ({ node, children }) => {
-            const code = node?.children[0];
-            if (code?.type !== 'element' || code.tagName !== 'code') return <pre>{children}</pre>;
-            const classes = code.properties.className;
-            const language = Array.isArray(classes)
-                ? classes.find(c => typeof c === 'string' && c.startsWith('language-'))
-                : undefined;
-            const raw = code.children.map(part => part.type === 'text' ? part.value : '').join('');
-            return <CodeBlock code={raw.replace(/\n$/, '')}
-                language={typeof language === 'string' ? language.slice(9) : 'text'} isLightMode={isLightMode} />;
-        },
-        p: ({ children }: any) => <p className="whitespace-pre-wrap leading-relaxed mb-2 last:mb-0">{children}</p>,
-        strong: ({ children }: any) => <strong className="font-semibold">{children}</strong>,
-        em: ({ children }: any) => <em className="italic">{children}</em>,
-        ul: ({ children }: any) => <ul className="list-disc pl-5 space-y-1 my-2">{children}</ul>,
-        ol: ({ children }: any) => <ol className="list-decimal pl-5 space-y-1 my-2">{children}</ol>,
-        li: ({ children }: any) => <li className="leading-relaxed">{children}</li>,
-        blockquote: ({ children }: any) => (
-            <blockquote className={`border-l-2 pl-3 italic my-2 ${isLightMode ? 'border-gray-300 text-gray-700' : 'border-white/20 text-white/70'}`}>
-                {children}
-            </blockquote>
-        ),
-        a: ({ href, children }: any) => (
-            <a
-                href={href}
-                onClick={(e: React.MouseEvent<HTMLAnchorElement>) => {
-                    if (href && ipcRenderer) {
-                        e.preventDefault();
-                        void ipcRenderer.openExternal(href);
-                    }
-                }}
-                className="message-link underline underline-offset-2"
-            >
-                {children}
-            </a>
-        ),
-        code: ({ children }) => <code className="vera-inline-code">{children}</code>,
-    }), [isLightMode]);
-
-    return (
-        <div className="space-y-2">
-            <ReactMarkdown
-                components={markdownComponents}
-            >
-                {text}
-            </ReactMarkdown>
-        </div>
-    );
 }
 
 function formatProcessingDuration(ms: number): string {
@@ -543,22 +413,6 @@ function SettingsChoiceMenu({
     );
 }
 
-function PreferenceGroup({ title, description, id, children }: { title: string; description?: string; id?: string; children: ReactNode }) {
-    return <section className="settings-page-section" id={id}>
-        <div className="settings-group-heading"><h3>{title}</h3>{description && <p>{description}</p>}</div>
-        <div className="settings-page-card">{children}</div>
-    </section>;
-}
-
-function PreferenceRow({ label, description, children, id, stack = false }: {
-    label: string; description?: string; children: ReactNode; id?: string; stack?: boolean;
-}) {
-    return <div id={id} className={`settings-row${stack ? ' settings-row-stack' : ''}`}>
-        <div className="settings-row-copy"><strong>{label}</strong>{description && <small>{description}</small>}</div>
-        <div className="settings-row-control">{children}</div>
-    </div>;
-}
-
 function AudioDeviceMenu({
     devices, value, systemLabel, disabled, onChange,
 }: {
@@ -592,6 +446,7 @@ type LeaveSettings = (afterClose?: () => void) => Promise<void>;
 function SettingsModal({
     closeAction,
     pendingLlama,
+    aboutRuntime,
     isOpen,
     onClose,
     currentThemeId,
@@ -605,6 +460,7 @@ function SettingsModal({
     onThemeChange: (themeId: VeraThemeId) => void;
     initialSection?: string;
     pendingLlama?: string;
+    aboutRuntime: { label: string; busy: boolean; open: () => void };
 }) {
     const { locale, t, saving: languageSaving, saveError: languageSaveError } = useVeraLocale();
     const interfacePreferences = useInterfacePreferences();
@@ -638,7 +494,9 @@ function SettingsModal({
     const promptDirty = promptSettings !== null && (
         promptDraft !== promptSettings.content || promptCustom !== promptSettings.is_custom
     );
-    const [activeSettingsSection, setActiveSettingsSection] = useState('home');
+    const [activeSettingsSection, setActiveSettingsSection] = useState('general');
+    const [expandedWindow, setExpandedWindow] = useState(false);
+    const settingsWindow = useRef<HTMLDialogElement>(null);
     const [settingsTarget, setSettingsTarget] = useState<string | null>(null);
     const [widgetVisible, setWidgetVisibleState] = useState(true);
     const [widgetSeated, setWidgetSeated] = useState(false);
@@ -647,7 +505,6 @@ function SettingsModal({
     const [widgetAutonomySaving, setWidgetAutonomySaving] = useState(false);
     const settingsContentRef = useRef<HTMLDivElement>(null);
     const settingsDialogRef = useRef<HTMLDivElement>(null);
-    const closeButtonRef = useRef<HTMLButtonElement>(null);
 
     const savingSettingsRef = useRef(false);
     const revisions = useRef({ config: 0, prompt: 0 });
@@ -728,16 +585,17 @@ function SettingsModal({
     useEffect(() => {
         if (!isOpen) return;
         const previousFocus = document.activeElement as HTMLElement | null;
-        closeButtonRef.current?.focus({ preventScroll: true });
+        const nativeDialog = settingsWindow.current;
+        if (nativeDialog && !nativeDialog.open) nativeDialog.showModal();
+        nativeDialog?.querySelector<HTMLInputElement>(".settings-search")?.focus({ preventScroll: true });
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
                 event.preventDefault();
                 void closeAction.current();
             } else if (event.key === 'Tab' && settingsDialogRef.current) {
-                const sidebar = window.innerWidth >= 980 ? document.querySelector('.vera-workspace-layout > .session-window-shell') : null;
-                const controls = [settingsDialogRef.current, sidebar].flatMap(root => root ? Array.from(root.querySelectorAll<HTMLElement>(
-                    'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-                )) : []).filter(element => element.getClientRects().length > 0);
+                const controls = Array.from(settingsDialogRef.current.querySelectorAll<HTMLElement>(
+                    'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], summary, [tabindex]:not([tabindex="-1"])'
+                )).filter(element => element.getClientRects().length > 0);
                 if (!controls.length) return;
                 const first = controls[0];
                 const last = controls[controls.length - 1];
@@ -753,13 +611,15 @@ function SettingsModal({
         document.addEventListener('keydown', onKeyDown);
         return () => {
             document.removeEventListener('keydown', onKeyDown);
+            if (nativeDialog?.open) nativeDialog.close();
             previousFocus?.focus();
         };
     }, [isOpen]);
 
     useEffect(() => {
         if (isOpen) {
-            setActiveSettingsSection(initialSection || 'home');
+            setActiveSettingsSection(initialSection && initialSection !== 'home' ? initialSection : 'general');
+            setExpandedWindow(false);
             setSettingsTarget(null);
             setMessage('');
             setConfigLoaded(false);
@@ -1288,38 +1148,40 @@ function SettingsModal({
     if (!isOpen) return null;
 
     return (
-        <div className="settings-overlay absolute inset-0 flex items-center justify-center text-[var(--vera-text)]">
-            <motion.div
-                ref={settingsDialogRef}
-                role="dialog"
-                aria-labelledby="vera-settings-title"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                className="vera-settings settings-workspace w-full h-full flex flex-col overflow-hidden"
-            >
+        <dialog ref={settingsWindow} className="settings-overlay settings-window-layer" data-expanded={expandedWindow}
+            aria-label={t('Настройки','Settings')} onCancel={event => {event.preventDefault(); closeSettings();}}
+            onClick={event => {
+                if (event.target !== event.currentTarget) return;
+                const r=event.currentTarget.getBoundingClientRect();
+                if (event.clientX<r.left || event.clientX>r.right || event.clientY<r.top || event.clientY>r.bottom) closeSettings();
+            }}>
+            <motion.div ref={settingsDialogRef} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+                className="vera-settings settings-workspace settings-window">
+                <aside className="settings-window-rail no-drag-region" aria-label={t('Навигация по настройкам','Settings navigation')}>
+                    <div className="settings-rail-title">{t('Настройки','Settings')}</div>
+                    <SettingsSearch onSelect={goToSettingsSection} localModel={!config?.model?.use_external_server}/>
+                    <SettingsNavigation active={activeSettingsSection} onSelect={goToSettingsSection}/>
+                </aside>
                 <header className="settings-header settings-topbar no-drag-region">
-                    <div className="settings-breadcrumb">
-                        {activeSettingsSection === 'home'
-                            ? <div className="settings-top-title"><strong>Vera</strong><ChevronRight size={14} aria-hidden="true"/><span>{t('Настройки','Settings')}</span></div>
-                            : <>
-                                <button type="button" className="settings-home-button" onClick={() => goToSettingsSection('home')}
-                                    title={t('Все настройки', 'All settings')} aria-label={t('Все настройки', 'All settings')}><ArrowLeft size={17}/><span>{t('Настройки','Settings')}</span></button>
-                                <ChevronRight className="settings-breadcrumb-separator" size={14} aria-hidden="true"/>
-                                <SettingsSelect className="settings-section-jump" ariaLabel={t('Раздел настроек','Settings section')}
-                                    value={activeSettingsSection} options={settingsCatalog(t).flatMap(group => group.sections.map(section => ({value:section.id,label:section.label})))}
-                                    onChange={id => goToSettingsSection(id)}/>
-                            </>}
+                    <div className="settings-breadcrumb settings-intro">
+                        <button className="settings-home-button" type="button" onClick={()=>goToSettingsSection('general')}
+                            title={t('Общие настройки','General settings')}>{t('Настройки','Settings')}</button>
+                        <span className="settings-breadcrumb-separator" aria-hidden="true">/</span>
+                        <h2 id="vera-settings-title">{sectionInfo?.label}</h2>
+                        <SettingsSelect className="settings-section-jump" ariaLabel={t('Раздел настроек','Settings section')}
+                            value={activeSettingsSection} options={settingsCatalog(t).flatMap(group => group.sections.map(section => ({value:section.id,label:section.label})))}
+                            onChange={id => goToSettingsSection(id)}/>
                     </div>
                     <div className="settings-top-actions">
-                        {activeSettingsSection === "memory" && <SettingsSearch onSelect={goToSettingsSection} localModel={!config?.model?.use_external_server}/>}
-
-                        <button ref={closeButtonRef} onClick={closeSettings} type="button"
+                        <button type="button" className="settings-window-expand" aria-pressed={expandedWindow} onClick={()=>setExpandedWindow(v=>!v)}
+                            title={expandedWindow?t('Восстановить размер','Restore size'):t('Развернуть настройки','Expand settings')}>
+                            {expandedWindow?<Minimize2 size={15}/>:<Maximize2 size={15}/>}</button>
+                        <button onClick={closeSettings} type="button"
                             disabled={loading || languageSaving || !!applyingAudio || widgetAutonomySaving || cudaBusy || !!testingAudio}
-                            aria-label={tr("Закрыть настройки")} title={tr("Закрыть настройки")} className="settings-close-button"><X size={19}/></button>
+                            aria-label={tr("Закрыть настройки")} title={tr("Закрыть настройки")} className="settings-close-button"><X size={17}/></button>
                     </div>
                 </header>
-                <div className="settings-layout min-h-0 flex-1 no-drag-region">
+                <div className="settings-layout min-h-0 no-drag-region">
                     <div ref={settingsContentRef} className="settings-content flex-1 overflow-y-auto"
                         onFocusCapture={event => {
                             if (event.target instanceof HTMLInputElement && ['text','number','time','date'].includes(event.target.type)
@@ -1339,14 +1201,7 @@ function SettingsModal({
                             {tr("Загрузка...")}
                         </div>
                     ) : (
-                        <div className="space-y-6">
-                            <header className="settings-intro">
-                                <div className="settings-title-line">
-                                <h2 id="vera-settings-title">{activeSettingsSection === 'home' ? t('Настройки','Settings') : sectionInfo?.label}</h2>
-                                {activeSettingsSection !== "memory" && <SettingsSearch onSelect={goToSettingsSection} localModel={!config?.model?.use_external_server}/>}
-                                </div>
-                                <p>{activeSettingsSection === 'home' ? t('Настройте внешний вид, общение и работу Веры.', 'Customize how Vera looks, speaks and works.') : sectionInfo?.description}</p>
-                            </header>
+                        <div className="settings-document">
                             {restartPending && <div className="settings-notice restart">
                                 <div><strong>{t('Изменения вступят в силу после перезапуска', 'Restart to apply changes')}</strong>
                                     <small>{t('Конфигурация уже сохранена. Перезапустите Веру, когда будет удобно.', 'Your configuration is saved. Restart Vera when convenient.')}</small></div>
@@ -1367,30 +1222,16 @@ function SettingsModal({
                                 {savingDomain ? t('Применяю изменения…', 'Applying changes…') : configDirty
                                     ? t('Изменения ожидают сохранения', 'Changes pending') : savedNotice}
                             </div>
-                            {activeSettingsSection === 'home' && <SettingsHome onSelect={goToSettingsSection}/>}
                             <section id="settings-appearance" className={`settings-anchor ${activeSettingsSection === 'appearance' ? 'active' : ''}`}>
-                                <PreferenceGroup id="settings-themes" title={t('Цветовая тема', 'Color theme')}
-                                    description={t('Выберите настроение рабочего пространства.', 'Choose the look and feel of your workspace.')}>
-                                    <div className="settings-theme-grid theme-list">
-                                        {VERA_THEMES.map(theme => (
-                                            <button key={theme.id} type="button" onClick={() => onThemeChange(theme.id)}
-                                                aria-pressed={currentThemeId === theme.id}
-                                                className={`theme-option settings-theme-tile ${currentThemeId === theme.id ? 'active' : ''}`}>
-                                                <span className="settings-theme-preview" aria-hidden="true"
-                                                    style={{ '--mini-bg': theme.swatches[0], '--mini-panel': theme.swatches[1], '--mini-accent': theme.swatches[2] } as React.CSSProperties}>
-                                                    <span className="settings-theme-mini-rail"><i/><i/><i/></span>
-                                                    <span className="settings-theme-mini-chat"><i/><b/><span/></span>
-                                                </span>
-                                                <span className="settings-theme-caption"><span>{theme.name}</span>
-                                                    {currentThemeId === theme.id && <Check size={15} aria-label={tr("Выбрано")}/>}
-                                                </span>
-                                                <small>{theme.description}</small>
-                                            </button>
-                                        ))}
-                                    </div>
-                                </PreferenceGroup>
-                                <PreferenceGroup id="settings-language" title={t('Предпочтения', 'Preferences')}>
-                                    <PreferenceRow label={t('Язык интерфейса', 'Interface language')} description={t('Применяется сразу и сохраняется в профиле.', 'Applied immediately and saved in your profile.')}>
+
+                                <PreferenceGroup id="settings-interface-preferences" title={t('Предпочтения', 'Preferences')}>
+                                    <PreferenceRow id="settings-interface-font" label={t('Шрифт интерфейса', 'Interface font')}>
+                                        <SettingsSelect ariaLabel={t('Шрифт интерфейса', 'Interface font')} value={interfacePreferences.fontFamily}
+                                            options={UI_FONT_FAMILIES.map(value => ({ value, label: value === 'system' ? t('Системный (Segoe UI)', 'System (Segoe UI)') :
+                                                value === 'inter' ? 'Inter' : value.charAt(0).toUpperCase()+value.slice(1) }))}
+                                            onChange={value => { if (isUIFontFamily(value)) updatePreference('fontFamily', value); }}/>
+                                    </PreferenceRow>
+                                    <PreferenceRow id="settings-language" label={t('Язык интерфейса', 'Interface language')} description={t('Применяется сразу и сохраняется в профиле.', 'Applied immediately and saved in your profile.')}>
                                         <SettingsSelect ariaLabel={t('Язык интерфейса', 'Interface language')} value={locale}
                                             disabled={languageSaving} options={[{ value: 'ru', label: 'Русский' }, { value: 'en', label: 'English' }]}
                                             onChange={value => void setVeraLocale(value as VeraLocale)}/>
@@ -1398,6 +1239,10 @@ function SettingsModal({
                                     {languageSaveError && <p className="settings-inline-error" role="alert">{t('Не удалось сохранить язык.', 'Could not save your language.')}</p>}
                                 </PreferenceGroup>
                             </section>
+
+                            {activeSettingsSection === 'schemes' && <section id="settings-schemes" className="settings-anchor active">
+                                <ColorSchemes value={currentThemeId} onChange={onThemeChange}/>
+                            </section>}
 
                             <section id="settings-chat" className={`settings-anchor ${activeSettingsSection === 'chat' ? 'active' : ''}`}>
                                 <PreferenceGroup title={t('Текст и пространство', 'Text and spacing')}>
@@ -1560,11 +1405,10 @@ function SettingsModal({
                                     <SettingsSwitch checked={widgetAutonomy} disabled={widgetAutonomySaving} onChange={applyWidgetAutonomy}
                                         label={tr("Самостоятельные занятия мини-Веры")} description={widgetSeated ? t("Иногда Вера качает ногами или машет рукой.", "Vera occasionally swings her feet or waves.") : tr("В свободное время Вера бегает, прыгает и иногда дремлет.")}/>
                                 </PreferenceGroup>
-                                <PreferenceGroup title={t('Приложение', 'Application')}>
-                                    <PreferenceRow label={t('Версия Vera', 'Vera version')} description={t('Настольное приложение на Rust и Tauri.', 'Desktop application built on Rust and Tauri.')}>
-                                        <span className="settings-value-chip">{appVersion}</span>
-                                    </PreferenceRow>
-                                </PreferenceGroup>
+                            </section>
+
+                            <section id="settings-about" className={`settings-anchor ${activeSettingsSection === 'about' ? 'active' : ''}`}>
+                                <AboutSettings runtime={config.model?.use_external_server ? undefined : aboutRuntime}/>
                             </section>
 
                             <section id="settings-model" className={`settings-anchor ${activeSettingsSection === 'model' ? 'active' : ''}`}>
@@ -1721,7 +1565,7 @@ function SettingsModal({
                                                 <label htmlFor="system-prompt-editor"><FileText size={15} aria-hidden="true" />{tr("Инструкции для модели")}</label>
                                                 <span className={`prompt-mode-badge ${promptCustom ? 'custom' : ''}`}>{promptCustom ? tr("Свой промпт") : tr("По умолчанию")}</span>
                                             </div>
-                                            <textarea
+                                           <textarea
                                                 id="system-prompt-editor"
                                                 className="prompt-editor"
                                                 value={promptDraft}
@@ -1775,63 +1619,15 @@ function SettingsModal({
 
                             <section id="settings-voice" className={`settings-anchor ${activeSettingsSection === 'voice' ? 'active' : ''}`}>
                                 {audioDevices?.error && <div className="settings-notice error" role="alert">{tr("Не удалось получить список устройств:")} {audioDevices.error}</div>}
-                                <PreferenceGroup title={t('Ввод и распознавание','Input and recognition')} id="settings-voice-input"
-                                    description={t('Устройства ввода и приём голосовых запросов.','Input devices and speech recognition.')}>
+                                <PreferenceGroup id="settings-voice-input" title={t('Разговор','Conversation')}>
                                     <SettingsSwitch checked={config.audio?.voice_enabled !== false}
                                         onChange={checked => handleChange('audio','voice_enabled',checked,'boolean')}
-                                        label={tr("Голосовой режим")} description={tr("Включает приём голосовых запросов и позволяет озвучивать ответы.")}/>
-                                    <PreferenceRow label={tr("Микрофон")} description={t('Устройство для записи речи. Выбор сохраняется сразу.','Speech input device. Selection is saved immediately.')}>
-                                        <div className="settings-device-actions">
-                                            <AudioDeviceMenu devices={audioDevices?.inputs || []} value={config.audio?.input_device}
-                                                systemLabel={tr("Системный микрофон")} disabled={applyingAudio !== null}
-                                                onChange={selector => void applyAudioDevice('input',selector)}/>
-                                            <button type="button" className="settings-action-button" onClick={() => runAudioTest('input')}
-                                                disabled={testingAudio !== null || applyingAudio !== null}>
-                                                <Mic size={14}/>{testingAudio === 'input' ? tr("Слушаю 2 секунды…") : t('Проверить микрофон','Test microphone')}
-                                            </button>
-                                        </div>
-                                    </PreferenceRow>
-                                    {(audioDevices?.active?.input?.fallback_reason || audioTest?.kind === 'input') && <div className="settings-device-feedback" role="status">
-                                        {audioDevices?.active?.input?.fallback_reason && <p>{audioDevices.active.input.fallback_reason}</p>}
-                                        {audioTest?.kind === 'input' && <p>{audioTest.text}</p>}
-                                    </div>}
-                                </PreferenceGroup>
-                                <PreferenceGroup id="settings-voice-activation" title={t('Голосовая активация','Hands-free activation')}
-                                    description={t('Обращение по имени и ожидание запроса.','Wake word and speech timeout.')}>
+                                        label={tr("Голосовой режим")}/>
                                     <SettingsSwitch checked={config.audio?.wake_enabled === true}
                                         onChange={checked => handleChange('audio','wake_enabled',checked,'boolean')}
                                         label={tr("Фоновая активация по имени")}
-                                        description={tr("Скажите «Вера» или «Вера, стоп», чтобы прервать ответ. После обращения по имени Вера ждёт следующую фразу.")}/>
-                                    <PreferenceRow id="settings-wake-word" label={tr("Имя для голосового обращения")}
-                                        description={t('Короткое слово, на которое Вера откликается.','The short word that wakes Vera.')}>
-                                        <input aria-label={tr("Имя для голосового обращения")} type="text" maxLength={64}
-                                            value={config.activation_word || ''} onChange={e => handleChange('','activation_word',e.target.value,'string')} className="settings-value-input"/>
-                                    </PreferenceRow>
-                                    <PreferenceRow label={t('Ожидание фразы','Speech timeout')}
-                                        description={t('Сколько секунд ждать речь после обращения.','Seconds to wait for speech after the wake word.')}>
-                                        <div className="settings-unit-control"><input aria-label={tr("Ожидание фразы после обращения (сек)")} type="number" min={0} step={0.1}
-                                            value={config.silence_timeout ?? 0} onChange={e => handleChange('','silence_timeout',e.target.value,'float')} className="settings-value-input"/>
-                                            <span>{t('сек','sec')}</span></div>
-                                    </PreferenceRow>
-                                </PreferenceGroup>
-                                <PreferenceGroup id="settings-voice-output" title={t('Озвучивание ответов','Speech output')}
-                                    description={t('Устройство вывода, условия озвучивания и голос.','Output device, speech behavior and voice.')}>
-                                    <PreferenceRow label={tr("Устройство вывода")} description={t('Куда Вера будет выводить свой голос.','Where Vera plays her speech.')}>
-                                        <div className="settings-device-actions">
-                                            <AudioDeviceMenu devices={audioDevices?.outputs || []} value={config.audio?.output_device}
-                                                systemLabel={tr("Системный выход")} disabled={applyingAudio !== null}
-                                                onChange={selector => void applyAudioDevice('output',selector)}/>
-                                            <button type="button" className="settings-action-button" onClick={() => runAudioTest('output')}
-                                                disabled={testingAudio !== null || applyingAudio !== null}>
-                                                <Volume2 size={14}/>{testingAudio === 'output' ? tr("Запускаю…") : tr("Проверить звук")}
-                                            </button>
-                                        </div>
-                                    </PreferenceRow>
-                                    {(audioDevices?.active?.output?.fallback_reason || audioTest?.kind === 'output') && <div className="settings-device-feedback" role="status">
-                                        {audioDevices?.active?.output?.fallback_reason && <p>{audioDevices.active.output.fallback_reason}</p>}
-                                        {audioTest?.kind === 'output' && <p>{audioTest.text}</p>}
-                                    </div>}
-                                    <PreferenceRow label={tr("Когда озвучивать ответы")} description={t('Выберите, какие ответы читать вслух.','Choose which answers Vera reads aloud.')}>
+                                        description={t('Скажите «Вера, стоп», чтобы прервать ответ.', 'Say “Vera, stop” to interrupt a reply.')}/>
+                                    <PreferenceRow label={tr("Когда озвучивать ответы")}>
                                         <SettingsSelect value={config.tts?.speak_responses || 'voice_only'} ariaLabel={tr("Когда озвучивать ответы")}
                                             options={[
                                                 {value:'voice_only',label:tr("Только на голосовые запросы"),description:tr("Озвучивать ответы после голосового обращения")},
@@ -1839,7 +1635,39 @@ function SettingsModal({
                                                 {value:'off',label:tr("Не озвучивать ответы"),description:tr("Ответы остаются только в чате")},
                                             ]} onChange={value => handleChange('tts','speak_responses',value,'string')}/>
                                     </PreferenceRow>
-                                    <PreferenceRow label={tr("Голос")} description={t('Стандартные голоса локального синтезатора Supertonic.','Built-in voices of the local Supertonic synthesizer.')}>
+                                </PreferenceGroup>
+                                <PreferenceGroup id="settings-voice-output" title={t('Устройства и голос','Devices and voice')}>
+                                    <PreferenceRow id="settings-microphone" label={tr("Микрофон")}>
+                                        <div className="settings-device-actions">
+                                            <AudioDeviceMenu devices={audioDevices?.inputs || []} value={config.audio?.input_device}
+                                                systemLabel={tr("Системный микрофон")} disabled={applyingAudio !== null}
+                                                onChange={selector => void applyAudioDevice('input',selector)}/>
+                                            <button type="button" className="settings-action-button" title={t('Проверить микрофон','Test microphone')} onClick={() => runAudioTest('input')}
+                                                disabled={testingAudio !== null || applyingAudio !== null}>
+                                                <Mic size={14} aria-hidden="true"/>{testingAudio === 'input' ? tr("Слушаю 2 секунды…") : <><span aria-hidden="true">{t('Проверить','Test')}</span><span className="sr-only">{t('Проверить микрофон','Test microphone')}</span></>}
+                                            </button>
+                                        </div>
+                                    </PreferenceRow>
+                                    {(audioDevices?.active?.input?.fallback_reason || audioTest?.kind === 'input') && <div className="settings-device-feedback" role="status">
+                                        {audioDevices?.active?.input?.fallback_reason && <p>{audioDevices.active.input.fallback_reason}</p>}
+                                        {audioTest?.kind === 'input' && <p>{audioTest.text}</p>}
+                                    </div>}
+                                    <PreferenceRow label={tr("Устройство вывода")}>
+                                        <div className="settings-device-actions">
+                                            <AudioDeviceMenu devices={audioDevices?.outputs || []} value={config.audio?.output_device}
+                                                systemLabel={tr("Системный выход")} disabled={applyingAudio !== null}
+                                                onChange={selector => void applyAudioDevice('output',selector)}/>
+                                            <button type="button" className="settings-action-button" title={tr('Проверить звук')} onClick={() => runAudioTest('output')}
+                                                disabled={testingAudio !== null || applyingAudio !== null}>
+                                                <Volume2 size={14} aria-hidden="true"/>{testingAudio === 'output' ? tr("Запускаю…") : <><span aria-hidden="true">{t('Проверить','Test')}</span><span className="sr-only">{tr('Проверить звук')}</span></>}
+                                            </button>
+                                        </div>
+                                    </PreferenceRow>
+                                    {(audioDevices?.active?.output?.fallback_reason || audioTest?.kind === 'output') && <div className="settings-device-feedback" role="status">
+                                        {audioDevices?.active?.output?.fallback_reason && <p>{audioDevices.active.output.fallback_reason}</p>}
+                                        {audioTest?.kind === 'output' && <p>{audioTest.text}</p>}
+                                    </div>}
+                                    <PreferenceRow id="settings-voice-choice" label={tr("Голос")}>
                                         <SettingsSelect value={['Lily','F1','F2','F3','F4','F5'].includes(config.tts?.voice_name)?config.tts.voice_name:'Lily'}
                                             ariaLabel={tr("Голос")} options={[
                                                 {value:'Lily',label:tr("Вера"),description:tr("Рекомендуется")},
@@ -1850,9 +1678,6 @@ function SettingsModal({
                                                 {value:'F5',label:tr("Ева"),description:tr("Женский голос")},
                                             ]} onChange={value => handleChange('tts','voice_name',value,'string')}/>
                                     </PreferenceRow>
-                                </PreferenceGroup>
-                                <PreferenceGroup id="settings-tts" title={t('Параметры синтеза','Synthesis settings')}
-                                    description={t('Комфортная громкость, темп и качество речи.','Listening volume, speech rate and quality.')}>
                                     <PreferenceRow label={tr("Громкость голоса")}>
                                         <div className="settings-volume-control">
                                             <input aria-label={tr("Громкость голоса")} type="range" min={0} max={100} step={1} value={ttsVolumePercent}
@@ -1864,6 +1689,26 @@ function SettingsModal({
                                                 className="settings-value-input"/><span>%</span></div>
                                         </div>
                                     </PreferenceRow>
+                                </PreferenceGroup>
+                                <details id="settings-voice-activation" className="settings-disclosure settings-group">
+                                    <summary><strong>{t('Имя и время ожидания','Wake name and timeout')}</strong></summary>
+                                    <div className="settings-page-card">
+                                    <PreferenceRow id="settings-wake-word" label={tr("Имя для голосового обращения")}
+                                        description={t('Короткое слово, на которое Вера откликается.','The short word that wakes Vera.')}>
+                                        <input aria-label={tr("Имя для голосового обращения")} type="text" maxLength={64}
+                                            value={config.activation_word || ''} onChange={e => handleChange('','activation_word',e.target.value,'string')} className="settings-value-input"/>
+                                    </PreferenceRow>
+                                    <PreferenceRow label={t('Ожидание фразы','Speech timeout')}
+                                        description={t('Сколько секунд ждать речь после обращения.','Seconds to wait for speech after the wake word.')}>
+                                        <div className="settings-unit-control"><input aria-label={tr("Ожидание фразы после обращения (сек)")} type="number" min={0} step={0.1}
+                                            value={config.silence_timeout ?? 0} onChange={e => handleChange('','silence_timeout',e.target.value,'float')} className="settings-value-input"/>
+                                            <span>{t('сек','sec')}</span></div>
+                                    </PreferenceRow>
+                                    </div>
+                                </details>
+                                <details id="settings-tts" className="settings-disclosure settings-group">
+                                    <summary><strong>{t('Скорость и качество речи','Speech rate and quality')}</strong></summary>
+                                    <div className="settings-page-card">
                                     <PreferenceRow label={tr("Скорость речи")} description={t('1,0 — обычный темп.','1.0 is the normal speech rate.')}>
                                         <div className="settings-unit-control"><input aria-label={tr("Скорость речи")} type="number" min={0.7} max={2} step={0.05}
                                             value={config.tts?.speed ?? 1.15} onChange={e => handleChange('tts','speed',e.target.value,'float')} className="settings-value-input"/><span>×</span></div>
@@ -1872,7 +1717,8 @@ function SettingsModal({
                                         <div className="settings-unit-control"><input aria-label={tr("Качество синтеза")} type="number" min={1} max={10}
                                             value={config.tts?.total_steps ?? 5} onChange={e => handleChange('tts','total_steps',e.target.value,'number')} className="settings-value-input"/></div>
                                     </PreferenceRow>
-                                </PreferenceGroup>
+                                    </div>
+                                </details>
                             </section>
 
 
@@ -1882,7 +1728,7 @@ function SettingsModal({
                 </div>
 
             </motion.div>
-        </div>
+        </dialog>
     );
 }
 
@@ -2085,10 +1931,6 @@ const MessageBubble = memo(function MessageBubble({
     onImageContextMenu,
 }: MessageProps) {
     useVeraLocale();
-    const parsedMessage = useMemo(
-        () => (msg.role === 'assistant' ? parseMessage(msg.text) : null),
-        [msg.role, msg.text],
-    );
     const [preview, setPreview] = useState<(AttachmentRef & { src: string }) | null>(null);
     const pictureRow = useRef<HTMLDivElement>(null);
     const sessionId = msg.imageAttachment?.sessionId;
@@ -2163,7 +2005,6 @@ const MessageBubble = memo(function MessageBubble({
                     {msg.text && <div>{msg.text}</div>}
                 </>
             ) : (() => {
-                const { cleanText, sources, docPath } = parsedMessage as ParsedMessage;
                 return (
                     <>
                         {msg.thoughts && <ThinkingBlock
@@ -2171,32 +2012,10 @@ const MessageBubble = memo(function MessageBubble({
                             streaming={msg.streaming && !msg.text}
                             durationMs={msg.processingDurationMs}
                         />}
-                        <AssistantMessageText text={cleanText} isLightMode={isLightMode} />
-                        <SourceChips sources={sources} />
+                        <AssistantMessageText text={msg.text} isLightMode={isLightMode} streaming={msg.streaming} chips={SourceChips} showReceipt={!msg.generatedFile} />
                         {msg.generatedFile && <button className="message-file-action message-generated-file" title={msg.generatedFile.path}
                             onClick={async()=>{try{if(!ipcRenderer) throw new Error(tr("Команда доступна в настольной Vera"));const file=msg.generatedFile!;if(isOfficePath(file.path)){requestOffice(file.path);return;}await ipcRenderer.invoke(/\.py$/i.test(file.name)?'workspace-reveal-item':'workspace-open-file',file.path);}catch(e){window.alert(String(e));}}}>
                             <FolderOpen size={14}/>{msg.generatedFile.name} · {formatFileSize(msg.generatedFile.size)}</button>}
-                        {!msg.generatedFile && docPath && (
-                            <div className={`flex flex-wrap gap-1.5 mt-2 pt-2 border-t ${isLightMode ? 'border-gray-200' : 'border-white/5'}`}>
-                                <button
-                                    onClick={async () => {
-                                        try {
-                                            if (!ipcRenderer) throw new Error(tr("Команда доступна в настольной Vera"));
-                                            await ipcRenderer.invoke('workspace-reveal-item', docPath);
-                                        } catch (error) {
-                                            window.alert(
-                                                fmt("Не удалось открыть папку: {0}", [error instanceof Error ? error.message : String(error)]),
-                                            );
-                                        }
-                                    }}
-                                    className="message-file-action"
-                                    title={docPath}
-                                >
-                                    <FolderOpen size={12} />
-                                    {tr("Открыть папку с файлом")}
-                                </button>
-                            </div>
-                        )}
                         {msg.tokensPerSecond && msg.tokensPerSecond > 0 && (
                             <div className="assistant-speed-meter" title={tr("Скорость генерации по данным модели")}>
                                 {msg.tokensPerSecond.toFixed(1)} {tr("ток/с")}
@@ -2456,6 +2275,7 @@ function WorkspacePanel({
     onClose: () => void;
 }) {
     const panel = useRef<HTMLElement>(null);
+    const { paint, nativeReady } = usePanelMotion(panel, visible);
     const drag = useRef<{
         pointer: number;
         startX: number;
@@ -2695,8 +2515,8 @@ function WorkspacePanel({
     const rootName = rootPath.split(/[\\/]/).filter(Boolean).pop() || rootPath;
 
     return (
-        <aside ref={panel} className="workspace-panel no-drag-region"
-            style={{ display: visible ? undefined : 'none' }}>
+        <aside ref={panel} id="workspace-drawer" className="workspace-panel no-drag-region"
+            data-open={visible} data-mode={mode} aria-hidden={!visible} style={{ display: paint ? undefined : 'none' }}>
             <div className="workspace-resize-handle" role="separator" aria-label={tr("Ширина рабочей панели")} aria-orientation="vertical" tabIndex={0}
                 onPointerDown={event => {
                     if (event.button !== 0 || !panel.current || drag.current) return;
@@ -2757,9 +2577,9 @@ function WorkspacePanel({
                 </button>}
                 {mode === 'context' && <button className="ctx-close-panel" type="button" aria-label={tr('Закрыть панель контекста','Close context panel')} onClick={()=>{onClose();requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>('.ctx-trigger')?.focus({preventScroll:true}));}}><X size={15}/></button>}
             </div>
-            {mode === 'context' && visible && <div ref={contextHost} className="ctx-panel-host"/>}
+            {mode === 'context' && paint && <div ref={contextHost} className="ctx-panel-host"/>}
 
-            {mode === 'files' && officeTarget ? (visible && <Suspense fallback={<div className="workspace-navigation-status">{tr('Загрузка…','Loading…')}</div>}>
+            {mode === 'files' && officeTarget ? (paint && <Suspense fallback={<div className="workspace-navigation-status">{tr('Загрузка…','Loading…')}</div>}>
                 <OfficePreview key={officeTarget.path} root={officeTarget.root} path={officeTarget.path} onBack={()=>{
                     onOfficeBack(); requestAnimationFrame(()=>panel.current?.querySelector<HTMLButtonElement>('.workspace-tree button[title="'+CSS.escape(officeTarget.path)+'"]')?.focus({preventScroll:true}));
                 }}/></Suspense>) : mode === 'files' ? (
@@ -2839,12 +2659,12 @@ function WorkspacePanel({
                 onCreate={name => createFile(createTarget, name)} />}
             {terminalOpened && (
                 <Suspense fallback={<div className="workspace-panel-error">{tr("Загрузка терминала...")}</div>}>
-                    <WorkspaceTerminal active={visible && mode === 'terminal'} request={terminalRequest} />
+                    <WorkspaceTerminal active={visible && mode === 'terminal'} shown={paint && mode === 'terminal'} request={terminalRequest} />
                 </Suspense>
             )}
             {mode === 'browser' && (
                 <Suspense fallback={<div className="workspace-panel-error">{tr("Загрузка панели…")}</div>}>
-                    <WorkspaceBrowser visible={visible && browserVisible} session={session} onClose={onClose} />
+                    <WorkspaceBrowser visible={nativeReady && browserVisible} session={session} onClose={onClose} />
                 </Suspense>
             )}
         </aside>
@@ -3054,6 +2874,8 @@ function ChatView({
     const [skillsOpen, setSkillsOpen] = useState(false);
     const [notesOpen, setNotesOpen] = useState(false);
     const [input, setInput] = useState('');
+    const [composerExpanded, setComposerExpanded] = useState(false);
+    const composerId = useId();
     const [status, setStatus] = useState('listening');
     const leaveSettings = useRef<LeaveSettings>(async () => {});
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -3136,7 +2958,7 @@ function ChatView({
     const [historyRevision,setHistoryRevision] = useState(0);
     const rewoundRangesRef = useRef<Array<{session:string;first:number;last:number;token:string}>>([]);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
-    const composerInputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+    const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
     const [mentionCaret, setMentionCaret] = useState<number | null>(null);
     const [emptyCompaction, setEmptyCompaction] = useState(0);
     const [skillCatalog, setSkillCatalog] = useState<SkillEntry[] | null>(null);
@@ -3467,6 +3289,7 @@ function ChatView({
         setActiveSessionId(null);
         setMessages([]);
         setInput('');
+        setComposerExpanded(false);
         setAttachedFile(null);
         setRenderWindow(120);
         setHistoryCursor(null);
@@ -3581,6 +3404,7 @@ function ChatView({
         setMessages([]);
         if (clearDraft) {
             setInput('');
+            setComposerExpanded(false);
             setAttachedFile(null);
         }
         setRenderWindow(120);
@@ -3755,7 +3579,9 @@ function ChatView({
     const [updatePrompt, setUpdatePrompt] = useState<'install' | 'restart' | null>(null);
     const updateTag = llamaUpdate?.latest?.tag || (llamaUpdate?.latest?.build ? `b${llamaUpdate.latest.build}` : tr("новая сборка"));
     useLayoutEffect(() => {
-        if (updatePrompt) updateDialog.current?.showModal();
+        const dialog=updateDialog.current;
+        if (updatePrompt && dialog && !dialog.open) dialog.showModal();
+        else if (!updatePrompt && dialog?.open) dialog.close();
     }, [updatePrompt]);
 
     const installLlamaUpdate = useCallback(async () => {
@@ -4646,7 +4472,8 @@ function ChatView({
     const showChatContext = !projectsOpen && !skillsOpen && !notesOpen && !isSettingsOpen;
     const contextAvailable = showChatContext && (isConnected || composerAvailable);
     useEffect(()=>{ if(!contextAvailable && workspacePanelMode==='context') setWorkspacePanelMode('files'); },[contextAvailable,workspacePanelMode]);
-    const ComposerField=rewoundScope?'textarea':'input';
+    const showWelcome = messages.length === 0 && !activePending && isSessionHydrated && composerAvailable && !logsOpen && !activeTaskId && !projectsOpen && !skillsOpen && !notesOpen;
+    const expandLabel = composerExpanded ? tr('Свернуть поле ввода', 'Collapse input') : tr('Развернуть поле ввода', 'Expand input');
     const imageMenu = <ImageContextMenu menu={imageContextMenu} onClose={() => setImageContextMenu(null)} />;
 
     return (
@@ -4664,6 +4491,15 @@ function ChatView({
                         return true;
                     }} /> : <SettingsModal
                     closeAction={leaveSettings}
+                    aboutRuntime={{
+                        busy: llamaUpdating,
+                        label: llamaUpdate?.installed ? tr("Перезапустить", "Restart") : llamaUpdate?.update_available
+                            ? tr("Обновить движок", "Update runtime") : tr("Проверить", "Check now"),
+                        open: () => { void leaveSettings.current(() => {
+                            if (llamaUpdate?.update_available && !llamaUpdate.installed) setUpdatePrompt('install');
+                            else void checkRustRuntimeRelease();
+                        }); },
+                    }}
                     pendingLlama={llamaUpdate?.installed ? llamaUpdate.latest?.tag : undefined}
                     isOpen={isSettingsOpen}
                     onClose={() => setIsSettingsOpen(false)}
@@ -4678,10 +4514,13 @@ function ChatView({
                 </ImagePreviewOverlay>
             ) : imageMenu}
 
-            <div className="vera-workspace-layout">
-            {sessionsPanelOpen && (
+            <div className="vera-workspace-layout" data-sessions-open={sessionsPanelOpen}>
                 <SessionPanelWindow
-                    onHide={() => setSessionsPanelOpen(false)}
+                    visible={sessionsPanelOpen}
+                    onHide={() => {
+                        setSessionsPanelOpen(false);
+                        requestAnimationFrame(() => document.getElementById('open-sessions-drawer')?.focus({preventScroll:true}));
+                    }}
                     onTitle={setSessionTitle}
                     onSettings={() => switchPanel('home')}
                     onSchedule={() => switchPanel('schedule')}
@@ -4714,9 +4553,8 @@ function ChatView({
                     }}
                     activeSection={skillsOpen ? 'skills' : projectsOpen ? 'projects' : notesOpen ? 'notes' : null}
                 />
-            )}
             <main
-                className={`vera-workspace-main${messages.length === 0 && !activePending && isSessionHydrated && composerAvailable && !logsOpen && !activeTaskId && !attachedFile ? ' is-welcome' : ''}`}
+                className={`vera-workspace-main${showWelcome ? ' is-welcome' : ''}${composerExpanded ? ' is-composer-expanded' : ''}`}
                 onDragEnter={handleDragEnter}
                 onDragOver={handleDragOver}
                 onDragLeave={handleDragLeave}
@@ -4742,7 +4580,11 @@ function ChatView({
             <div className="vera-workspace-topbar drag-region">
                 {!sessionsPanelOpen && (
                     <button className="vera-workspace-icon-button no-drag-region" title={tr("Показать сессии")}
-                        aria-label={tr("Показать сессии")} onClick={() => setSessionsPanelOpen(true)}>
+                        id="open-sessions-drawer" aria-controls="sessions-drawer" aria-expanded={false}
+                        aria-label={tr("Показать сессии")} onClick={() => {
+                            setSessionsPanelOpen(true);
+                            requestAnimationFrame(() => document.getElementById('hide-sessions-drawer')?.focus({preventScroll:true}));
+                        }}>
                         <PanelLeft size={17} />
                     </button>
                 )}
@@ -4756,7 +4598,7 @@ function ChatView({
                         onClick={() => setWorkspacePanelOpen(value => !value)}
                         className={workspacePanelOpen ? 'active' : ''}
                         title={workspacePanelOpen ? tr("Скрыть рабочую панель") : tr("Показать рабочую панель")}
-                        aria-expanded={workspacePanelOpen}
+                        id="toggle-workspace-drawer" aria-controls="workspace-drawer" aria-expanded={workspacePanelOpen}
                     >
                         <PanelRight size={17} />
                     </button>
@@ -4874,6 +4716,13 @@ function ChatView({
                 {!composerAvailable&&activePending&&<div className="flex justify-end"><MessageRewindCancel
                     disabled={!!rewindBusy||!isConnected} busy={rewindBusy==='cancel'} onCancel={()=>void undoMessageRewind()}/></div>}
                 {composerAvailable && <>
+                {showWelcome && (
+                    <div className="conversation-welcome">
+                        <img src={welcomePortrait} alt="" draggable={false} width={415} height={512} />
+                        <h1>{tr('Чем помочь?', 'How can I help?')}</h1>
+                        <p>{tr('Твой локальный ИИ-помощник.', 'Your local AI assistant.')}</p>
+                    </div>
+                )}
                 {attachedFile && !attachmentPreviewUrl && (
                     <div className="attachment-preview-wrap">
                         <div className="attachment-card">
@@ -4909,17 +4758,6 @@ function ChatView({
                     className="hidden"
                 />
 
-                {messages.length === 0 && !activePending && (
-                    <div className="conversation-welcome">
-                        <h1><VeraWordmark welcome /></h1>
-                        {ipcRenderer && <button type="button" className="welcome-directory"
-                            onClick={chooseDirectory} title={workspacePath || tr("Выбрать рабочую папку")}>
-                            <Folder size={15} />
-                            {workspacePath ? <>{tr("Работа в")} <strong>{workspaceName}</strong></> : tr("Выбрать рабочую папку")}
-                            <ChevronDown size={14} />
-                        </button>}
-                    </div>
-                )}
                 <div className="vera-composer-status">
                     {taskPlan && (
                         <div className="vera-task-plan">
@@ -4964,7 +4802,7 @@ function ChatView({
                     <p className="voice-live-preview" data-testid="voice-live-preview" aria-live="off"
                         aria-label={tr('Распознавание речи', 'Live transcription')}>{voicePartial}</p>
                 )}
-                <form onSubmit={handleSend} className="vera-workspace-composer">
+                <form onSubmit={handleSend} className={`vera-workspace-composer${composerExpanded ? ' expanded' : ''}`}>
                     {compactSuggestion && <div className="composer-skill-menu composer-command-menu" id={commandListId} role="listbox" aria-label={tr('Команды чата','Chat commands')}>
                         <div className="command-section" aria-hidden="true">{tr('Сессия','Session')}</div>
                         <button id={commandListId + '-0'} type="button" role="option" aria-selected="true" tabIndex={-1}
@@ -5005,21 +4843,11 @@ function ChatView({
                             </button>
                         </div>
                     )}
-                    <div className="vera-workspace-composer-row">
-                        <button
-                            type="button"
-                            onClick={() => fileInputRef.current?.click()}
-                            className={`vera-workspace-composer-tool ${hasDraftAttachment ? 'active' : ''}`}
-                            disabled={!isSessionHydrated||!rewindCanCompose}
-                            title={tr("Прикрепить файл")}
-                            aria-label={tr("Прикрепить файл")}
-                        >
-                            <Plus size={18} />
-                        </button>
-
-                        <ComposerField
-                            ref={(element: HTMLInputElement| HTMLTextAreaElement | null)=>{composerInputRef.current=element;}}
-                            {...(rewoundScope ? { rows: 2 } : { type:'text' })}
+                    <div className="composer-edit">
+                        <textarea
+                            ref={composerInputRef}
+                            id={composerId}
+                            rows={2}
                             value={input}
                             onChange={(event) => {
                                 setInput(event.currentTarget.value);
@@ -5034,16 +4862,24 @@ function ChatView({
                                 }
                             }}
                             onKeyDown={event => {
-                                if (event.nativeEvent.isComposing) return;
+                                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                                 if (compactSuggestion) {
                                     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setMentionCaret(null); }
-                                    else if (event.key === 'Tab' || (event.key === 'Enter' && !isCompactCommand(input))) {
+                                    else if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey && !isCompactCommand(input))) {
                                         event.preventDefault(); completeCompact(compactSuggestion);
+                                    } else if (event.key === 'Enter' && !event.shiftKey) {
+                                        event.preventDefault(); event.currentTarget.form?.requestSubmit();
                                     }
                                     return;
                                 }
                                 if (!skillMenuOpen) {
-                                    if (rewoundScope && event.key==='Enter' && !event.shiftKey) {event.preventDefault();event.currentTarget.form?.requestSubmit();}
+                                    if (event.key === 'Enter' && !event.shiftKey) {
+                                        event.preventDefault();
+                                        event.currentTarget.form?.requestSubmit();
+                                    }
+                                    if (event.key === 'Escape' && composerExpanded) {
+                                        event.preventDefault(); event.stopPropagation(); setComposerExpanded(false);
+                                    }
                                     return;
                                 }
                                 if (event.key === 'Escape') {
@@ -5054,13 +4890,17 @@ function ChatView({
                                     event.preventDefault();
                                     const step = event.key === 'ArrowDown' ? 1 : -1;
                                     setSkillIndex((selectedSkillIndex + step + skillMatches.length) % skillMatches.length);
-                                } else if (skillMatches.length && (event.key === 'Enter' || event.key === 'Tab')) {
+                                } else if (skillMatches.length && ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab')) {
                                     event.preventDefault();
                                     chooseSkill(skillMatches[selectedSkillIndex]);
+                                } else if (event.key === 'Enter' && !event.shiftKey) {
+                                    event.preventDefault();
+                                    event.currentTarget.form?.requestSubmit();
                                 }
                             }}
                             role="combobox"
                             aria-label={tr("Сообщение")}
+                            aria-describedby="composer-shortcut-hint"
                             aria-autocomplete="list"
                             aria-expanded={skillMenuOpen || !!compactSuggestion}
                             aria-controls={skillMenuOpen ? skillListId : compactSuggestion ? commandListId : undefined}
@@ -5070,22 +4910,33 @@ function ChatView({
                                 ? tr("Загрузка предыдущего диалога...")
                                 : modelStarting ? tr("Сообщение отправится после загрузки модели")
                                 : (attachmentPreviewUrl ? tr("Спросите об изображении…") : attachedFile ? tr("Спросите о прикреплённом файле...") : tr("Написать сообщение..."))}
-                            className={`vera-workspace-composer-input${rewoundScope?' rewound-textarea':''}`}
+                            className="vera-workspace-composer-input"
                         />
-                        {(activeTaskId || speechActive) && (
-                            <button
-                                type="button"
-                                disabled={isStopping}
-                                onClick={activeTaskId ? handleStop : () => {
-                                    agentRef.current?.send({ type: 'voice_stop_speech' });
-                                }}
-                                className="vera-workspace-stop-button"
-                                title={activeTaskId ? tr("Остановить ответ") : tr("Остановить озвучивание")}
-                                aria-label={activeTaskId ? tr("Остановить ответ") : tr("Остановить озвучивание")}
-                            >
-                                <Square size={14} fill="currentColor" />
-                            </button>
-                        )}
+
+                        <button type="button" className="composer-expand" title={expandLabel} aria-label={expandLabel}
+                            aria-expanded={composerExpanded} aria-controls={composerId}
+                            onMouseDown={event => { if (document.activeElement === composerInputRef.current) event.preventDefault(); }}
+                            onClick={() => setComposerExpanded(value => !value)}>
+                            {composerExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                        </button>
+                    </div>
+                    <div className="vera-workspace-composer-row">
+                        <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className={`vera-workspace-composer-tool ${hasDraftAttachment ? 'active' : ''}`}
+                            disabled={!isSessionHydrated||!rewindCanCompose}
+                            title={tr("Прикрепить файл")}
+                            aria-label={tr("Прикрепить файл")}
+                        >
+                            <Plus size={18} />
+                        </button>
+
+                        {ipcRenderer && <button type="button" className="welcome-directory vera-workspace-composer-tool"
+                            onClick={chooseDirectory} title={workspacePath || tr("Выбрать рабочую папку", "Choose workspace folder")}
+                            aria-label={workspacePath ? tr("Рабочая папка", "Workspace folder") + ": " + workspacePath : tr("Выбрать рабочую папку", "Choose workspace folder")}>
+                            <Folder size={17} />
+                        </button>}
                         {isAgentReady && runtimeInfo.model_name && (
                             <button type="button" className="vera-workspace-runtime-model" title={runtimeInfo.model_path || runtimeInfo.model_name}
                                 onClick={() => openSettingsSection('model')}>{runtimeInfo.model_name.replace(/\.gguf$/i, '')}</button>
@@ -5100,6 +4951,7 @@ function ChatView({
                                 />
                             </div>
                         )}
+                        <span className="composer-spacer" aria-hidden="true" />
                         <button
                             type="button"
                             onClick={toggleVoice}
@@ -5113,6 +4965,20 @@ function ChatView({
                         </button>
                         {activePending&&<MessageRewindCancel disabled={!!rewindBusy||!isConnected} busy={rewindBusy==='cancel'}
                             onCancel={()=>void undoMessageRewind()}/>}
+                        {(activeTaskId || speechActive) && (
+                            <button
+                                type="button"
+                                disabled={isStopping}
+                                onClick={activeTaskId ? handleStop : () => {
+                                    agentRef.current?.send({ type: 'voice_stop_speech' });
+                                }}
+                                className="vera-workspace-stop-button"
+                                title={activeTaskId ? tr("Остановить ответ") : tr("Остановить озвучивание")}
+                                aria-label={activeTaskId ? tr("Остановить ответ") : tr("Остановить озвучивание")}
+                            >
+                                <Square size={14} fill="currentColor" />
+                            </button>
+                        )}
                         {!activeTaskId && !speechActive && (
                             <button type="submit" className="composer-send" title={tr("Отправить")} aria-label={tr("Отправить")}
                                 disabled={!isSessionHydrated||!rewindCanCompose||(!input.trim()&&!hasDraftAttachment)}>
@@ -5121,10 +4987,11 @@ function ChatView({
                         )}
                     </div>
                 </form>
-                <div className="composer-hints">{tr("Enter — отправить")} <span>·</span> {tr("Ctrl + V — вставить")} <span>·</span> {tr("@ — навыки")}</div>
+                <div id="composer-shortcut-hint" className="sr-only">{tr("Enter — отправить")} <span>·</span> {tr("Shift + Enter — новая строка", "Shift + Enter — new line")} <span>·</span> {tr("Ctrl + V — вставить")} <span>·</span> {tr("@ — навыки")}</div>
                 </>}
             </div>
             )}
+            {showWelcome && <div className="conversation-welcome-spacer" aria-hidden="true" />}
             <div className="vera-workspace-statusbar no-drag-region">
 
                 <div className="vera-workspace-status-spacer" />
@@ -5173,24 +5040,30 @@ function ChatView({
             </div>
             <dialog ref={updateDialog} className="session-delete-confirm runtime-confirm"
                 aria-labelledby="runtime-title" aria-describedby="runtime-description"
-                onClose={() => setUpdatePrompt(null)}
+                onCancel={event => {event.preventDefault(); setUpdatePrompt(null);}}
                 onClick={event => {
                     if (event.target !== event.currentTarget) return;
                     const rect = event.currentTarget.getBoundingClientRect();
                     if (event.clientX < rect.left || event.clientX > rect.right ||
-                        event.clientY < rect.top || event.clientY > rect.bottom) event.currentTarget.close();
+                        event.clientY < rect.top || event.clientY > rect.bottom) setUpdatePrompt(null);
                 }}>
+                <div className="runtime-component-label"><span aria-hidden="true"/>llama.cpp</div>
                 <strong id="runtime-title">{updatePrompt === 'restart'
                     ? tr("Перезапустить Vera?", "Restart Vera?")
-                    : tr(`Установить llama.cpp ${updateTag}?`, `Install llama.cpp ${updateTag}?`)}</strong>
+                    : tr("Обновить движок?", "Update the runtime?")}</strong>
+                {updatePrompt && <div className="runtime-version-path">
+                    {llamaUpdate?.current?.build != null && <span>b{llamaUpdate.current.build}</span>}
+                    {llamaUpdate?.current?.build != null && <ChevronRight size={13} aria-hidden="true"/>}
+                    <b>{updateTag}</b>
+                </div>}
                 <p id="runtime-description">{updatePrompt === 'restart'
                     ? tr("Vera применит обновление llama.cpp. Работающие терминалы будут закрыты.", "Vera will apply the llama.cpp update and close running terminals.")
                     : tr("Vera применит обновление при следующем запуске.", "Vera will apply the update on next launch.")}</p>
                 <div className="session-delete-confirm-actions">
-                    <button type="button" onClick={() => updateDialog.current?.close()}>{tr("Отмена")}</button>
+                    <button type="button" onClick={() => setUpdatePrompt(null)}>{tr("Отмена")}</button>
                     <button type="button" disabled={llamaUpdating || (updatePrompt === 'restart' ? !!activeTaskId || !llamaUpdate?.installed : !llamaUpdate?.update_available)}
                         onClick={() => {
-                            updateDialog.current?.close();
+                            setUpdatePrompt(null);
                             if (updatePrompt === 'restart') ipcRenderer?.send('restart-app');
                             else void installLlamaUpdate();
                         }}>{updatePrompt === 'restart' ? tr("Перезапустить", "Restart") : tr("Установить", "Install")}</button>
@@ -5218,7 +5091,10 @@ function ChatView({
                     onModeChange={setWorkspacePanelMode}
                     session={activeSessionId || ''}
                     browserVisible={!isSettingsOpen && !projectsOpen && !skillsOpen && !notesOpen && !previewImage}
-                    onClose={() => setWorkspacePanelOpen(false)}
+                    onClose={() => {
+                        document.getElementById('toggle-workspace-drawer')?.focus({preventScroll:true});
+                        setWorkspacePanelOpen(false);
+                    }}
                 />
             )}
             </div>

@@ -2,11 +2,11 @@
 const test=require('node:test'), assert=require('node:assert/strict'),http=require('node:http'),path=require('node:path');
 const fs=require('node:fs/promises'),{once}=require('node:events');
 const {desktop,until,createSmokeDirectory}=require('./webview2.cjs');
-const box='.vera-workspace-composer input[role="combobox"]';
+const box='.vera-workspace-composer-input';
 const when=(d,h,m,s=0)=>new Date(2026,2,d,h,m,s);
 async function send(chat,text,needle){
     await until(()=>chat.evaluate("!!document.querySelector("+JSON.stringify(box+':enabled')+")"),'composer ready');
-    await chat.evaluate("(function(){const i=document.querySelector("+JSON.stringify(box)+");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,"+JSON.stringify(text)+");i.dispatchEvent(new Event('input',{bubbles:true}));})()");
+    await chat.evaluate("(function(){const i=document.querySelector("+JSON.stringify(box)+");Object.getOwnPropertyDescriptor(Object.getPrototypeOf(i),'value').set.call(i,"+JSON.stringify(text)+");i.dispatchEvent(new Event('input',{bubbles:true}));})()");
     await until(()=>chat.evaluate("document.querySelector("+JSON.stringify(box)+").value==="+JSON.stringify(text)),'input set');
     await chat.evaluate('document.querySelector('+JSON.stringify(box)+').form.requestSubmit()');
     await until(()=>chat.evaluate("document.querySelector('.vera-workspace-messages')?.textContent.includes("+JSON.stringify(needle)+")"),'chat reply: '+needle);

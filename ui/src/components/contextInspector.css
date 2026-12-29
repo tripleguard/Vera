@@ -1,4 +1,4 @@
-.workspace-panel:has(.ctx-panel-host){width:clamp(300px,var(--vera-workspace-panel-width,410px),calc(100% - var(--vera-workspace-chat-reserve,300px)))}
+.workspace-panel[data-mode="context"]{--vera-panel-default:410px}
 .workspace-panel-tabs .ctx-panel-tab.active{width:auto;padding-inline:8px;gap:6px;font-size:12px;font-weight:600}
 .ctx-tab-glyph{display:inline-block;width:14px;height:14px;border:1.75px solid currentColor;border-right-color:transparent;border-radius:100%;transform:rotate(-25deg)}
 .ctx-close-panel{margin-inline-start:auto}
@@ -54,7 +54,7 @@
 .ctx-source-detail header{padding:12px;border-bottom:1px solid var(--vera-workspace-line)}.ctx-source-detail header>div:first-child{min-width:0}.ctx-source-detail h3{overflow-wrap:anywhere;margin:0;font-size:13px;font-weight:600}.ctx-raw-actions{display:flex;align-items:center}
 .ctx-source-detail pre{flex:1;min-height:0;margin:0;padding:14px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;font:12px/1.6 ui-monospace,Consolas,monospace}
 .ctx-raw-note,.ctx-copy-status:not(:empty),.ctx-fragment-list p{margin:0;padding:8px 12px}
-@media (max-width:700px){.workspace-panel:has(.ctx-panel-host){position:absolute;inset:0 0 0 auto;z-index:30;width:min(400px,100%);min-width:min(300px,100%);padding:0}.workspace-panel:has(.ctx-panel-host) .workspace-resize-handle{display:none}}
+@media (max-width:700px){.workspace-panel[data-mode="context"]{--vera-panel-size:min(400px,100%);position:absolute;inset:0 0 0 auto;z-index:30;min-width:min(300px,100%);padding:0}.workspace-panel:has(.ctx-panel-host) .workspace-resize-handle{display:none}}
 @media (max-width:590px){.ctx-dialog{width:calc(100vw - 16px);height:min(700px,calc(100dvh - 20px))}.ctx-dialog-body{display:flex;flex-direction:column}.ctx-fragment-list{max-height:25%;flex:0 1 auto;border-right:0;border-bottom:1px solid var(--vera-workspace-line)}.ctx-source-detail{flex:1}.ctx-dialog-title{padding:12px}.ctx-group-filters{padding-inline:7px}.ctx-group-filters button{padding:4px 5px}}
 
 .ctx-fragment-label{display:grid;min-width:0;gap:1px}

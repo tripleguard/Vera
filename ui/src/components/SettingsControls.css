@@ -10,17 +10,17 @@
     justify-content: space-between;
     width: 100%;
     min-width: 0;
-    min-height: 36px;
+    min-height: 32px;
     gap: 10px;
-    padding: 7px 12px 7px 16px;
+    padding: 5px 9px 5px 11px;
     border: 1px solid var(--vera-border);
-    border-radius: 7px;
+    border-radius: 5px;
     background: var(--vera-workspace-input-bg);
     color: var(--vera-text);
     cursor: pointer;
     text-align: left;
     line-height: 1.38;
-    font-size: 14px;
+    font-size: 13px;
     transition: background 130ms ease, border-color 130ms ease;
 }
 .vera-settings .settings-control-trigger:hover:not(:disabled),
