@@ -3,13 +3,13 @@
 use super::{sherpa, Settings};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-#[cfg(any(debug_assertions, feature = "desktop-smoke", test))]
+#[cfg(any(debug_assertions, feature = "desktop-smoke", feature = "tinyasr-package", test))]
 use std::{
     io::{Read, Write},
     os::windows::process::CommandExt,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
-#[cfg(any(debug_assertions, feature = "desktop-smoke", test))]
+#[cfg(any(debug_assertions, feature = "desktop-smoke", feature = "tinyasr-package", test))]
 use std::{
     os::windows::io::{AsHandle, AsRawHandle},
     sync::{
@@ -19,7 +19,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-#[cfg(any(debug_assertions, feature = "desktop-smoke", test))]
+#[cfg(any(debug_assertions, feature = "desktop-smoke", feature = "tinyasr-package", test))]
 use windows_sys::Win32::System::Threading::{TerminateProcess, CREATE_NO_WINDOW};
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -31,13 +31,13 @@ pub(super) struct Experiment {
 }
 pub(super) enum Decoder {
     Sherpa(sherpa::Decoder),
-    #[cfg(any(debug_assertions, feature = "desktop-smoke", test))]
+    #[cfg(any(debug_assertions, feature = "desktop-smoke", feature = "tinyasr-package", test))]
     Tiny(Box<Local>),
 }
 type Result<T> = std::result::Result<T, String>;
 impl Decoder {
     pub fn open(s: &Settings) -> Result<Self> {
-        #[cfg(any(debug_assertions, feature = "desktop-smoke", test))]
+        #[cfg(any(debug_assertions, feature = "desktop-smoke", feature = "tinyasr-package", test))]
         if let Some(e) = &s.experiment {
             return Ok(Self::Tiny(Box::new(Local::open(
                 e,
@@ -54,7 +54,7 @@ impl Decoder {
                 d.push(rate, x);
                 Ok(())
             }
-            #[cfg(any(debug_assertions, feature = "desktop-smoke", test))]
+            #[cfg(any(debug_assertions, feature = "desktop-smoke", feature = "tinyasr-package", test))]
             Self::Tiny(d) => d.push(rate, x),
         }
     }
@@ -64,7 +64,7 @@ impl Decoder {
                 d.finish();
                 Ok(())
             }
-            #[cfg(any(debug_assertions, feature = "desktop-smoke", test))]
+            #[cfg(any(debug_assertions, feature = "desktop-smoke", feature = "tinyasr-package", test))]
             Self::Tiny(d) => d.control(0),
         }
     }
@@ -74,7 +74,7 @@ impl Decoder {
                 d.reset();
                 Ok(())
             }
-            #[cfg(any(debug_assertions, feature = "desktop-smoke", test))]
+            #[cfg(any(debug_assertions, feature = "desktop-smoke", feature = "tinyasr-package", test))]
             Self::Tiny(d) => {
                 d.resampler = Resampler::default();
                 d.converted.clear();
@@ -85,27 +85,27 @@ impl Decoder {
     pub fn endpoint(&self) -> bool {
         match self {
             Self::Sherpa(d) => d.endpoint(),
-            #[cfg(any(debug_assertions, feature = "desktop-smoke", test))]
+            #[cfg(any(debug_assertions, feature = "desktop-smoke", feature = "tinyasr-package", test))]
             Self::Tiny(d) => d.endpoint,
         }
     }
     pub fn text(&self) -> String {
         match self {
             Self::Sherpa(d) => d.text(),
-            #[cfg(any(debug_assertions, feature = "desktop-smoke", test))]
+            #[cfg(any(debug_assertions, feature = "desktop-smoke", feature = "tinyasr-package", test))]
             Self::Tiny(d) => d.text.clone(),
         }
     }
 }
 // Time out a hung *transaction*, not an idle microphone. Cancels only our direct
 // child and unblocks both pipe reads and writes even when background mode is idle.
-#[cfg(any(debug_assertions, feature = "desktop-smoke", test))]
+#[cfg(any(debug_assertions, feature = "desktop-smoke", feature = "tinyasr-package", test))]
 struct Watchdog {
     clock: Instant,
     deadline: Arc<AtomicU64>,
     handle: Option<thread::JoinHandle<()>>,
 }
-#[cfg(any(debug_assertions, feature = "desktop-smoke", test))]
+#[cfg(any(debug_assertions, feature = "desktop-smoke", feature = "tinyasr-package", test))]
 impl Watchdog {
     const IDLE: u64 = u64::MAX - 1;
     const STOP: u64 = u64::MAX;
@@ -147,7 +147,7 @@ impl Watchdog {
         self.deadline.store(Self::IDLE, Ordering::Release)
     }
 }
-#[cfg(any(debug_assertions, feature = "desktop-smoke", test))]
+#[cfg(any(debug_assertions, feature = "desktop-smoke", feature = "tinyasr-package", test))]
 impl Drop for Watchdog {
     fn drop(&mut self) {
         self.deadline.store(Self::STOP, Ordering::Release);
@@ -157,7 +157,7 @@ impl Drop for Watchdog {
         }
     }
 }
-#[cfg(any(debug_assertions, feature = "desktop-smoke", test))]
+#[cfg(any(debug_assertions, feature = "desktop-smoke", feature = "tinyasr-package", test))]
 pub(super) struct Local {
     watchdog: Watchdog,
     child: Child,
@@ -169,21 +169,27 @@ pub(super) struct Local {
     text: String,
     endpoint: bool,
 }
-#[cfg(any(debug_assertions, feature = "desktop-smoke", test))]
+#[cfg(any(debug_assertions, feature = "desktop-smoke", feature = "tinyasr-package", test))]
 impl Drop for Local {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
-#[cfg(any(debug_assertions, feature = "desktop-smoke", test))]
+#[cfg(any(debug_assertions, feature = "desktop-smoke", feature = "tinyasr-package", test))]
 impl Local {
     fn open(e: &Experiment, th: i32, activation: &str, background: bool) -> Result<Self> {
-        let mut child = Command::new(
-            e.dir
-                .join("worker/target/release/vera-tinyasr-worker-barge.exe"),
-        )
-        .arg(e.dir.join("models"))
+        // In a packaged worker never trust a helper path supplied over stdin.
+        #[cfg(feature = "tinyasr-package")]
+        let (program, models) = {
+            let root = std::env::current_exe().map_err(crate::err)?;
+            let base = root.parent().ok_or("Missing application directory")?.join("resources/backend/tinyasr");
+            (base.join("vera-tinyasr-worker.exe"), base.join("models"))
+        };
+        #[cfg(not(feature = "tinyasr-package"))]
+        let (program, models) = (e.dir.join("worker/target/release/vera-tinyasr-worker-barge.exe"), e.dir.join("models"));
+        let mut child = Command::new(program)
+        .arg(models)
         .arg(&e.lang)
         .arg(th.clamp(1, 2).to_string())
         .arg(if e.fixed { "fixed" } else { "auto" })
@@ -194,9 +200,9 @@ impl Local {
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|e| format!("TinyASR worker: {e}"))?;
-        let input = child.stdin.take().ok_or("TinyASR stdin")?;
-        let out = child.stdout.take().ok_or("TinyASR stdout")?;
+        .map_err(|e| format!("ASR worker: {e}"))?;
+        let input = child.stdin.take().ok_or("ASR stdin")?;
+        let out = child.stdout.take().ok_or("ASR stdout")?;
         let watchdog = match Watchdog::new(&child) {
             Ok(w) => w,
             Err(e) => {
@@ -220,9 +226,9 @@ impl Local {
         let mut magic = [0; 4];
         this.out
             .read_exact(&mut magic)
-            .map_err(|_| "TinyASR could not load its local models")?;
+            .map_err(|_| "ASR could not load its local models")?;
         if &magic != b"VT01" {
-            return Err("Unexpected TinyASR protocol".into());
+            return Err("Unexpected ASR protocol".into());
         }
         this.watchdog.idle();
         Ok(this)
@@ -240,7 +246,7 @@ impl Local {
         self.out.read_exact(&mut hdr).map_err(crate::err)?;
         let n = u16::from_le_bytes([hdr[1], hdr[2]]) as usize;
         if hdr[0] > 3 || n > 16384 || (hdr[0] & 2 == 0 && n != 0) {
-            return Err("Invalid TinyASR response".into());
+            return Err("Invalid ASR response".into());
         }
         self.endpoint = hdr[0] & 1 != 0;
         if hdr[0] & 2 != 0 {

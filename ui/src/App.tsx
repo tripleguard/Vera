@@ -3751,13 +3751,16 @@ function ChatView({
         () => visibleMessages.some(message => message.role === 'assistant' && message.streaming),
         [visibleMessages],
     );
+    const updateDialog = useRef<HTMLDialogElement>(null);
+    const [updatePrompt, setUpdatePrompt] = useState<'install' | 'restart' | null>(null);
+    const updateTag = llamaUpdate?.latest?.tag || (llamaUpdate?.latest?.build ? `b${llamaUpdate.latest.build}` : tr("новая сборка"));
+    useLayoutEffect(() => {
+        if (updatePrompt) updateDialog.current?.showModal();
+    }, [updatePrompt]);
+
     const installLlamaUpdate = useCallback(async () => {
         if (!llamaUpdate?.update_available || llamaUpdateBusyRef.current) return;
-        const latest = llamaUpdate.latest?.tag || (llamaUpdate.latest?.build ? `b${llamaUpdate.latest.build}` : tr("новая сборка"));
-        const confirmed = window.confirm(
-            fmt("Установить llama.cpp {0}? Vera применит версию при следующем запуске.", [latest]),
-        );
-        if (!confirmed) return;
+        const latest = updateTag;
 
         llamaUpdateBusyRef.current = true;
         setLlamaUpdating(true);
@@ -3801,19 +3804,18 @@ function ChatView({
             const message = error?.message || String(error);
             appendLog(tr("Не удалось обновить llama.cpp"), 'error', message);
             pushSystemMessage(fmt("Не удалось обновить llama.cpp: {0}", [message]));
-            window.alert(fmt("Не удалось обновить llama.cpp:\n{0}", [message]));
         } finally {
             llamaUpdateBusyRef.current = false;
             setLlamaUpdating(false);
         }
-    }, [appendLog, llamaUpdate, llamaUpdating, pushSystemMessage]);
+    }, [appendLog, llamaUpdate, updateTag, pushSystemMessage]);
     const checkRustRuntimeRelease = useCallback(async () => {
         if (llamaUpdateBusyRef.current) return;
         if (llamaUpdate?.installed) {
             if (activeTaskId) {
                 pushSystemMessage(tr("Дождитесь завершения ответа перед перезапуском Vera."));
-            } else if (ipcRenderer && window.confirm(tr("Перезапустить Vera и применить обновление llama.cpp? Работающие терминалы будут закрыты."))) {
-                ipcRenderer.send('restart-app');
+            } else if (ipcRenderer) {
+                setUpdatePrompt('restart');
             }
             return;
         }
@@ -5143,7 +5145,7 @@ function ChatView({
                 <button
                         type="button"
                         className={`vera-workspace-update-badge ${llamaUpdating ? 'is-updating' : ''}`}
-                        onClick={llamaUpdate?.update_available ? installLlamaUpdate : checkRustRuntimeRelease}
+                        onClick={llamaUpdate?.update_available ? () => setUpdatePrompt('install') : checkRustRuntimeRelease}
                         disabled={llamaUpdating}
                         title={llamaUpdating
                             ? tr("Операция обновления llama.cpp выполняется")
@@ -5169,12 +5171,40 @@ function ChatView({
                     <TerminalSquare size={11} />
                 </button>
             </div>
+            <dialog ref={updateDialog} className="session-delete-confirm runtime-confirm"
+                aria-labelledby="runtime-title" aria-describedby="runtime-description"
+                onClose={() => setUpdatePrompt(null)}
+                onClick={event => {
+                    if (event.target !== event.currentTarget) return;
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    if (event.clientX < rect.left || event.clientX > rect.right ||
+                        event.clientY < rect.top || event.clientY > rect.bottom) event.currentTarget.close();
+                }}>
+                <strong id="runtime-title">{updatePrompt === 'restart'
+                    ? tr("Перезапустить Vera?", "Restart Vera?")
+                    : tr(`Установить llama.cpp ${updateTag}?`, `Install llama.cpp ${updateTag}?`)}</strong>
+                <p id="runtime-description">{updatePrompt === 'restart'
+                    ? tr("Vera применит обновление llama.cpp. Работающие терминалы будут закрыты.", "Vera will apply the llama.cpp update and close running terminals.")
+                    : tr("Vera применит обновление при следующем запуске.", "Vera will apply the update on next launch.")}</p>
+                <div className="session-delete-confirm-actions">
+                    <button type="button" onClick={() => updateDialog.current?.close()}>{tr("Отмена")}</button>
+                    <button type="button" disabled={llamaUpdating || (updatePrompt === 'restart' ? !!activeTaskId || !llamaUpdate?.installed : !llamaUpdate?.update_available)}
+                        onClick={() => {
+                            updateDialog.current?.close();
+                            if (updatePrompt === 'restart') ipcRenderer?.send('restart-app');
+                            else void installLlamaUpdate();
+                        }}>{updatePrompt === 'restart' ? tr("Перезапустить", "Restart") : tr("Установить", "Install")}</button>
+                </div>
+            </dialog>
             <AutomationInbox version={automationRevision} />
             {reminderNotice && (
                 <div className="flex items-center justify-between gap-3 border-t px-4 py-2 text-sm" role="status">
                     <span className="whitespace-pre-line break-words"><strong>{reminderNotice.background ? tr("Фоновые задачи") : reminderNotice.timer ? tr("Таймер") : tr("Напоминание")}</strong> {reminderNotice.message}</span>
                     <button className="rounded px-2 py-1 hover:opacity-70" aria-label={tr("Закрыть напоминание")}
-                        onClick={() => setReminderNotice(null)}>×</button>
+                        onClick={() => {
+                            if (reminderNotice.timer) ipcRenderer?.send('stop-timer-alarm');
+                            setReminderNotice(null);
+                        }}>×</button>
                 </div>
             )}
             </main>

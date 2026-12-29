@@ -779,6 +779,23 @@ test('Background release check discovers a compatible update before the chat ope
         const chat = await app.view('chat');
         await until(() => chat.evaluate(`document.querySelector('.vera-workspace-update-badge')?.textContent.includes('${tag}')`),
             'Cached update shown in the reopened chat');
+        await chat.evaluate(`window.confirm = () => { throw Error('Unexpected browser confirmation') };
+            document.querySelector('.vera-workspace-update-badge').click()`);
+        await until(() => chat.evaluate(`document.querySelector('.runtime-confirm:modal strong')?.textContent.includes('${tag}')`), 'In-app update confirmation');
+        assert.equal(await chat.evaluate("document.activeElement === document.querySelector('.runtime-confirm button')"), true);
+        await chat.command('Input.dispatchKeyEvent', {type:'keyDown', key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+        await chat.command('Input.dispatchKeyEvent', {type:'keyUp', key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+        await until(() => chat.evaluate("!document.querySelector('.runtime-confirm:modal')"), 'Escape cancels update');
+        await chat.command('Emulation.setDeviceMetricsOverride', {width:340,height:520,deviceScaleFactor:1,mobile:false});
+        await chat.evaluate("document.documentElement.dataset.veraTheme='daylight'; document.querySelector('.vera-workspace-update-badge').click()");
+        await until(() => chat.evaluate("!!document.querySelector('.runtime-confirm:modal')"), 'Reopen in narrow light view');
+        assert.equal(await chat.evaluate(`(() => {
+            const box = document.querySelector('.runtime-confirm');
+            return box.scrollWidth <= box.clientWidth && box.getBoundingClientRect().right <= innerWidth &&
+                getComputedStyle(box).backgroundColor === 'rgb(250, 250, 249)';
+        })()`), true);
+        await chat.evaluate("document.querySelector('.runtime-confirm button').click()");
+        await until(() => chat.evaluate("!document.querySelector('.runtime-confirm:modal')"), 'Cancel closes update');
         await until(() => checks > completedChecks, 'Periodic background recheck', 10000);
         assert.equal((await fs.stat(notice)).mtimeMs, notifiedAt, 'Same release is not announced again');
         assert.equal(downloads, 0, 'Background checks only fetch metadata');
@@ -1275,6 +1292,17 @@ test('Rust mini displays the nearest timer and clears it after cancellation', { 
         await until(async () => /^00:0(5:00|4:\d\d)$/.test(await timer()), 'Timer restored from Rust');
         await send(chat, 'Отмени таймер на 5 минут');
         await until(async () => !await timer(), 'Timer cleared');
+        await send(chat, 'Поставь таймер на 1 секунду');
+        const closeTimer = '[role="status"] button[aria-label="Закрыть напоминание"]';
+        await until(() => chat.evaluate(`!!document.querySelector('${closeTimer}')`), 'Timer notice visible');
+        await chat.evaluate(`const originalSend = window.veraDesktop.send;
+            window.veraDesktop.send = (name, value) => {
+                if (name === 'stop-timer-alarm') window.alarmStopped = true;
+                return originalSend(name, value);
+            };
+            document.querySelector('${closeTimer}').click()`);
+        await until(() => chat.evaluate(`window.alarmStopped && !document.querySelector('${closeTimer}')`), 'Dismiss timer and request silence');
+        await chat.evaluate("window.veraDesktop.invoke('stop-timer-alarm')");
         assert.equal(provider.calls.length, 0);
     } finally {
         await app?.stop();
@@ -4337,6 +4365,45 @@ test('Manual microphone streams TinyASR into a disposable preview, preserves typ
 });
 
 
+test('Background speech warms Supertonic only on address and expires without a command', {
+    timeout: 240000, skip: process.env.VERA_TEST_ADAPTIVE_TTS !== '1',
+}, async t => {
+    const mock = await mockProvider();
+    let app;
+    try {
+        app = await appFor(mock.endpoint, 'fixture', undefined, async dir => {
+            await fs.mkdir(dataPath(dir), {recursive:true});
+            await fs.mkdir(path.join(dir, 'rust-chat'), {recursive:true});
+            await fs.writeFile(path.join(dataPath(dir), 'config.json'), JSON.stringify({
+                audio:{voice_enabled:true, wake_enabled:true}, activation_word:'вера',
+                tts:{speak_responses:'voice_only'},
+            }));
+        }, undefined, { VERA_SMOKE_VOICE_SOURCE:'wake-wave', VERA_EXPERIMENTAL_ASR:'tinyasr',
+            VERA_SMOKE_ASR_REALTIME:'1', VERA_SMOKE_TTS:'record' });
+        const chat = await app.view('chat');
+        const ready = path.join(app.directory, 'rust-chat', 'spoken.ready');
+        const file = name => path.join(repo, 'build/tinyasr-lab/fixtures', name + '.wav');
+        await until(() => chat.evaluate(`document.querySelector(${JSON.stringify(rustVoiceStatus)})?.textContent?.toLowerCase().includes('жду обращения')`), 'Listener ready', 25000);
+        await deliverWave(app, 0, file('ru-ambient'));
+        await deliverWave(app, 1, file('silence'));
+        await new Promise(resolve => setTimeout(resolve, 6500));
+        await assert.rejects(fs.access(ready), {code:'ENOENT'});
+        await deliverWave(app, 2, file('ru-wake'));
+        const pid = await until(async () => Number(await fs.readFile(ready,'utf8').catch(() => '')), 'Preload on name', 15000);
+        const start = Date.now();
+        const alive = () => {
+            try { process.kill(pid, 0); return true; }
+            catch (e) { if (e.code === 'ESRCH') return false; throw e; }
+        };
+        assert.ok(alive());
+        await new Promise(resolve => setTimeout(resolve, 165000));
+        assert.ok(alive());
+        await until(() => !alive(), 'Unused warm worker released', 22000);
+        assert.equal(mock.calls.length, 0);
+        t.diagnostic('Worker released ' + (Date.now() - start) + ' ms after preload');
+    } finally { await app?.stop(); await mock.close(); }
+});
+
 test('Background TinyASR ignores ambient speech until an explicit wake word; never displays ambient drafts', {
     timeout: 90000,skip:process.env.VERA_TEST_TINYASR_E2E !== '1',
 },async t=>{
@@ -4729,8 +4796,13 @@ test('Rust starts Supertonic on the first sentence while the model stream is ope
             await fs.copyFile(voiceWav, path.join(profile, 'voice-fixture.wav'));
         }, undefined, { VERA_SMOKE_VOICE_SOURCE: 'wav', VERA_SMOKE_TTS: 'record' });
         const chat = await app.view('chat');
+        await until(() => chat.evaluate(`Boolean(document.querySelector(${JSON.stringify(micOn + ':enabled')}))`), 'Microphone ready');
+        await new Promise(resolve => setTimeout(resolve, 3000));
         await chat.evaluate(`(() => {
             window.firstSpeech = {};
+            document.querySelector(${JSON.stringify(micOn)}).addEventListener('click', () => {
+                window.firstSpeech.start = performance.now();
+            }, {capture:true, once:true});
             new MutationObserver(() => {
                 const timing = window.firstSpeech;
                 if (!timing.audio && document.querySelector(${JSON.stringify(rustVoiceStatus)})?.textContent.includes('Озвучиваю ответ')) timing.audio = performance.now();
@@ -4740,6 +4812,7 @@ test('Rust starts Supertonic on the first sentence while the model stream is ope
         await clickMic(chat, app);
         const call = await until(() => provider.calls[0], 'Voice request starts streaming');
         const timing = await until(() => chat.evaluate('window.firstSpeech.audio && window.firstSpeech.text && window.firstSpeech'), 'First audio and first text before EOF', 30000);
+        t.diagnostic('Mic click to first PCM notification: ' + Math.round(timing.audio - timing.start) + ' ms');
         assert.ok(!call.response.writableEnded, 'Provider is still generating');
         assert.ok(timing.text >= timing.audio - 30, `Text and PCM timestamps ${JSON.stringify(timing)}`);
         t.diagnostic(`Первый PCM → текст: ${Math.round(timing.text - timing.audio)} мс. Поток модели ещё открыт.`);
@@ -4967,12 +5040,12 @@ test('Rust WebView2 keeps text available after microphone, ONNX and OCR faults',
     }
 });
 
-test('Rust skips Supertonic preload for economy and disabled speech', {
+test('Rust skips Supertonic preload for text, economy and disabled speech', {
     timeout: 90000, skip: !process.env.VERA_TEST_SUPERTONIC,
 }, async () => {
     const fixture = await mockProvider(() => false);
     try {
-        for (const config of [{ ui: { performance_mode: 'economy' } }, { tts: { speak_responses: 'off' } }]) {
+        for (const config of [{}, { audio: { wake_enabled: false, voice_enabled: true } }, { ui: { performance_mode: 'economy' } }, { tts: { speak_responses: 'off' } }]) {
             const app = await appFor(fixture.endpoint, 'fixture', undefined, async directory => {
                 await fs.mkdir(dataPath(directory), { recursive: true });
                 await fs.mkdir(path.join(directory, 'rust-chat'), { recursive: true });
@@ -5683,7 +5756,7 @@ test('Real Qwen in Rust pilot survives a release download and uses the selected 
         await until(() => chat.evaluate(`!!document.querySelector(${JSON.stringify(micOn + ':enabled')})`), 'Qwen до обновления', 90000);
         const before = await nextAnswer(app, chat, 'Ответь ровно одним словом: Начало');
         assert.match(before.content.trim(), /^Начало[.!]?$/iu);
-        await chat.evaluate(`window.confirm = () => true; window.alert = () => {}; document.querySelector('${badge}').click()`);
+        await chat.evaluate(`document.querySelector('${badge}').click()`);
         const selectedTag = await until(async () => {
             const title = await chat.evaluate(`document.querySelector('${badge}')?.title`);
             return /^Установить llama\.cpp (b\d+)$/.exec(title)?.[1];
@@ -5691,7 +5764,11 @@ test('Real Qwen in Rust pilot survives a release download and uses the selected 
             throw new Error(`${error.message}\n${await chat.evaluate(`document.querySelector(${JSON.stringify(messages)})?.textContent`)}`);
         });
         if (!live) assert.equal(selectedTag, tag);
-        const clickInstall = () => chat.evaluate(`document.querySelector('${badge}').click()`);
+        const clickInstall = async () => {
+            await chat.evaluate(`document.querySelector('${badge}').click()`);
+            await until(() => chat.evaluate("!!document.querySelector('.runtime-confirm:modal button:last-child:enabled')"), 'Update confirmation');
+            await chat.evaluate("document.querySelector('.runtime-confirm button:last-child').click()");
+        };
         await clickInstall();
         if (!live) {
             await until(() => shown(chat, 'SHA-256 архива llama.cpp не совпадает'), 'Интерфейс отклонил повреждённый архив', 25000);

@@ -385,6 +385,7 @@ impl Settings {
         for text in input {
             enqueue(supertonic::chunks_with_language(&text, self.language))?;
         }
+        engine.release_vocoder();
         Ok(engine)
     }
 

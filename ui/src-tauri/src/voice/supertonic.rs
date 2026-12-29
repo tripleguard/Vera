@@ -59,11 +59,26 @@ impl StyleTensor {
     }
 }
 
+fn open_session(file: &Path, threads: usize) -> Result<Session, String> {
+    Session::builder()
+        .map_err(crate::err)?
+        .with_intra_threads(threads)
+        .map_err(crate::err)?
+        .with_intra_op_spinning(false)
+        .map_err(crate::err)?
+        .with_memory_pattern(false)
+        .map_err(crate::err)?
+        .commit_from_file(file)
+        .map_err(crate::err)
+}
+
 pub(super) struct Engine {
     duration: Session,
     encoder: Session,
     estimator: Session,
-    vocoder: Session,
+    vocoder: Option<Session>,
+    vocoder_path: std::path::PathBuf,
+    threads: usize,
     style_ttl: Tensor<f32>,
     style_dp: Tensor<f32>,
     index: Vec<i64>,
@@ -134,30 +149,18 @@ impl Engine {
         let styles = root.join("voice_styles");
         let style: VoiceStyle = read_json(&styles.join(format!("{name}.json")), 2 * 1024 * 1024)
             .or_else(|_| read_json(&styles.join("F2.json"), 2 * 1024 * 1024))?;
-        let session = |name| -> Result<Session, String> {
-            let file = onnx.join(name);
-            if !file.is_file() {
-                return Err(format!("Не найден файл Supertonic «{name}»."));
-            }
-            Session::builder()
-                .map_err(crate::err)?
-                .with_intra_threads(threads)
-                .map_err(crate::err)?
-                .with_intra_op_spinning(false)
-                .map_err(crate::err)?
-                .with_memory_pattern(false)
-                .map_err(crate::err)?
-                .commit_from_file(file)
-                .map_err(crate::err)
-        };
+        let session = |name| open_session(&onnx.join(name), threads);
+        let vocoder_path = onnx.join("vocoder.onnx");
+        if !vocoder_path.is_file() {
+            return Err("Missing Supertonic vocoder".into());
+        }
         let smaller = || -> Result<_, String> {
             Ok((
                 session("duration_predictor.onnx")?,
                 session("text_encoder.onnx")?,
-                session("vocoder.onnx")?,
             ))
         };
-        let (estimator, (duration, encoder, vocoder)) = if threads >= 4 {
+        let (estimator, (duration, encoder)) = if threads >= 4 {
             std::thread::scope(|scope| -> Result<_, String> {
                 let other = scope.spawn(smaller);
                 let estimator = session("vector_estimator.onnx")?;
@@ -173,7 +176,9 @@ impl Engine {
             duration,
             encoder,
             estimator,
-            vocoder,
+            vocoder: None,
+            vocoder_path,
+            threads,
             style_ttl: style.style_ttl.into_tensor([1, 50, 256])?,
             style_dp: style.style_dp.into_tensor([1, 8, 16])?,
             index,
@@ -202,6 +207,42 @@ impl Engine {
         fallback_language: vera_core::Language,
         options: &ort::session::RunOptions,
     ) -> Result<Vec<f32>, String> {
+        // Load once per utterance, overlapping the first chunk's encoder and denoising.
+        let (latent, frames) = if self.vocoder.is_none() {
+            let path = self.vocoder_path.clone();
+            let threads = self.threads;
+            std::thread::scope(|scope| -> Result<_, String> {
+                let loading = scope.spawn(move || open_session(&path, threads));
+                let result = self.encode(text, speed, steps, fallback_language, options);
+                self.vocoder = Some(loading.join().map_err(|_| "Supertonic load failed")??);
+                result
+            })?
+        } else {
+            self.encode(text, speed, steps, fallback_language, options)?
+        };
+        let output = first(self.vocoder.as_mut().ok_or("Missing vocoder")?
+            .run_with_options(ort::inputs! {"latent" => latent}, options))?;
+        let (_, samples) = output.try_extract_tensor::<f32>().map_err(crate::err)?;
+        if samples.is_empty()
+            || samples.len() > self.rate as usize * (MAX_CHUNK_SECONDS as usize + 1)
+        {
+            return Err("Supertonic вернул некорректный звуковой блок.".into());
+        }
+        Ok(samples[..samples.len().min(frames)].to_vec())
+    }
+
+    pub(super) fn release_vocoder(&mut self) {
+        self.vocoder = None;
+    }
+
+    fn encode(
+        &mut self,
+        text: &str,
+        speed: f32,
+        steps: usize,
+        fallback_language: vera_core::Language,
+        options: &ort::session::RunOptions,
+    ) -> Result<(DynValue, usize), String> {
         let mut text = text.to_owned();
         if !text.ends_with(['.', '!', '?', ';', ':', ',', '\'', '"', ')', '…', '»']) {
             text.push('.');
@@ -272,17 +313,7 @@ impl Engine {
                 "current_step" => current, "total_step" => &total,
             }, options))?;
         }
-        let output = first(
-            self.vocoder
-                .run_with_options(ort::inputs! {"latent" => latent}, options),
-        )?;
-        let (_, samples) = output.try_extract_tensor::<f32>().map_err(crate::err)?;
-        if samples.is_empty()
-            || samples.len() > self.rate as usize * (MAX_CHUNK_SECONDS as usize + 1)
-        {
-            return Err("Supertonic вернул некорректный звуковой буфер.".into());
-        }
-        Ok(samples[..samples.len().min(frames)].to_vec())
+        Ok((latent, frames))
     }
 }
 
@@ -587,6 +618,7 @@ mod tests {
                     )
                     .unwrap();
                 eprintln!("PCM {} in {:?}", pcm.len(), start.elapsed());
+                engine.release_vocoder();
                 assert!(!pcm.is_empty() && pcm.iter().all(|x| x.is_finite()));
             }
         }

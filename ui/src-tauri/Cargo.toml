@@ -44,6 +44,8 @@ desktop-smoke = ["vera-core?/web-fixtures"]
 rust-chat = ["dep:vera-core", "dep:sha2", "dep:ort", "dep:unicode-normalization", "dep:regex", "dep:reqwest"]
 rust-distribution = ["rust-chat"]
 rust-primary = ["rust-distribution"]
+# Explicit private desktop build; not part of the default/release distribution.
+tinyasr-package = ["rust-primary"]
 
 [profile.dev]
 debug = 0

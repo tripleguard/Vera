@@ -700,6 +700,28 @@ test('image attachments open full-window before and after sending', { timeout: 6
     await check(`!${viewer}`, 'Clicking the backdrop closes the viewer');
 }));
 
+test('Disabled mini releases WebView2 after grace period and can reopen', { timeout: 75000 }, async () => {
+    const app = await desktop(backend);
+    try {
+        const chat = await app.view('chat');
+        const mini = await app.view('widget');
+        const toggle = visible => chat.evaluate(`window.veraDesktop.invoke('set-widget-visibility', ${visible})`);
+        await mini.evaluate('window.retained = true');
+        await toggle(false);
+        await toggle(true);
+        assert.equal(await mini.evaluate('window.retained'), true);
+        await toggle(false);
+        await new Promise(resolve => setTimeout(resolve, 32000));
+        assert.ok(!nativeWindow(app, 'Vera Widget'));
+        await toggle(true);
+        const fresh = await app.view('widget');
+        assert.equal(await fresh.evaluate('Boolean(window.retained)'), false);
+        assert.equal(nativeWindow(app, 'Vera Widget')?.visible, true);
+    } finally {
+        await app.stop();
+    }
+});
+
 test('Windows autostart leaves the chat closed until requested', { timeout: 65000 }, async () => {
     const app = await desktop(backend, { args: ['--autostart'] });
     try {

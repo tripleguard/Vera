@@ -89,13 +89,17 @@ pub fn runtime_cli() -> Option<Result<String, String>> {
 }
 
 pub fn profile() -> Result<PathBuf, String> {
-    let base = match std::env::var_os("VERA_RUST_CHAT_PROFILE") {
+    // The private offline package never inherits an existing public/pilot profile.
+    let profile_override = (!cfg!(feature = "tinyasr-package")).then(|| std::env::var_os("VERA_RUST_CHAT_PROFILE")).flatten();
+    let base = match profile_override {
         Some(path) => PathBuf::from(path),
         None if cfg!(feature = "rust-primary") => std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .filter(|root| root.is_absolute())
             .map(|root| {
-                if cfg!(debug_assertions) {
+                if cfg!(feature = "tinyasr-package") {
+                    root.join("VeraTinyASRPrivate")
+                } else if cfg!(debug_assertions) {
                     root.join("VeraDev")
                 } else {
                     root
@@ -196,7 +200,9 @@ impl RustChat {
             let sound = Launch::detect()
                 .ok()
                 .map(|install| install.root.join("timer.mp3"));
-            let app_id = if cfg!(feature = "rust-distribution") && !cfg!(feature = "rust-primary") {
+            let app_id = if cfg!(feature = "tinyasr-package") {
+                "ru.agentvera.desktop.tinyasrprivate"
+            } else if cfg!(feature = "rust-distribution") && !cfg!(feature = "rust-primary") {
                 "ru.agentvera.desktop.rustpilot"
             } else {
                 "ru.agentvera.desktop"
@@ -332,7 +338,7 @@ pub(crate) fn schedule_runtime_updates(app: AppHandle) {
     let Some(chat) = app.try_state::<RustChat>() else {
         return;
     };
-    if chat.runtime_external {
+    if cfg!(feature = "tinyasr-package") || chat.runtime_external {
         return;
     }
     let mut initial = Duration::from_secs(60);

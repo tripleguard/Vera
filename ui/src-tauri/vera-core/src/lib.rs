@@ -612,6 +612,10 @@ impl Kernel {
         let _ = self.code_runtime.set(runtime);
     }
 
+    pub fn stop_timer_alarm(&self) -> bool {
+        self.notifications.stop()
+    }
+
     pub fn enable_desktop_notifications(&self, timer_sound: Option<PathBuf>, app_id: &'static str) {
         self.notifications.set_language(self.inner.lock().unwrap().language);
         self.notifications.configure(timer_sound, app_id);

@@ -96,7 +96,7 @@ impl Profile {
         }
         (
             runtime.auto_context,
-            runtime.checkpoints,
+            runtime.cache_limits(),
             runtime.projector_on_gpu,
         )
             .hash(&mut h);

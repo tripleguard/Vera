@@ -465,6 +465,17 @@ body {
     color: var(--vera-workspace-text);
 }
 
+.runtime-confirm {
+    margin: auto;
+    overflow-wrap: anywhere;
+}
+.runtime-confirm::backdrop {
+    background: rgba(0, 0, 0, 0.56);
+}
+.runtime-confirm .session-delete-confirm-actions button:last-child {
+    border-color: var(--vera-workspace-accent);
+}
+
 .session-delete-confirm strong {
     display: block;
     font-size: 14px;

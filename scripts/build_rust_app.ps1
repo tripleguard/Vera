@@ -1,3 +1,4 @@
+param([switch]$PrivateTinyASR)
 $ErrorActionPreference = 'Stop'
 
 $veraRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -20,5 +21,10 @@ foreach ($veraPath in $veraRemaps.Keys) {
     }
 }
 $env:CARGO_ENCODED_RUSTFLAGS = $veraFlags -join [char]31
-& cargo.exe build --release --locked --manifest-path (Join-Path $veraRoot 'ui/src-tauri/Cargo.toml') --features custom-protocol
+$features = 'custom-protocol'
+if ($PrivateTinyASR) {
+    $features += ',tinyasr-package'
+    $env:TAURI_CONFIG = '{"identifier":"ru.agentvera.desktop.tinyasrprivate","productName":"Vera"}'
+}
+& cargo.exe build --release --locked --manifest-path (Join-Path $veraRoot 'ui/src-tauri/Cargo.toml') --features $features
 exit $LASTEXITCODE

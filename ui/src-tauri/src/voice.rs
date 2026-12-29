@@ -77,7 +77,7 @@ struct Settings {
     // A public build ignores serialized pilot paths, even if a worker is invoked
     // directly with a stale development settings payload.
     #[serde(default)]
-    #[cfg_attr(not(any(debug_assertions,feature="desktop-smoke",test)),serde(skip))]
+    #[cfg_attr(not(any(debug_assertions,feature="desktop-smoke",feature="tinyasr-package",test)),serde(skip))]
     experiment: Option<asr::Experiment>,
     model: Model,
     sherpa: PathBuf,
@@ -90,11 +90,20 @@ struct Settings {
     #[serde(default)]
     background: bool,
     #[serde(default)]
-    #[cfg_attr(not(any(debug_assertions,feature="desktop-smoke",test)),serde(skip))]
+    #[cfg_attr(not(any(debug_assertions,feature="desktop-smoke",feature="tinyasr-package",test)),serde(skip))]
     echo: Option<String>,
     #[serde(default)]
-    #[cfg_attr(not(any(debug_assertions,feature="desktop-smoke",test)),serde(skip))]
+    #[cfg_attr(not(any(debug_assertions,feature="desktop-smoke",feature="tinyasr-package",test)),serde(skip))]
     speech_epoch: u64,
+}
+
+fn use_tinyasr(packaged: bool) -> bool {
+    if packaged {
+        cfg!(feature = "tinyasr-package")
+    } else {
+        cfg!(any(debug_assertions, feature = "desktop-smoke", test))
+            && std::env::var("VERA_EXPERIMENTAL_ASR").as_deref() == Ok("tinyasr")
+    }
 }
 
 impl Settings {
@@ -180,15 +189,14 @@ impl Settings {
             source
         };
         Ok(Self {
-            experiment: (cfg!(any(debug_assertions,feature="desktop-smoke",test))&&!packaged
-                && std::env::var("VERA_EXPERIMENTAL_ASR").as_deref() == Ok("tinyasr"))
+            experiment: use_tinyasr(packaged)
             .then(|| {
                 let chosen = config
                     .pointer("/audio/asr_language")
                     .and_then(Value::as_str);
                 let fixed = matches!(chosen, Some("ru" | "en"));
                 asr::Experiment {
-                    dir: root.join("build/tinyasr-lab"),
+                    dir: if packaged { PathBuf::new() } else { root.join("build/tinyasr-lab") },
                     lang: if fixed {
                         chosen.unwrap()
                     } else if english {
@@ -258,8 +266,10 @@ impl From<Phase> for VoicePhase {
 
 #[derive(Deserialize, Serialize)]
 enum Report {
+    PrepareSpeech,
     Phase(Phase),
     Transcript(String),
+    SilenceAlarm,
     Partial(String),
     Interrupt {
         epoch: u64,
@@ -285,6 +295,8 @@ enum Report {
 }
 
 enum RecognitionUpdate {
+    PrepareSpeech,
+    SilenceAlarm,
     Partial(String),
     Interrupt { epoch: u64 },
     Heard { text: String, addressed: bool },
@@ -311,6 +323,20 @@ pub(super) struct ReplyStream {
 struct Worker {
     job: Job,
     child: std::process::Child,
+}
+
+fn always_speak(config: &Value) -> bool {
+    config.pointer("/tts/speak_responses").and_then(Value::as_str) == Some("all")
+}
+
+fn speech_idle_timeout(config: &Value) -> Option<Duration> {
+    if playback::economy(config) {
+        Some(Duration::from_secs(60))
+    } else if always_speak(config) {
+        None
+    } else {
+        Some(Duration::from_secs(180))
+    }
 }
 
 fn speech_disabled(config: &Value) -> bool {
@@ -359,7 +385,7 @@ impl Cached {
 struct WarmSpeech {
     worker: Cached,
     since: Instant,
-    timer: Option<SyncSender<()>>,
+    timer: Option<(Duration, SyncSender<()>)>,
 }
 
 pub struct Voice {
@@ -421,9 +447,14 @@ impl WarmSpeech {
 
 impl Voice {
     pub fn new(profile: PathBuf, config: Value) -> Self {
-        let warm = WarmSpeech::startup(&profile, config);
-        let echo = (cfg!(any(debug_assertions,feature="desktop-smoke",test)) && std::env::var("VERA_EXPERIMENTAL_ASR").as_deref() == Ok("tinyasr")
-            && Launch::detect().is_ok_and(|i| !i.packaged))
+        // Only users who explicitly request speech on every reply need a hot
+        // engine before the first microphone interaction.
+        let warm = if always_speak(&config) {
+            WarmSpeech::startup(&profile, config)
+        } else {
+            None
+        };
+        let echo = Launch::detect().is_ok_and(|i| use_tinyasr(i.packaged))
         .then(|| echo::Bridge::create().ok())
         .flatten();
         Self {
@@ -490,6 +521,7 @@ impl Voice {
             .name("vera-voice".into())
             .spawn(move || {
                 let result = if voice.wait_for_speaker() {
+                    voice.prepare_voice_input(config);
                     supervise_worker(
                         &settings,
                         &stop,
@@ -523,6 +555,8 @@ impl Voice {
                     return;
                 }
                 match result {
+                    Ok(Some(Report::Transcript(text)))
+                        if alarm_command(&text) && kernel.stop_timer_alarm() => {}
                     Ok(Some(Report::Transcript(text))) if stop_phrase(&text) => {
                         let notice = if kernel.cancel_session_turn(&session_id) {
                             "Голосовая команда остановила ответ."
@@ -582,6 +616,26 @@ impl Voice {
     }
 
     // Serialize policy changes with checkout and return of the idle process.
+    fn prepare_voice_input(self: &Arc<Self>, config: Value) {
+        if playback::economy(&config) || speech_disabled(&config) {
+            return;
+        }
+        let speech = self.speech.lock().unwrap();
+        if speech.is_some() {
+            return;
+        }
+        let mut slot = self.warm.lock().unwrap();
+        if let Some(idle) = slot.as_mut() {
+            // A capture near the expiry boundary must keep the existing worker.
+            idle.since = Instant::now();
+            idle.timer = None;
+        } else {
+            *slot = WarmSpeech::startup(&self.profile, config.clone());
+        }
+        drop(slot);
+        self.apply_cache_policy(&config);
+    }
+
     pub fn update_speech_cache(self: &Arc<Self>, config: &Value) {
         let _speech = self.speech.lock().unwrap();
         self.apply_cache_policy(config);
@@ -594,17 +648,17 @@ impl Voice {
             *slot = None;
             return;
         }
-        if !playback::economy(config) {
+        let Some(timeout) = speech_idle_timeout(config) else {
             idle.timer = None;
             return;
-        }
-        if idle.timer.is_some() {
+        };
+        if idle.timer.as_ref().is_some_and(|(limit, _)| *limit == timeout) {
             return;
         }
         let since = idle.since;
-        let remaining = Duration::from_secs(60).saturating_sub(since.elapsed());
+        let remaining = timeout.saturating_sub(since.elapsed());
         let (cancel, wait) = sync_channel(0);
-        idle.timer = Some(cancel);
+        idle.timer = Some((timeout, cancel));
         let voice = Arc::downgrade(self);
         if remaining.is_zero()
             || thread::Builder::new()
@@ -615,7 +669,7 @@ impl Voice {
                             let mut slot = voice.warm.lock().unwrap();
                             if slot
                                 .as_ref()
-                                .is_some_and(|w| w.since == since && w.timer.is_some())
+                                .is_some_and(|w| w.since == since && w.timer.as_ref().is_some_and(|(limit, _)| *limit == timeout))
                             {
                                 *slot = None;
                             }
@@ -956,6 +1010,12 @@ fn activation_word(config: &Value, english: bool) -> String {
     }
 }
 
+fn alarm_command(text: &str) -> bool {
+    let normalized = text.split(voice_separator).filter(|s| !s.is_empty())
+        .collect::<Vec<_>>().join(" ").to_lowercase();
+    matches!(normalized.as_str(), "стоп" | "стоп таймер" | "stop" | "stop timer" | "stop the timer")
+}
+
 fn stop_phrase(text: &str) -> bool {
     let text = text
         .trim_matches(|c: char| !c.is_alphanumeric())
@@ -1137,6 +1197,16 @@ fn supervise_worker(
                             && !stop.load(Ordering::Acquire)
                         {
                             speech_event(RecognitionUpdate::Partial(text));
+                        }
+                    }
+                    Ok(Report::PrepareSpeech) if settings.background => {
+                        if !stop.load(Ordering::Acquire) {
+                            speech_event(RecognitionUpdate::PrepareSpeech);
+                        }
+                    }
+                    Ok(Report::SilenceAlarm) if settings.background => {
+                        if !stop.load(Ordering::Acquire) {
+                            speech_event(RecognitionUpdate::SilenceAlarm);
                         }
                     }
                     Ok(Report::Interrupt { epoch }) if settings.background => {
@@ -1491,6 +1561,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn speech_cache_tracks_usage_and_mode() {
+        let config = serde_json::json!({});
+        assert!(!always_speak(&config));
+        assert_eq!(speech_idle_timeout(&config), Some(Duration::from_secs(180)));
+        let mut all = serde_json::json!({"tts":{"speak_responses":"all"}});
+        assert!(always_speak(&all));
+        assert_eq!(speech_idle_timeout(&all), None);
+        all["ui"] = serde_json::json!({"performance_mode":"economy"});
+        assert_eq!(speech_idle_timeout(&all), Some(Duration::from_secs(60)));
+    }
+
+    #[test]
     fn startup_skips_disabled_muted_and_economy_profiles() {
         for config in [
             serde_json::json!({"audio":{"voice_enabled":false}}),
@@ -1545,6 +1627,12 @@ mod tests {
         );
         assert!(stop_phrase(" Стоп! "));
         assert!(stop_phrase(" Stop! "));
+        for command in ["Вера, стоп!", "Вера стоп таймер", "Вера, стоп, таймер!", "Vera stop timer"] {
+            let (tail, addressed) = route_phrase(command, "вера");
+            assert!(addressed && alarm_command(tail));
+        }
+        assert!(!alarm_command("напиши стоп таймер"));
+        assert!(!alarm_command("стоп таймер на пять минут"));
         assert_eq!(
             route_phrase("Vera, open notes", "vera"),
             ("open notes", true)

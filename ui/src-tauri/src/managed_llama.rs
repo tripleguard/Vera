@@ -99,7 +99,6 @@ pub struct ManagedLlama {
     context_retry_used: AtomicBool,
     context_fallback_key: Mutex<Option<u64>>,
     startup_verified: AtomicBool,
-    checkpoints: usize,
     reservation: Mutex<Option<TcpListener>>,
     owned: Mutex<Option<Process>>,
 }
@@ -225,7 +224,6 @@ impl ManagedLlama {
             context_retry_used: false.into(),
             context_fallback_key: Mutex::new(None),
             startup_verified: false.into(),
-            checkpoints: if economy { 2 } else { 4 },
             reservation: Mutex::new(Some(listener)),
             owned: Mutex::new(None),
         };
@@ -370,6 +368,10 @@ impl ManagedLlama {
         result
     }
 
+    fn cache_limits(&self) -> (usize, usize) {
+        cache_budget(self.context_window(), self.economy_context)
+    }
+
     fn command(&self) -> std::process::Command {
         let mut command = crate::runtime_install::llama_command(self.exe());
         command.current_dir(self.exe().parent().unwrap());
@@ -384,7 +386,8 @@ impl ManagedLlama {
         }
         // Recurrent checkpoints can each occupy >100 MiB, independent of --cache-ram.
         // Older llama.cpp builds ignore unknown environment options.
-        command.env("LLAMA_ARG_CTX_CHECKPOINTS", self.checkpoints.to_string());
+        let (checkpoints, _) = self.cache_limits();
+        command.env("LLAMA_ARG_CTX_CHECKPOINTS", checkpoints.to_string());
         command
     }
 
@@ -428,7 +431,9 @@ impl ManagedLlama {
                 self.economy_context).planned.min(self.context_window());
             self.planned_context.store(planned, Ordering::Release);
         }
-        set("--ctx-size", self.context_window().to_string());
+        let context = self.context_window();
+        set("--ctx-size", context.to_string());
+        set("--cache-ram", cache_budget(context, self.economy_context).1.to_string());
         if cpu {
             set("--n-gpu-layers", "0".into());
             set("--fit", "off".into());
@@ -797,6 +802,14 @@ fn resolve_projector(
     Err("Для этой модели не найден единственный подходящий mmproj. Укажите файл в настройках модели. Доступны текст и Windows OCR.".into())
 }
 
+// Keep the early prefix and both trailing checkpoints: Qwen restores the
+// first one when a follow-up changes the system prompt. Do not trim long contexts.
+fn cache_budget(context: usize, economy: bool) -> (usize, usize) {
+    let compact = context <= 8192;
+    let checkpoints = if economy { 2 } else if compact { 3 } else { 4 };
+    (checkpoints, if compact { 384 } else { 512 })
+}
+
 fn model_args(settings: &ModelSettings, port: u16, economy: bool) -> Vec<String> {
     let cpu = std::thread::available_parallelism().map_or(1, |count| count.get());
     let limit = |configured: usize, fallback: usize| {
@@ -833,7 +846,7 @@ fn model_args(settings: &ModelSettings, port: u16, economy: bool) -> Vec<String>
         "--threads-batch",
         &batch.to_string(),
         "--cache-ram",
-        "512",
+        &cache_budget(settings.ctx_size, economy).1.to_string(),
         "--jinja",
         "--fit",
         "on",
@@ -873,6 +886,14 @@ mod tests {
             let targets = args.windows(2).filter(|p| p[0] == "--fit-target").map(|p| p[1].as_str());
             assert!(targets.eq(expected));
         }
+    }
+
+    #[test]
+    fn cache_bounds_preserve_prefix_and_long_context_capacity() {
+        assert_eq!(cache_budget(8192, false), (3, 384));
+        assert_eq!(cache_budget(8192, true), (2, 384));
+        assert_eq!(cache_budget(32768, false), (4, 512));
+        assert_eq!(cache_budget(32768, true), (2, 512));
     }
 
     #[test]

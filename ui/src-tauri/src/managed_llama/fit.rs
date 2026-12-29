@@ -179,7 +179,7 @@ impl ManagedLlama {
         self.context_window().hash(&mut hash);
         self.engine_label().hash(&mut hash);
         self.economy_context.hash(&mut hash);
-        self.checkpoints.hash(&mut hash);
+        self.cache_limits().hash(&mut hash);
         for pair in self.args.windows(2) {
             if pair[0] != "--port" { pair[1].hash(&mut hash); }
         }
@@ -247,7 +247,7 @@ impl ManagedLlama {
             return None;
         }
         let mut hash = DefaultHasher::new();
-        self.checkpoints.hash(&mut hash);
+        self.cache_limits().hash(&mut hash);
         // Context is chosen before fit lookup. Do not reuse the placement
         // fitted for a different KV size or a startup memory fallback.
         if let Some((window, compact)) = placement {

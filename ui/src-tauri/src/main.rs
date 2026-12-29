@@ -53,6 +53,8 @@ struct Desktop {
     chat_menu: MenuItem<tauri::Wry>,
     quit_menu: MenuItem<tauri::Wry>,
     last_toggle: Mutex<Option<Instant>>,
+    widget_hidden: Mutex<Option<(Instant, tauri::async_runtime::JoinHandle<()>)>>,
+    widget_position: Mutex<Option<PhysicalPosition<i32>>>,
     mini_actions: Mutex<VecDeque<MiniAction>>,
     projects: Mutex<()>,
     terminal: Mutex<Option<terminal::Session>>,
@@ -223,6 +225,7 @@ fn create_window(app: &AppHandle, label: &'static str) -> tauri::Result<WebviewW
             api.prevent_close();
             events.app_handle().exit(0);
         }
+        WindowEvent::Focused(true) if label == CHAT => renderer_idle(&events, false),
         WindowEvent::Resized(_) if label == CHAT => {
             let _ = events.emit("window-state-changed", WindowState::read(&events));
         }
@@ -231,36 +234,93 @@ fn create_window(app: &AppHandle, label: &'static str) -> tauri::Result<WebviewW
     Ok(window)
 }
 
+// Restrict the hint to our own renderer. Embedded browser tabs have separate
+// lifetimes, and the chat must continue processing IPC and terminal events.
+fn renderer_idle(window: &WebviewWindow, idle: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+    let _ = window.with_webview(move |webview| unsafe {
+        if let Ok(core) = webview.controller().CoreWebView2()
+            .and_then(|core| core.cast::<ICoreWebView2_19>())
+        {
+            let _ = core.SetMemoryUsageTargetLevel(if idle {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            });
+        }
+    });
+}
+
 fn open_chat(app: &AppHandle) -> tauri::Result<()> {
     let window = match app.get_webview_window(CHAT) {
         Some(window) => window,
         None => create_window(app, CHAT)?,
     };
+    renderer_idle(&window, false);
     window.unminimize()?;
     window.show()?;
     window.set_focus()
+}
+
+fn release_hidden_widget(app: &AppHandle) {
+    let hidden = Instant::now();
+    let handle = app.clone();
+    let task = tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        let app = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            let state = app.state::<Desktop>();
+            let current = state.widget_hidden.lock().unwrap().as_ref()
+                .is_some_and(|(since, _)| *since == hidden);
+            if !current || state.preferences.lock().unwrap().widget_visible
+            {
+                return;
+            }
+            if let Some(widget) = app.get_webview_window(WIDGET) {
+                if widget.is_visible().unwrap_or(true) { return; }
+                if seated::restore(&widget).is_err() { return; }
+                *state.widget_position.lock().unwrap() = widget.outer_position().ok();
+                let _ = widget.destroy();
+            }
+        });
+    });
+    let state = app.state::<Desktop>();
+    if let Some((_, old)) = state.widget_hidden.lock().unwrap().replace((hidden, task)) {
+        old.abort();
+    };
 }
 
 fn set_widget(app: &AppHandle, visible: bool) -> Result<Value, String> {
     let state = app.state::<Desktop>();
     let mut current = state.preferences.lock().unwrap();
     if visible {
+        if let Some((_, pending)) = state.widget_hidden.lock().unwrap().take() {
+            pending.abort();
+        }
         let widget = match app.get_webview_window(WIDGET) {
             Some(widget) => widget,
             None => {
                 let w = create_window(app, WIDGET).map_err(err)?;
-                if let Some([x,y]) = current.widget_floating_home.filter(|_| current.widget_seated) {
-                    let p = PhysicalPosition::new(x,y);
+                let previous = state.widget_position.lock().unwrap().take();
+                if let Some(p) = previous.or_else(|| current.widget_floating_home
+                    .filter(|_| current.widget_seated).map(|[x, y]| PhysicalPosition::new(x, y))) {
                     if seated::on_screen(&w, p).map_err(err)? { w.set_position(p).map_err(err)?; }
                 }
                 w
             }
         };
+        renderer_idle(&widget, false);
         widget.show().map_err(err)?;
     } else if let Some(widget) = app.get_webview_window(WIDGET) {
         widget::stop(&widget, true);
         seated::hide_handle(&widget);
         widget.hide().map_err(err)?;
+        renderer_idle(&widget, true);
+        release_hidden_widget(app);
     }
     if current.widget_visible != visible {
         let next = Preferences {
@@ -484,6 +544,7 @@ async fn desktop_window(
                     chat.is_visible().unwrap_or(false) && !chat.is_minimized().unwrap_or(false)
                 }) {
                     chat.hide().map_err(err)?;
+                    renderer_idle(&chat, true);
                 } else {
                     open_chat(&handle).map_err(err)?;
                 }
@@ -516,6 +577,7 @@ async fn desktop_window(
 enum ChatOperation {
     MinimizeChat,
     ToggleChatFullscreen,
+    StopTimerAlarm,
     QuitApp,
     RestartApp,
     #[cfg(feature = "rust-chat")]
@@ -541,7 +603,10 @@ async fn desktop_chat(
             #[cfg(feature = "rust-chat")]
             ChatOperation::RuntimeUpdateStatus => unreachable!(),
             ChatOperation::WindowState => return Ok(json!(WindowState::read(&window))),
-            ChatOperation::MinimizeChat => window.minimize().map_err(err)?,
+            ChatOperation::MinimizeChat => {
+                window.minimize().map_err(err)?;
+                renderer_idle(&window, true);
+            }
             ChatOperation::ToggleChatFullscreen => {
                 if window.is_fullscreen().map_err(err)? {
                     window.set_fullscreen(false).map_err(err)?;
@@ -554,7 +619,15 @@ async fn desktop_chat(
                     .emit("window-state-changed", WindowState::read(&window))
                     .map_err(err)?;
             }
-            ChatOperation::QuitApp => handle.exit(0),
+            ChatOperation::StopTimerAlarm | ChatOperation::QuitApp => {
+                #[cfg(feature = "rust-chat")]
+                if let Some(chat) = handle.try_state::<rust_chat::RustChat>() {
+                    chat.kernel.stop_timer_alarm();
+                }
+                if matches!(action, ChatOperation::QuitApp) {
+                    handle.exit(0);
+                }
+            }
             ChatOperation::RestartApp if smoke_dir().is_some() && cfg!(debug_assertions) => {
                 let state = handle.state::<Desktop>();
                 state.terminal.lock().unwrap().take();
@@ -659,6 +732,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         chat_menu,
         quit_menu,
         last_toggle: Mutex::new(None),
+        widget_hidden: Mutex::new(None),
+        widget_position: Mutex::new(None),
         mini_actions: Mutex::new(VecDeque::new()),
         projects: Mutex::new(()),
         terminal: Mutex::new(None),

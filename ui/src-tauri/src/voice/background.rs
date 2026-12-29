@@ -112,8 +112,16 @@ impl Voice {
                             }
                         },
                         |update| match update {
+                            super::RecognitionUpdate::PrepareSpeech => {
+                                if let Ok(config) = kernel.profile(vera_core::ProfileAction::Config) {
+                                    voice.prepare_voice_input(config);
+                                }
+                            }
                             super::RecognitionUpdate::Heard { text, addressed } => {
                                 voice.heard(&kernel, text, addressed)
+                            }
+                            super::RecognitionUpdate::SilenceAlarm => {
+                                kernel.stop_timer_alarm();
                             }
                             super::RecognitionUpdate::Interrupt { epoch } => {
                                 voice.interrupt(&kernel, epoch)
@@ -170,6 +178,9 @@ impl Voice {
     }
 
     fn heard(&self, kernel: &Kernel, text: String, addressed: bool) {
+        if addressed && super::alarm_command(&text) && kernel.stop_timer_alarm() {
+            return;
+        }
         let target = self.target.lock().unwrap().clone();
         let preferred = target.as_ref().map(|target| target.session.as_str());
         // An isolated wake word interrupts the current turn and leaves the
@@ -341,6 +352,8 @@ pub(super) struct Stream<'a> {
     voiced: usize,
     peak_energy: f32,
     segment: Instant,
+    preload_sent: bool,
+    preload_samples: usize,
 }
 impl<'a> Stream<'a> {
     pub fn new(settings: &'a Settings) -> Result<Self, (Phase, String)> {
@@ -365,6 +378,8 @@ impl<'a> Stream<'a> {
             voiced: 0,
             peak_energy: 0.,
             segment: Instant::now(),
+            preload_sent: false,
+            preload_samples: 0,
         })
     }
     pub fn expire(&mut self, out: &mut impl Write) -> Result<(), (Phase, String)> {
@@ -406,6 +421,8 @@ impl<'a> Stream<'a> {
         self.quiet = 0;
         self.peak_energy = 0.;
         self.segment = Instant::now();
+        self.preload_sent = false;
+        self.preload_samples = 0;
         Ok(())
     }
     pub fn feed(
@@ -520,7 +537,13 @@ impl<'a> Stream<'a> {
                 let final_text = decoder.text();
                 let (tail, addressed) = route_phrase(&final_text, self.wake.name);
                 let woke = self.interrupted == Some(Barge::Name);
-                if woke && addressed && tail.is_empty() {
+                if addressed && super::alarm_command(tail) {
+                    // Barge-in already handles speech. Never submit the final stop as another turn.
+                    self.wake.until = None;
+                    report(out, &Report::SilenceAlarm)
+                        .map_err(|e| (Phase::Capture, crate::err(e)))?;
+                    phase(out, Phase::WakeIdle)?;
+                } else if woke && addressed && tail.is_empty() {
                     self.pending = Some((self.epoch, Instant::now(), AfterBarge::Arm));
                     self.flush_pending(out)?;
                 } else if woke && addressed && !tail.is_empty() && !stop_phrase(tail) {
@@ -541,6 +564,21 @@ impl<'a> Stream<'a> {
             }
         } else {
             self.wake.expire(out)?;
+            // A partial address can warm the synthesizer but cannot submit a command.
+            // Poll at most ten times per second, including on the final boundary.
+            self.preload_samples += count;
+            if !self.preload_sent && (endpoint || self.preload_samples >= 1600) {
+                self.preload_samples = 0;
+                let text = decoder.text();
+                let (tail, named) = route_phrase(&text, self.wake.name);
+                if (named || (self.wake.until.is_some() && !tail.is_empty()))
+                    && !stop_phrase(tail) && !super::alarm_command(tail)
+                {
+                    report(out, &Report::PrepareSpeech)
+                        .map_err(|e| (Phase::Capture, crate::err(e)))?;
+                    self.preload_sent = true;
+                }
+            }
             if endpoint {
                 self.wake.phrase(&decoder.text(), out)?;
                 self.clear_segment(decoder)?;

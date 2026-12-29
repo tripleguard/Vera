@@ -32,20 +32,20 @@ impl Notifications {
         let Some(app_id) = self.app_id.get() else {
             return;
         };
+        let title = if timer { self.text("Таймер Vera сработал", "Vera timer finished") } else { self.text("Напоминание Vera", "Vera reminder") };
         if timer {
             if let Some(path) = self.sound.get() {
-                self.ring(path);
+                return self.ring(path, title.to_owned(), message.to_owned(), app_id);
             } else {
                 platform::beep();
             }
         }
-        let title = if timer { self.text("Таймер Vera завершён", "Vera timer finished") } else { self.text("Напоминание Vera", "Vera reminder") };
-        platform::show(title, message, app_id);
+        let _ = platform::show(title, message, app_id, None);
     }
 
     pub fn runtime_update(&self, message: &str) {
         if let Some(app_id) = self.app_id.get() {
-            platform::show(self.text("Доступно обновление llama.cpp", "llama.cpp update available"), message, app_id);
+            platform::show(self.text("Доступно обновление llama.cpp", "llama.cpp update available"), message, app_id, None);
         }
     }
 
@@ -53,6 +53,10 @@ impl Notifications {
         let Some(signal) = self.alarm.lock().unwrap().take() else {
             return false;
         };
+        Self::silence(&signal)
+    }
+
+    fn silence(signal: &Signal) -> bool {
         let mut stopped = signal.0.lock().unwrap();
         let was_active = !*stopped;
         *stopped = true;
@@ -60,7 +64,7 @@ impl Notifications {
         was_active
     }
 
-    fn ring(&self, path: &Path) {
+    fn ring(&self, path: &Path, title: String, message: String, app_id: &'static str) {
         self.stop();
         let signal = Arc::new((Mutex::new(false), Condvar::new()));
         *self.alarm.lock().unwrap() = Some(signal.clone());
@@ -69,6 +73,7 @@ impl Notifications {
         if std::thread::Builder::new()
             .name("vera-timer".into())
             .spawn(move || {
+                let _toast = platform::show(&title, &message, app_id, Some(&playback));
                 platform::ring(&path, &playback);
                 *playback.0.lock().unwrap() = true;
             })
@@ -77,6 +82,19 @@ impl Notifications {
             *signal.0.lock().unwrap() = true;
         }
     }
+}
+
+#[test]
+fn closing_an_old_toast_cannot_silence_a_new_alarm() {
+    let service = Notifications::default();
+    let old = Arc::new((Mutex::new(false), Condvar::new()));
+    let current = Arc::new((Mutex::new(false), Condvar::new()));
+    *service.alarm.lock().unwrap() = Some(current.clone());
+    assert!(Notifications::silence(&old));
+    assert!(!*current.0.lock().unwrap());
+    assert!(service.stop());
+    assert!(*current.0.lock().unwrap());
+    assert!(!service.stop());
 }
 
 #[cfg(windows)]
@@ -89,16 +107,19 @@ mod platform {
         UI::Notifications::{ToastNotification, ToastNotificationManager},
     };
 
-    pub(super) fn show(title: &str, message: &str, app_id: &str) {
-        fn notify(title: &str, message: &str, app_id: &str) -> windows::core::Result<()> {
-            struct Apartment;
-            impl Drop for Apartment {
-                fn drop(&mut self) {
-                    unsafe { RoUninitialize() };
-                }
-            }
+    pub(super) struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { RoUninitialize() };
+        }
+    }
+
+    // Keep the toast and its WinRT apartment alive for the lifetime of this alarm.
+    pub(super) fn show(title: &str, message: &str, app_id: &str, alarm: Option<&Arc<Signal>>)
+        -> Option<(ToastNotification, Apartment)> {
+        let notify = || -> windows::core::Result<_> {
             unsafe { RoInitialize(RO_INIT_MULTITHREADED) }?;
-            let _apartment = Apartment;
+            let apartment = Apartment;
             let message: String = message
                 .chars()
                 .filter(|ch| !ch.is_control() || matches!(ch, '\r' | '\n' | '\t'))
@@ -113,9 +134,22 @@ mod platform {
             let notification = ToastNotification::CreateToastNotification(&xml)?;
             let notifier =
                 ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))?;
-            notifier.Show(&notification)
-        }
-        let _ = notify(title, message, app_id);
+            if let Some(signal) = alarm {
+                use windows::{Foundation::TypedEventHandler, UI::Notifications::{ToastDismissalReason, ToastDismissedEventArgs}};
+                let weak = Arc::downgrade(signal);
+                let _ = notification.Dismissed(&TypedEventHandler::<ToastNotification, ToastDismissedEventArgs>::new(move |_, args| {
+                    if args.as_ref().and_then(|a| a.Reason().ok()) == Some(ToastDismissalReason::UserCanceled) {
+                        if let Some(current) = weak.upgrade() {
+                            Notifications::silence(&current);
+                        }
+                    }
+                    Ok(())
+                }));
+            }
+            notifier.Show(&notification)?;
+            Ok((notification, apartment))
+        };
+        notify().ok()
     }
 
     pub(super) fn beep() {
@@ -146,7 +180,7 @@ mod platform {
             }
             return;
         }
-        if call(format!("play {alias} repeat")) {
+        if !*signal.0.lock().unwrap() && call(format!("play {alias} repeat")) {
             drop(
                 signal
                     .1
@@ -163,7 +197,7 @@ mod platform {
 #[cfg(not(windows))]
 mod platform {
     use super::*;
-    pub(super) fn show(_: &str, _: &str, _: &str) {}
+    pub(super) fn show(_: &str, _: &str, _: &str, _: Option<&Arc<Signal>>) {}
     pub(super) fn ring(_: &Path, _: &Signal) {}
     pub(super) fn beep() {}
 }
