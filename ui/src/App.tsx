@@ -80,7 +80,7 @@ const VISION_SUPPORT_OPTIONS = [
     { value: 'enabled', get label() { return tr("Модель поддерживает изображения") }, get description() { return tr("Для серверов без сведений о возможностях") } },
 ];
 
-type WorkspacePanelMode = 'files' | 'terminal' | 'browser';
+type WorkspacePanelMode = 'files' | 'terminal' | 'browser' | 'context';
 
 type WorkspaceEntry = {
     name: string;
@@ -577,7 +577,7 @@ function AudioDeviceMenu({
         })),
     ];
     if (value && !choices.some(option => option.value === key(value))) {
-        choices.push({ value: key(value), label: value.name, description: tr("Устройство сейчас недоступно") });
+        choices.push({ value: key(value), label: value.name, description: tr("Устройство сейчас недоступно","Device is currently unavailable") });
     }
     return <SettingsSelect className="audio-device-menu" ariaLabel={systemLabel}
         options={choices} value={value ? key(value) : ''} disabled={disabled}
@@ -1585,6 +1585,10 @@ function SettingsModal({
                                             value={config.model?.ctx_size ?? 8192} onChange={e => handleChange('model','ctx_size',e.target.value,'number')}
                                             className="settings-value-input"/><span>{t('токенов','tokens')}</span></div>
                                     </PreferenceRow>}
+                                    <SettingsSwitch checked={config.model?.auto_compact === true}
+                                        onChange={enabled=>handleChange('model','auto_compact',enabled,'boolean')}
+                                        label={t('Автосжатие контекста','Automatic context compaction')}
+                                        description={t('Сжимает старую часть истории при приближении к лимиту окна. Сообщения остаются в чате.','Compacts older history when approaching the context limit. Messages remain in the chat.')}/>
                                 </PreferenceGroup>
                                 {!config.model?.use_external_server && <details id="settings-acceleration" className="settings-disclosure settings-group">
                                     <summary><span><strong>{tr("Устройство и KV-кэш")}</strong><small>{t('Движок, ускоритель и ресурсы llama.cpp','Engine, accelerator and llama.cpp resources')}</small></span></summary>
@@ -2430,7 +2434,7 @@ function commitWorkspaceDirectory(selected: string) {
 }
 
 function WorkspacePanel({
-    officeTarget, onOfficeBack,
+    officeTarget, onOfficeBack, contextHost, contextAvailable,
     terminalRequest,
     mode,
     onModeChange,
@@ -2439,6 +2443,8 @@ function WorkspacePanel({
     session,
     onClose,
 }: {
+    contextHost: (host: HTMLDivElement|null) => void;
+    contextAvailable: boolean;
     officeTarget: OfficeTarget | null;
     onOfficeBack: () => void;
     terminalRequest: TerminalOpenRequest | null;
@@ -2746,7 +2752,12 @@ function WorkspacePanel({
                 {ipcRenderer && <button type="button" className={mode === 'browser' ? 'active' : ''} onClick={() => onModeChange('browser')} title={tr("Браузер")} aria-label={tr("Браузер")}>
                     <Globe2 size={16} />
                 </button>}
+                {contextAvailable && <button type="button" className={mode === 'context' ? 'active ctx-panel-tab' : 'ctx-panel-tab'} onClick={() => onModeChange('context')} title={tr('Контекст','Context')} aria-label={tr('Контекст','Context')} aria-pressed={mode === 'context'}>
+                    <span className="ctx-tab-glyph" aria-hidden="true"/>{mode === 'context' && tr('Контекст','Context')}
+                </button>}
+                {mode === 'context' && <button className="ctx-close-panel" type="button" aria-label={tr('Закрыть панель контекста','Close context panel')} onClick={()=>{onClose();requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>('.ctx-trigger')?.focus({preventScroll:true}));}}><X size={15}/></button>}
             </div>
+            {mode === 'context' && visible && <div ref={contextHost} className="ctx-panel-host"/>}
 
             {mode === 'files' && officeTarget ? (visible && <Suspense fallback={<div className="workspace-navigation-status">{tr('Загрузка…','Loading…')}</div>}>
                 <OfficePreview key={officeTarget.path} root={officeTarget.root} path={officeTarget.path} onBack={()=>{
@@ -3024,6 +3035,8 @@ function ChatView({
     const workspaceName = workspacePath.split(/[\\/]/).filter(Boolean).pop() || workspacePath;
     const [workspacePanelOpen, setWorkspacePanelOpen] = useState(false);
     const [workspacePanelMode, setWorkspacePanelMode] = useState<WorkspacePanelMode>('files');
+    const [contextHost,setContextHost]=useState<HTMLDivElement|null>(null);
+    const toggleContext=()=>{ hideCompactSidebar(); setWorkspacePanelOpen(!(workspacePanelMode==='context' && workspacePanelOpen)); setWorkspacePanelMode('context'); };
     const [workspacePanelOpened, setWorkspacePanelOpened] = useState(false);
     const [officeTarget,setOfficeTarget]=useState<OfficeTarget|null>(null);
     useEffect(()=>{setOfficeTarget(null);},[workspacePath,activeSessionId]);
@@ -3248,6 +3261,12 @@ function ChatView({
     const [draftImage, setDraftImage] = useState<{ file: File; src: string } | null>(null);
     const attachmentPreviewUrl = draftImage && draftImage.file === attachedFile ? draftImage.src : null;
     const [voiceStarting, setVoiceStarting] = useState(false);
+    const [voicePartial, setVoicePartial] = useState('');
+    const manualVoiceSession = useRef<string | null>(null);
+    const clearVoicePreview = useCallback(() => {
+        manualVoiceSession.current = null;
+        setVoicePartial('');
+    }, []);
     const [miniMicRequest, setMiniMicRequest] = useState<number | null>(null);
     const voiceStartRef = useRef(false);
     const [renderWindow, setRenderWindow] = useState(120);
@@ -3424,8 +3443,9 @@ function ChatView({
     }, []);
 
     const stopVoice = useCallback(() => {
+        clearVoicePreview();
         agentRef.current?.send({ type: 'voice_stop' });
-    }, []);
+    }, [clearVoicePreview]);
 
     const resetToEmptyChat = useCallback((focusComposer = false) => {
         stopVoice();
@@ -3892,12 +3912,14 @@ function ChatView({
                     }
                 },
                 onError: () => {
+                    clearVoicePreview();
                     setIsConnected(prev => (prev ? false : prev));
                     agentReadyRef.current = false;
                     setIsAgentReady(false);
                     appendLog(tr("Ошибка соединения с сервером"), 'error');
                 },
                 onClose: () => {
+                    clearVoicePreview();
                     voiceStartRef.current = false;
                     setVoiceStarting(false);
                     for (const request of browserRequests.values()) request.abort();
@@ -3921,6 +3943,13 @@ function ChatView({
                         const taskId = typeof data.task_id === 'string' ? data.task_id : '';
                         if (data.type==='chat' && Number.isSafeInteger(data.message_id) && rewoundRangesRef.current.some(
                             range => range.session===data.session_id && data.message_id>=range.first && data.message_id<=range.last)) return;
+                        if (data.type === 'voice_partial') {
+                            if (typeof data.text === 'string' && manualVoiceSession.current === data.session_id
+                                && data.session_id === activeSessionIdRef.current) {
+                                setVoicePartial(data.text);
+                            }
+                            return;
+                        }
                         if (data.type === 'voice_session' && typeof data.session_id === 'string') {
                             if (!activeSessionIdRef.current) void selectSession(data.session_id).catch(error => {
                                 appendLog(tr("Не удалось открыть сессию голосового запроса"), 'error', String(error));
@@ -4082,6 +4111,7 @@ function ChatView({
                         }
                         if (data.type === 'agent_status') {
                             const ready = Boolean(data.ready);
+                            if (data.voice_background || !ready) clearVoicePreview();
                             const components = data.components as AgentRuntimeState['components'] | undefined;
                             const runtime: AgentRuntimeState | null = components ? {
                                 ready,
@@ -4124,6 +4154,7 @@ function ChatView({
                             return;
                         }
                         if (data.type === 'voice_notice') {
+                            if (data.session_id === manualVoiceSession.current) clearVoicePreview();
                             voiceStartRef.current = false;
                             setVoiceStarting(false);
                             if (typeof data.text === 'string') pushSystemMessage(data.text);
@@ -4496,6 +4527,8 @@ function ChatView({
             const session = existing ?? (await startNewSession(sessionLoadGenerationRef.current, false))?.id;
             if (session && session === activeSessionIdRef.current
                 && connection === agentRef.current && connection.connected) {
+                manualVoiceSession.current = session;
+                setVoicePartial('');
                 connection.send({ type: 'voice_start', session_id: session });
                 sent = true;
             }
@@ -4609,6 +4642,8 @@ function ChatView({
         }
     },[updatePendingRewind,installRewindDraft,refreshRewindChat]);
     const showChatContext = !projectsOpen && !skillsOpen && !notesOpen && !isSettingsOpen;
+    const contextAvailable = showChatContext && (isConnected || composerAvailable);
+    useEffect(()=>{ if(!contextAvailable && workspacePanelMode==='context') setWorkspacePanelMode('files'); },[contextAvailable,workspacePanelMode]);
     const ComposerField=rewoundScope?'textarea':'input';
     const imageMenu = <ImageContextMenu menu={imageContextMenu} onClose={() => setImageContextMenu(null)} />;
 
@@ -4833,7 +4868,7 @@ function ChatView({
                 </AnimatePresence>
                 {!composerAvailable&&isConnected&&showChatContext&&<ContextMeter key={JSON.stringify([activeSessionId,workspacePath,runtimeInfo.model_name,runtimeInfo.model_path,isConnected,isAgentReady,historyRevision])}
                     session={activeSessionId} workspace={workspacePath} model={runtimeInfo.model_name} connected={isConnected}
-                    activeTask={Boolean(activeTaskId)} emptyCompaction={emptyCompaction} scopeKey={timelineKey} onScope={setReportedScope}/>}
+                    activeTask={Boolean(activeTaskId)} emptyCompaction={emptyCompaction} scopeKey={timelineKey} onScope={setReportedScope} panelHost={contextHost} togglePanel={toggleContext}/>}
                 {!composerAvailable&&activePending&&<div className="flex justify-end"><MessageRewindCancel
                     disabled={!!rewindBusy||!isConnected} busy={rewindBusy==='cancel'} onCancel={()=>void undoMessageRewind()}/></div>}
                 {composerAvailable && <>
@@ -4908,7 +4943,7 @@ function ChatView({
                     )}
                     {showChatContext && <ContextMeter key={JSON.stringify([activeSessionId,workspacePath,runtimeInfo.model_name,runtimeInfo.model_path,isConnected,isAgentReady,historyRevision])}
                         session={activeSessionId} workspace={workspacePath} model={runtimeInfo.model_name} connected={isConnected}
-                        activeTask={Boolean(activeTaskId)} emptyCompaction={emptyCompaction} scopeKey={timelineKey} onScope={setReportedScope}/>}
+                        activeTask={Boolean(activeTaskId)} emptyCompaction={emptyCompaction} scopeKey={timelineKey} onScope={setReportedScope} panelHost={contextHost} togglePanel={toggleContext}/>}
                 </div>
                 {(rewindNotice||pendingMismatch||activePending?.result.recovering)&&<div className="rewind-inline-error" role="alert">
                     {rewindNotice||(pendingMismatch?tr('Откат в другой папке. Вернитесь в неё или отмените.','Rewind belongs to another workspace. Return there or cancel.'):
@@ -4923,6 +4958,10 @@ function ChatView({
                         </div><button type="button" className="attachment-remove" title={tr('Убрать файл')} aria-label={tr('Убрать файл')} onClick={handleRemoveFile}><X size={14}/></button>
                     </div>
                 </div>}
+                {micActive && !agentRuntime?.voiceBackground && voicePartial && manualVoiceSession.current === activeSessionId && (
+                    <p className="voice-live-preview" data-testid="voice-live-preview" aria-live="off"
+                        aria-label={tr('Распознавание речи', 'Live transcription')}>{voicePartial}</p>
+                )}
                 <form onSubmit={handleSend} className="vera-workspace-composer">
                     {compactSuggestion && <div className="composer-skill-menu composer-command-menu" id={commandListId} role="listbox" aria-label={tr('Команды чата','Chat commands')}>
                         <div className="command-section" aria-hidden="true">{tr('Сессия','Session')}</div>
@@ -5142,6 +5181,7 @@ function ChatView({
             {(workspacePanelOpen || workspacePanelOpened) && (
                 <WorkspacePanel
                     officeTarget={officeTarget} onOfficeBack={()=>setOfficeTarget(null)}
+                    contextHost={setContextHost} contextAvailable={contextAvailable}
                     terminalRequest={terminalPanelRequest}
                     mode={workspacePanelMode}
                     visible={workspacePanelOpen}

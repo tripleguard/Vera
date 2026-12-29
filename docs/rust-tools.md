@@ -204,3 +204,13 @@
 Старые записи без agent_task не получают новых полномочий автоматически.
 Интеграционный тест scheduled-agent.smoke.cjs использует временный профиль,
 управляемое время и локальный тестовый сервер либо VERA_HARNESS_GGUF.
+
+## Короткие системные команды / Direct system commands
+
+Абсолютные команды громкости и яркости работают локально без запроса к языковой модели, в том числе из открытого проекта. «Звук 5» и «громкость пять» означают 50%; «установи звук на пять процентов» означает 5%. «Яркость 10» означает 100%, «яркость пятьдесят процентов» — 50%. Английские эквиваленты: `volume five`, `set volume to five percent`, `brightness 10`, `set screen brightness to fifty percent`. Числа без знака процента от 0 до 10 сохраняют прежнюю десятибалльную шкалу; 11–100 и явно указанные проценты — процентную шкалу. Вопрос, отрицание, относительное изменение и составная команда не обрабатываются как прямое системное действие. Некорректный диапазон не меняет настройки.
+
+Громкость управляется штатным Windows AudioEndpointVolume, яркость — нативным WMI API Windows для одного активного поддерживаемого экрана. Внешние мониторы без этого интерфейса не считаются поддерживаемыми. Нулевое значение яркости применяется только если сам экран сообщает о поддержке уровня 0; фактическое значение проверяется после вызова. Python, отдельные сценарии PowerShell и внешние провайдеры не требуются.
+
+Volume and brightness aliases are local and deterministic. A bare integer from 0 to 10 uses the legacy ten-point scale; 11–100 and explicit percentages are literal percent values. Number words are recognized in Russian and English only in the numeric slot. The Windows native brightness provider must expose unambiguous active display support; the app verifies the result rather than promising to change non-supported external monitors. A zero brightness request is sent only to a display advertising that level.
+
+Native Windows references: [WmiMonitorBrightnessMethods.WmiSetBrightness](https://learn.microsoft.com/en-us/windows/win32/wmicoreprov/wmisetbrightness-method-in-class-wmimonitorbrightnessmethods), [IWbemClassObject::Put](https://learn.microsoft.com/en-us/windows/win32/api/wbemcli/nf-wbemcli-iwbemclassobject-put).

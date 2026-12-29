@@ -1,17 +1,7 @@
-//! Windows Steam shortcuts use .url, not .lnk. Read only the exact shortcut
+//! Windows Steam shortcuts use .url, not .lnk. Decode only a verified shortcut
 //! requested by name. Never pass an Internet Shortcut file, shell arguments,
 //! arbitrary URLs or its metadata to Windows: accept only a numeric Steam game ID.
-use crate::tools::{
-    local_path::{local_path, pin_file},
-    open_path::windows_open,
-    ToolResult,
-};
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
-};
-
-fn game_url(bytes: &[u8]) -> Option<String> {
+pub(crate) fn game_url(bytes: &[u8]) -> Option<String> {
     if bytes.len() > 8192 {
         return None;
     }
@@ -52,51 +42,6 @@ fn game_url(bytes: &[u8]) -> Option<String> {
         url = Some(format!("steam://rungameid/{id}"));
     }
     url
-}
-pub(super) fn open_shortcut(app: &str, profile: &Path, fixture: bool) -> Option<ToolResult> {
-    if !(1..=64).contains(&app.chars().count())
-        || !app
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '+' | '_'))
-    {
-        return None;
-    }
-    let roots: Vec<PathBuf> = if cfg!(feature = "web-fixtures") && fixture {
-        vec![profile.join("fixture-apps")]
-    } else {
-        ["USERPROFILE", "PUBLIC", "OneDrive"]
-            .into_iter()
-            .filter_map(std::env::var_os)
-            .map(|p| PathBuf::from(p).join("Desktop"))
-            .collect()
-    };
-    for root in roots {
-        let path = root.join(format!("{app}.url"));
-        let Some(p) = path.to_str() else { continue };
-        let Some(normalized) = local_path(p) else {
-            continue;
-        };
-        let Ok(file) = pin_file(&normalized) else {
-            continue;
-        };
-        let mut bytes = Vec::new();
-        if file.take(8193).read_to_end(&mut bytes).is_err() {
-            continue;
-        }
-        let Some(url) = game_url(&bytes) else {
-            continue;
-        };
-        if cfg!(feature = "web-fixtures") && fixture {
-            return Some(ToolResult::ok(format!(
-                "Fixture: Steam launch request for {app} ({url})."
-            )));
-        }
-        return Some(match windows_open(&url) {
-            Ok(()) => ToolResult::ok(format!("Steam: {app}.")),
-            Err(error) => error,
-        });
-    }
-    None
 }
 #[cfg(test)]
 mod tests {

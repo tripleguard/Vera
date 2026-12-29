@@ -95,6 +95,13 @@ impl Item {
         self.anchor() || matches!(self.kind.as_str(), "revision" | "constraint" | "exact_detail" | "recorded_tool_outcome" | "result_quote")
     }
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum AutoGate {
+    NotEnoughHistory,
+    Cooldown(u64),
+    AwaitingHistory,
+    Eligible(i64),
+}
 #[derive(Clone, Debug)]
 pub(crate) struct Scope {
     pub epoch: String,
@@ -284,14 +291,23 @@ impl History {
     }
     /// Cheap preliminary gate: short exchanges and failed attempts do not cause
     /// a full-history repack or repeated inference. The attempt fence is durable.
-    pub(crate) fn auto_due(&self,session:&str,scope:&Scope)->Result<Option<i64>,String>{
+    pub(crate) fn auto_gate(&self,session:&str,scope:&Scope)->Result<AutoGate,String>{
         let enough:bool=self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE session_id=?1 AND id>=?2 AND id>coalesce((SELECT covers FROM session_compactions WHERE id=?3),0) ORDER BY id LIMIT 1 OFFSET 7)",
             params![session,scope.since,scope.active],|r|r.get(0)).map_err(err)?;
-        if !enough{return Ok(None)}
+        if !enough{return Ok(AutoGate::NotEnoughHistory)}
         let head:i64=self.db.query_row("SELECT coalesce(max(id),0) FROM messages WHERE session_id=?",[session],|r|r.get(0)).map_err(err)?;
-        let eligible:bool=self.db.query_row("SELECT NOT EXISTS(SELECT 1 FROM context_auto_attempt WHERE session_id=?1 AND epoch=?2 AND (head>=?3 OR at>unixepoch()-60))",params![session,scope.epoch,head],|r|r.get(0)).map_err(err)?;
-        Ok(eligible.then_some(head))
+        let prior:Option<(i64,i64)>=self.db.query_row(
+            "SELECT head,max(0,at+60-unixepoch()) FROM context_auto_attempt WHERE session_id=?1 AND epoch=?2",params![session,scope.epoch],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?;
+        Ok(match prior {
+            Some((_,wait)) if wait>0=>AutoGate::Cooldown(wait as u64),
+            Some((last,_)) if last>=head=>AutoGate::AwaitingHistory,
+            _=>AutoGate::Eligible(head)
+        })
+    }
+    #[cfg(test)]
+    pub(crate) fn auto_due(&self,session:&str,scope:&Scope)->Result<Option<i64>,String>{
+        Ok(match self.auto_gate(session,scope)?{AutoGate::Eligible(head)=>Some(head),_=>None})
     }
     pub(crate) fn auto_attempt(&self,session:&str,scope:&Scope,head:i64)->Result<(),String>{
         self.db.execute("INSERT INTO context_auto_attempt(session_id,epoch,head,at) VALUES(?,?,?,unixepoch()) ON CONFLICT(session_id) DO UPDATE SET epoch=excluded.epoch,head=excluded.head,at=excluded.at",

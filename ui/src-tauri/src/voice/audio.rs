@@ -17,6 +17,15 @@ use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MUL
 const FRAMES: usize = 512;
 const MAX_FRAMES: usize = 2048;
 const QUEUE_BLOCKS: usize = 24;
+fn queue_blocks(rate: u32, bursty_stt: bool) -> usize {
+    // Capacity, not a prefill: packets reach the decoder immediately.
+    // 48 kHz: 141 x 512 instead of 24. Protect the device callback during TinyLID / final decode.
+    if bursty_stt {
+        ((rate as usize * 3).div_ceil(2 * FRAMES)).clamp(QUEUE_BLOCKS, 576)
+    } else {
+        QUEUE_BLOCKS
+    }
+}
 const WASAPI: i32 = 13;
 const UNANTICIPATED_HOST_ERROR: i32 = -9999;
 
@@ -440,6 +449,44 @@ unsafe extern "C" fn capture(
     0
 }
 
+// The desktop smoke test feeds an independent paced synthetic producer into
+// the exact same PortAudio callback and queue. No capture device is opened.
+#[cfg(feature = "desktop-smoke")]
+pub(super) struct FixtureCapture {
+    state: CallbackState,
+}
+#[cfg(feature = "desktop-smoke")]
+impl FixtureCapture {
+    pub fn new(rate: i32) -> (Self, Receiver<Block>) {
+        let (send, recv) = sync_channel(queue_blocks(rate as u32, true));
+        (
+            Self {
+                state: CallbackState {
+                    send,
+                    dropped: AtomicU32::new(0),
+                },
+            },
+            recv,
+        )
+    }
+    pub fn push(&self, samples: &[f32]) -> Result<(), String> {
+        unsafe {
+            capture(
+                samples.as_ptr().cast(),
+                std::ptr::null_mut(),
+                samples.len() as c_ulong,
+                std::ptr::null(),
+                0,
+                (&self.state as *const CallbackState).cast_mut().cast(),
+            );
+        }
+        if self.state.dropped.load(Ordering::Relaxed) == 0 {
+            Ok(())
+        } else {
+            Err("Synthetic microphone callback dropped audio".into())
+        }
+    }
+}
 pub(super) struct Microphone {
     audio: Audio,
     stream: NonNull<c_void>,
@@ -449,7 +496,12 @@ pub(super) struct Microphone {
 }
 
 impl Microphone {
-    pub fn open(path: &Path, selected: Option<&Device>, strict: bool) -> Result<Self, String> {
+    pub fn open(
+        path: &Path,
+        selected: Option<&Device>,
+        strict: bool,
+        bursty_stt: bool,
+    ) -> Result<Self, String> {
         let audio = Audio::open(path)?;
         let (device, info) = match selected.filter(|_| strict) {
             Some(selected) => audio
@@ -468,7 +520,7 @@ impl Microphone {
             latency: info.low_input_latency,
             specific: std::ptr::null_mut(),
         };
-        let (send, rx) = sync_channel(QUEUE_BLOCKS);
+        let (send, rx) = sync_channel(queue_blocks(rate as u32, bursty_stt));
         let mut callback = Box::new(CallbackState {
             send,
             dropped: AtomicU32::new(0),
@@ -591,6 +643,7 @@ impl Speaker {
         source_rate: u32,
         cancelled: &std::sync::atomic::AtomicBool,
         playing: impl FnOnce() -> Result<(), String>,
+        mut render: Option<&mut super::echo::Render>,
     ) -> Result<(), String> {
         let stream = self.stream.as_ptr();
         let status = unsafe { (self.audio.start)(stream) };
@@ -603,6 +656,7 @@ impl Speaker {
         .max(1) as usize;
         let step = (samples.len() - 1) as f64 / (frame_count - 1).max(1) as f64;
         let mut buffer = [0.0_f32; FRAMES * 2];
+        let mut reference = [0.0_f32; FRAMES];
         let mut playing = Some(playing);
         for offset in (0..frame_count).step_by(FRAMES) {
             if cancelled.load(Ordering::Acquire) {
@@ -622,6 +676,12 @@ impl Speaker {
                 let fraction = (position - index as f64) as f32;
                 let value = samples[index] + fraction * (samples[next] - samples[index]);
                 buffer[frame * self.channels..(frame + 1) * self.channels].fill(value);
+                if render.is_some() {
+                    reference[frame] = value;
+                }
+            }
+            if let Some(render) = render.as_deref_mut() {
+                render.push(self.rate as i32, &reference[..count]);
             }
             let code =
                 unsafe { (self.audio.write)(stream, buffer.as_ptr().cast(), count as c_ulong) };
@@ -633,7 +693,13 @@ impl Speaker {
                 started()?;
             }
         }
-        let code = unsafe { (self.audio.stop)(stream) };
+        let code = unsafe {
+            if cancelled.load(Ordering::Acquire) {
+                (self.audio.abort)(stream)
+            } else {
+                (self.audio.stop)(stream)
+            }
+        };
         if code < 0 {
             Err(self.audio.message(code))
         } else {
@@ -647,6 +713,10 @@ impl Drop for Speaker {
         unsafe { (self.audio.close)(self.stream.as_ptr()) };
     }
 }
+
+#[cfg(all(test, feature = "desktop-smoke"))]
+#[path = "callback_smoke.rs"]
+mod callback_smoke;
 
 #[cfg(test)]
 mod tests {

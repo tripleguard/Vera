@@ -26,6 +26,14 @@ pub(crate) struct ModelMessage<'a> {
     #[serde(skip)]
     pub historical: bool,
     #[serde(skip)]
+    pub(crate) origin: Option<&'static str>,
+    #[serde(skip)]
+    pub(crate) project_prefix: Option<usize>,
+    #[serde(skip)]
+    pub(crate) rules_bytes: usize,
+    #[serde(skip)]
+    pub(crate) excerpt: Option<&'a str>,
+    #[serde(skip)]
     attachment_tokens:usize,
     pub role: &'static str,
     content: Option<Content<'a>>,
@@ -57,7 +65,7 @@ struct ImageUrl<'a> {
 impl<'a> ModelMessage<'a> {
     pub fn text(role: &'static str, text: &'a str) -> Self {
         Self {
-            historical:false,attachment_tokens:0,progress:None,layers:None,
+            historical:false,origin:None,rules_bytes:0,project_prefix:None,excerpt:None,attachment_tokens:0,progress:None,layers:None,
             role,
             content: Some(Content::Text(text)),
             tool_calls: None,
@@ -79,7 +87,7 @@ impl<'a> ModelMessage<'a> {
 
     pub fn calls(calls: &'a [ToolCall]) -> Self {
         Self {
-            historical:false,attachment_tokens:0,progress:None,layers:None,
+            historical:false,origin:None,rules_bytes:0,project_prefix:None,excerpt:None,attachment_tokens:0,progress:None,layers:None,
             role: "assistant",
             content: None,
             tool_calls: Some(calls),
@@ -87,7 +95,21 @@ impl<'a> ModelMessage<'a> {
         }
     }
 
-    pub fn attachment(mut self,text:&str)->Self{self.attachment_tokens=crate::context::tokens(text);self}
+    pub fn attachment(mut self,text:&'a str)->Self{self.attachment_tokens=crate::context::tokens(text);self.excerpt=Some(text);self}
+    pub fn tagged(mut self,source:&'static str)->Self{self.origin=Some(source);self}
+    pub(crate) fn visible_text(&self)->Option<&str>{
+        match &self.content {Some(Content::Text(s))=>Some(s),Some(Content::Parts([ContentPart::Text{text},_]))=>Some(text),_=>None}
+    }
+    pub(crate) fn with_rules_text(mut self,text:&'a str,bytes:usize)->Self{
+        match &mut self.content {
+            Some(Content::Text(s))=>*s=text,
+            Some(Content::Parts([ContentPart::Text{text:s},_]))=>*s=text,
+            _=>return self,
+        }
+        self.rules_bytes=bytes;
+        self
+    }
+    pub(crate) fn has_image(&self)->bool{matches!(self.content,Some(Content::Parts(_)))}
     pub(crate) fn compact_source_ids(&self)->Vec<i64>{match &self.content{Some(Content::Text(s))=>s.lines().filter_map(|line|{let (n,role)=line.strip_prefix('#')?.split_once(' ')?;(role.starts_with("USER ")||role.starts_with("ASSISTANT ")).then(||n.parse::<i64>().ok()).flatten()}).collect(),_=>Vec::new()}}
     pub(crate) fn plain_text(&self)->Option<&str>{
         match &self.content{Some(Content::Text(text))=>Some(text),_=>None}

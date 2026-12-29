@@ -3,7 +3,7 @@ const DATABASE_NAME = 'vera-notes';
 const STORE_NAME = 'workspace';
 const NOTES_KEY = 'notes';
 const NOTE_STORE = 'notes-v2';
-let persisted = new Map<string, { value: unknown; order: number }>();
+let persisted: Map<string, { value: unknown; order: number }> | null = null;
 let writes: Promise<void> = Promise.resolve();
 
 let databasePromise: Promise<IDBDatabase> | null = null;
@@ -41,6 +41,7 @@ export async function loadWorkspaceNotes(): Promise<unknown | null> {
                 persisted = new Map(rows.map(item => [item.note.id, { value: item.note, order: item.order }]));
                 resolve(rows.map(item => item.note));
             } else {
+                persisted = new Map();
                 const legacy = database.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(NOTES_KEY);
                 legacy.onsuccess = () => resolve(legacy.result ?? null);
                 legacy.onerror = () => reject(legacy.error);
@@ -60,24 +61,34 @@ export function saveWorkspaceNotes(notes: unknown): Promise<void> {
             const transaction = database.transaction([NOTE_STORE, STORE_NAME], 'readwrite');
             const store = transaction.objectStore(NOTE_STORE);
             const next = new Map<string, { value: unknown; order: number }>();
-            try {
-                snapshot.forEach((note, order) => {
-                    next.set(note.id, { value: note, order });
-                    const previous = persisted.get(note.id);
-                    if (previous?.value !== note || previous?.order !== order)
-                        store.put({ note, order }, note.id);
-                });
-                for (const id of persisted.keys()) if (!next.has(id)) store.delete(id);
-                // Atomic migration: keep the old record until the replacement commits.
-                transaction.objectStore(STORE_NAME).delete(NOTES_KEY);
-            } catch (error) {
-                transaction.abort();
-                reject(error);
-                return;
-            }
+            const previous = persisted;
+            const write = (keys: Iterable<IDBValidKey>) => {
+                try {
+                    snapshot.forEach((note, order) => {
+                        next.set(note.id, { value: note, order });
+                        const existing = previous?.get(note.id);
+                        if (existing?.value !== note || existing?.order !== order)
+                            store.put({ note, order }, note.id);
+                    });
+                    for (const id of keys) if (typeof id === 'string' && !next.has(id)) store.delete(id);
+                    // Atomic migration: keep the old record until the replacement commits.
+                    transaction.objectStore(STORE_NAME).delete(NOTES_KEY);
+                } catch (error) {
+                    transaction.abort();
+                    reject(error);
+                }
+            };
             transaction.oncomplete = () => { persisted = next; resolve(); };
             transaction.onerror = () => reject(transaction.error || new Error(tr("Не удалось сохранить заметки")));
             transaction.onabort = () => reject(transaction.error || new Error(tr("Сохранение заметок прервано")));
+            if (previous) write(previous.keys());
+            else {
+                // Initial recovery may have a newer localStorage snapshot but no
+                // in-memory cache. Inspect keys, not heavy drawing payloads, in
+                // the same transaction so deleted old rows cannot reappear.
+                const keys = store.getAllKeys();
+                keys.onsuccess = () => write(keys.result);
+            }
         });
     });
     writes = operation;

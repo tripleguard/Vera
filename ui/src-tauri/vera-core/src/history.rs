@@ -32,6 +32,7 @@ const SCHEMA: &str = "
         task_id TEXT NOT NULL, state TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0,
         completed INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS vera_disabled_rules (folder TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS vera_projects (
         project TEXT PRIMARY KEY, state TEXT NOT NULL
     );
@@ -82,6 +83,8 @@ pub enum SessionAction {
     Create,
     ProjectRules { workspace:std::path::PathBuf, accept:Option<String> },
     ContextEmpty,
+    ContextRaw {session_id:String,workspace:Option<std::path::PathBuf>,epoch:String,task_id:String,step:usize,id:String},
+    ContextSourcePreview {session_id:Option<String>,workspace:Option<std::path::PathBuf>,epoch:String,id:String},
     ContextState {session_id:String, workspace:Option<std::path::PathBuf>},
     RewindStart{session_id:String,workspace:Option<std::path::PathBuf>,message_id:u64},
     RewindState{session_id:String,workspace:Option<std::path::PathBuf>},
@@ -718,7 +721,7 @@ impl History {
                 Ok(json!({"session":self.get(&id,&active)?}))
             }
             SessionAction::ContextState {session_id,workspace} => {let scope=self.enter(&session_id,workspace.as_deref())?; Ok(json!({"epoch":scope.epoch,"report":null,"checkpoint":self.checkpoint_for(&session_id,&scope)?}))},
-            SessionAction::ProjectRules{..}|SessionAction::ContextEmpty|SessionAction::ContextPreview {..}|SessionAction::RewindPreview{..}|SessionAction::RewindApply{..}|SessionAction::RewindStart{..}|SessionAction::RewindState{..}|SessionAction::RewindCancel{..}=>Err("Kernel context is required".into()),
+            SessionAction::ContextSourcePreview{..}|SessionAction::ContextRaw{..}|SessionAction::ProjectRules{..}|SessionAction::ContextEmpty|SessionAction::ContextPreview {..}|SessionAction::RewindPreview{..}|SessionAction::RewindApply{..}|SessionAction::RewindStart{..}|SessionAction::RewindState{..}|SessionAction::RewindCancel{..}=>Err("Kernel context is required".into()),
             SessionAction::ContextMarkers {session_id,epoch}=>self.context_markers(&session_id,&epoch),
             SessionAction::ContextSnapshot {session_id,epoch,checkpoint_id}=>self.context_snapshot(&session_id,&epoch,&checkpoint_id),
             SessionAction::ContextOriginal {session_id,epoch,message_id}=> self.original(&session_id,&epoch,i64::try_from(message_id).map_err(disk_error)?),

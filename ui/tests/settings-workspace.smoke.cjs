@@ -201,6 +201,13 @@ test('real Rust profile autosaves model and disabled reminder, close flushes pen
             await wait(`document.querySelector('[data-settings-save-state]').dataset.settingsSaveState==='saved'`,'confirmed native model save');
             const configFile=path.join(app.directory,'Vera','data','config.json');
             assert.equal(JSON.parse(await fs.readFile(configFile,'utf8')).model.max_tokens,256);
+            const toggle='#settings-model [role=switch][aria-label="Автосжатие контекста"]';
+            assert.equal(await run('document.querySelector('+JSON.stringify(toggle)+').getAttribute("aria-checked")'),'false');
+            await click(toggle);
+            await until(async()=>JSON.parse(await fs.readFile(configFile,'utf8')).model.auto_compact===true,'Auto-compaction toggle persisted enabled');
+            assert.equal(await run('document.querySelector('+JSON.stringify(toggle)+').getAttribute("aria-checked")'),'true');
+            await click(toggle);
+            await until(async()=>JSON.parse(await fs.readFile(configFile,'utf8')).model.auto_compact===false,'Auto-compaction toggle persisted disabled');
             await click('.sidebar-schedule');
             await wait('!!document.querySelector("#schedule-page .settings-add-button:enabled")','schedule ready');
             await click('#schedule-page .settings-add-button');

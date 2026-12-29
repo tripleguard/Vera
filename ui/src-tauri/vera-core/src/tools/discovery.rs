@@ -1,6 +1,10 @@
 mod applications;
 mod files;
 
+pub(crate) use applications::LaunchTarget;
+#[cfg(all(windows, not(test), not(feature="web-fixtures")))]
+pub(crate) use applications::prewarm as prewarm_apps;
+
 use super::{local_path, ToolResult};
 use crate::Profile;
 use serde_json::{json, Value};
@@ -140,6 +144,18 @@ impl Discovery {
         Some(Self {kind,query})
     }
 
+    pub(super) fn resolve_launch(profile:&Path, query:&str, stop:Arc<AtomicBool>, fixture:bool)
+        -> Result<LaunchTarget, ToolResult>
+    {
+        if query.trim().is_empty() || query.len() > 320 ||
+            query.chars().any(|ch| ch.is_control() || r#"\/:*?"<>|«»“”"#.contains(ch)) ||
+            !query.chars().any(char::is_alphanumeric)
+        {
+            return Err(ToolResult::error("invalid_application","Некорректное имя приложения."));
+        }
+        let config=Profile::read_config(profile).map_err(|error|ToolResult::error("profile_read",error))?;
+        applications::resolve_launch(profile,&config,query,&Budget::new(stop),fixture)
+    }
     pub fn name(&self) -> &'static str {
         match self.kind {
             Kind::App => "search_apps",

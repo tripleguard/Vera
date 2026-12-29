@@ -83,8 +83,8 @@ for(const locale of ['ru','en'])test('Staged rewind UI '+locale+': direct pencil
     const edited='Updated text\nSecond line';
     await setValue(chat,composer,edited);
     await chat.command('Emulation.setDeviceMetricsOverride',{width:390,height:700,deviceScaleFactor:1,mobile:false});
-    if(await chat.evaluate('!!document.querySelector(".session-sidebar-top .session-icon-button")'))
-        await click(chat,'.session-sidebar-top .session-icon-button');
+    const hideSessions='.session-sidebar-top button[aria-label='+q(locale==='ru'?'Скрыть сессии':'Hide sessions')+']';
+    if(await chat.evaluate('!!document.querySelector('+q(hideSessions)+')'))await click(chat,hideSessions);
     await absent(chat,'.session-sidebar','Narrow drawer closed so the whole composer is accessible');
     for(const theme of ['sakura','obsidian','daylight','graphite','terminal','aurora']){
         await widget.evaluate('window.veraDesktop.send("theme-updated",'+q(theme)+');true');

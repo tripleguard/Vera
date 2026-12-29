@@ -23,7 +23,7 @@ pub(crate) fn model_setup_text(language: Language, diagnostic: &str) -> &str {
 
 pub(crate) fn tool_text<'a>(lang: Language, tool: &str, r: &'a ToolResult) -> Cow<'a,str> {
  let raw = r.message.as_str();
- if !lang.is_en() || !(r.error_code.is_some() || matches!(tool, "power" | "window" | "system_sound" | "recycle_bin" | "open_app" | "close_app" | "open_local_path" | "heartbeat" | "reminders" | "session_search" | "check_source")) { return Cow::Borrowed(raw); }
+ if !lang.is_en() || !(r.error_code.is_some() || matches!(tool, "power" | "window" | "system_sound" | "system_brightness" | "recycle_bin" | "open_app" | "close_app" | "open_local_path" | "heartbeat" | "reminders" | "session_search" | "check_source")) { return Cow::Borrowed(raw); }
  if r.error_code == Some("search_limited") {
     return Cow::Owned(raw.replace("Слишком много запросов к поисковику.", "Too many search requests.")
         .replace("Поисковик временно ограничил доступ.", "Search access is temporarily restricted.")
@@ -45,6 +45,14 @@ pub(crate) fn tool_text<'a>(lang: Language, tool: &str, r: &'a ToolResult) -> Co
     "Windows отклонила команду питания." => "Windows rejected the power command.",
     "Не удалось запустить системную команду питания." => "The Windows power command could not be started.",
     "Windows не подтвердила изменение громкости." => "Windows did not confirm the volume change.",
+    "Укажите целое число от 0 до 100 процентов." => "Enter a whole number between 0 and 100 percent.",
+    "Поддерживаемый экран для управления яркостью не найден." => "No supported display for brightness control was found.",
+    "Найдено несколько экранов с управлением яркостью. Укажите нужный экран." => "Multiple brightness-capable displays were found. Choose the intended display.",
+    "Windows не подтвердила изменение яркости." => "Windows did not confirm the brightness change.",
+    "Экран не подтверждает нулевую яркость. Укажите уровень от 1 до 100 процентов." => "The display does not advertise zero brightness. Specify a level between 1 and 100 percent." ,
+    "Для запуска этого алиаса требуется явно уточнить приложение и способ запуска." => "Specify the application and launch method for this alias.",
+    "Не удалось однозначно проверить установленное приложение. Уточните точное имя." => "The installed application could not be verified uniquely. Specify its exact name.",
+    "Найдено несколько подходящих приложений. Уточните точное имя." => "Multiple applications match. Specify the exact one.",
     "Команда отправлена активному проигрывателю." => "The command was sent to the active media player.",
     "Windows приняла запрос на открытие корзины." => "Windows accepted the request to open the Recycle Bin.",
     "Корзина очищена." => "The Recycle Bin was emptied.",
@@ -89,10 +97,12 @@ pub(crate) fn tool_text<'a>(lang: Language, tool: &str, r: &'a ToolResult) -> Co
  // Interpolations below are bounded to the originating tool; user data is copied intact.
  let patterns: &[(&str,&str,&str,&str)] = match tool {
  "system_sound" => &[("Громкость установлена на ","%.","Volume set to ","%.")],
+ "system_brightness" => &[("Яркость установлена на ","%.","Brightness set to ","%."),("Windows сообщила фактическую яркость ","%.","Windows reported the actual brightness as ","%.")],
  "power" => &[("Выключение запланировано через "," с.","Shutdown scheduled in "," s."),("Перезагрузка запланирована через "," с.","Restart scheduled in "," s.")],
  "window" => &[("Команда передана окнам: ",".","Windows received the command for "," windows.")],
  "recycle_bin" => &[("В корзине "," объектов.","Items in the Recycle Bin: ","."),("Запрос закрытия передан окнам корзины: ",".","Recycle Bin windows asked to close: ",".")],
- "close_app" => &[("Запрос закрытия передан окнам приложения: ",".","Application windows asked to close: ",".")],
+ "open_app" => &[("Приложение «","» не найдено.","Application “","” was not found.")],
+ "close_app" => &[("Запрос закрытия передан окнам приложения: ",".","Application windows asked to close: ","."),("Приложение «","» не найдено.","Application “","” was not found.")],
  "open_local_path" => &[("Windows приняла запрос на открытие «","».","Windows accepted the request to open “","”.")],
  "heartbeat" => &[("Периодическая задача добавлена: «","».","Scheduled task added: “","”."),("Удалено периодических задач: ",".","Scheduled tasks removed: ","."),("Периодических задач: ","","Scheduled tasks: ","")],
  _ => &[] };

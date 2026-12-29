@@ -747,11 +747,13 @@ test('local model resource settings and text-only mode are sent to the backend',
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Vulkan1');
             input.dispatchEvent(new Event('input', {bubbles: true}));
             input.blur();
-            const kv = document.querySelector('[aria-label="Точность KV-кэша модели"]');
-            kv.scrollIntoView({block:'nearest'}); kv.click();
             return true;
         })()`);
-        await until(() => run(`Boolean([...document.querySelectorAll('[role="option"]')].find(item => item.textContent.includes('KV-кэш Q8')))`), 'KV cache options');
+        await until(() => run(`['idle','saved'].includes(document.querySelector('[data-settings-save-state]')?.dataset.settingsSaveState)`), 'Resource edit saved before opening another control');
+        await run(`(() => {const kv=document.querySelector('[aria-label="Точность KV-кэша модели"]');kv.scrollIntoView({block:'center'});kv.focus({preventScroll:true});return new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))));})()`);
+        await chat.command('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+        await chat.command('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+        await until(() => run(`document.querySelector('[aria-label="Точность KV-кэша модели"]')?.getAttribute('aria-expanded')==='true' && Boolean([...document.querySelectorAll('[role="option"]')].find(item => item.textContent.includes('KV-кэш Q8')))`), 'KV cache options');
         await run(`Array.from(document.querySelectorAll('[role="option"]')).find(item => item.textContent.includes('KV-кэш Q8')).click(); true`);
         await navigate('Голос');
         const voice = `document.querySelector('#settings-voice button[role="switch"]')`;

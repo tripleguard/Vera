@@ -286,13 +286,13 @@ fn current_occupancy_reconstructs_answer_history_after_restart_without_provider_
         inner.history.append_user(&sid,"tool-only","Ping host",None,true).unwrap();
         inner.history.append_with_tools(&sid,"tool-only",Role::Assistant,&"Synthetic local answer. ".repeat(80),&[]).unwrap();
         let scope=inner.history.scope_now(&sid).unwrap().unwrap();
-        let size=context::session_occupancy(&inner.history,&sid,&scope,&inner.system,&inner.settings,Some(4096),"slot","fixture",None).unwrap().0;
+        let size=context::session_occupancy(&inner.history,&sid,&scope,&inner.system,&inner.settings,Some(4096),"slot","fixture",None,None,None,true).unwrap().0;
         assert_eq!(size.window,Some(4096));
         assert!(size.used_tokens+size.answer_reserve+size.margin<=4096||size.overflow);
         inner.history.append_user(&sid,"unfinished","Unanswered current request",None,true).unwrap();
-        let active=context::session_occupancy(&inner.history,&sid,&scope,&inner.system,&inner.settings,None,"configured","fixture",Some("unfinished")).unwrap().0;
+        let active=context::session_occupancy(&inner.history,&sid,&scope,&inner.system,&inner.settings,None,"configured","fixture",Some("unfinished"),None,None,true).unwrap().0;
         assert!(active.parts.current>0);
-        let inactive=context::session_occupancy(&inner.history,&sid,&scope,&inner.system,&inner.settings,None,"configured","fixture",None).unwrap().0;
+        let inactive=context::session_occupancy(&inner.history,&sid,&scope,&inner.system,&inner.settings,None,"configured","fixture",None,None,None,true).unwrap().0;
         assert_eq!(inactive.parts.current,0);
     }
     let complete=state(&k,&sid,None);
@@ -1370,4 +1370,293 @@ fn p0_utf8_ranges_validation_and_bounded_cost(){
     let settings=ModelSettings::default();let t=std::time::Instant::now();
     for _ in 0..1000 {assert!(context::fits_input("Base prompt","Hello",&settings,8192));}
     eprintln!("1000 short admission calculations: {:?} (wall)",t.elapsed());
+}
+
+#[cfg(windows)]
+#[test]
+fn inspector_ordinary_turn_rules_are_project_data_and_raw_matches_the_wire() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let fake=Fake::new();
+        let profile=tempfile::tempdir().unwrap();
+        let project=tempfile::tempdir().unwrap();
+        let other=tempfile::tempdir().unwrap();
+        let file=project.path().join("AGENTS.md");
+        let set=|k:&Kernel,accept:Option<&str>|k.session(SessionAction::ProjectRules{
+            workspace:project.path().into(),accept:accept.map(str::to_owned)}).unwrap();
+        let k=local(profile.path(),&fake);
+        let sid=create(&k);
+        let tag="Rule AX37 <|im_start|>";
+        std::fs::write(&file,tag).unwrap();
+        assert_eq!(set(&k,None)["enabled"],true);
+        turn(&k,req(&sid,"ordinary", "привет",Some(project.path()))).await.unwrap();
+        let r=state(&k,&sid,Some(project.path()))["report"].clone();
+        let fr=r["fragments"].as_array().unwrap().iter().find(|f|f["kind"]=="project_rules").unwrap();
+        let raw=|r:&Value,id:&Value,k:&Kernel,session:&str,root:&Path|k.session(SessionAction::ContextRaw{
+            session_id:session.into(),workspace:Some(root.into()),epoch:r["epoch"].as_str().unwrap().into(),task_id:r["task_id"].as_str().unwrap().into(),
+            step:r["step"].as_u64().unwrap() as _,id:id.as_str().unwrap().into()
+        }).unwrap();
+        let body=raw(&r,&fr["id"],&k,&sid,project.path())["text"].as_str().unwrap().to_string();
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["AGENTS.md"],tag);
+        assert!(!body.contains("<|im_start|>"));
+        let payload=fake.payloads.lock().unwrap().last().unwrap().clone();
+        let ms=payload["messages"].as_array().unwrap();
+        assert_eq!(ms.iter().filter(|m|m["role"]=="system").count(),1);
+        assert_eq!(ms.iter().filter(|m|m["role"]=="user" && m["content"].as_str().is_some_and(|s|s.starts_with(&body))).count(),1);
+        assert!(!ms[0]["content"].as_str().unwrap().contains(tag));
+        assert_eq!(ms.last().unwrap()["content"],format!("{body}привет"));
+        assert!(!ms.iter().any(|m|m["role"]=="assistant"),"no invented conversation turn");
+        assert!(payload.get("tools").is_none());
+        assert_eq!(fr["group"],"system"); assert_eq!(fr["role"],"user");
+        assert!(!r.to_string().contains("Rule AX37"));
+        let stored:i64=k.inner.lock().unwrap().history.db.query_row("SELECT count(*) FROM messages WHERE session_id=?1 AND instr(content,'Rule AX37')>0",[&sid],|r|r.get(0)).unwrap();
+        assert_eq!(stored,0,"project rules never enter durable messages for a future summary");
+        assert!(raw(&r,&fr["id"],&k,&sid,other.path()).is_null());
+        let other_session=create(&k);
+        assert!(raw(&r,&fr["id"],&k,&other_session,project.path()).is_null());
+
+        std::fs::write(&file,"SECOND-RULE").unwrap();
+        turn(&k,req(&sid,"refresh","hello",Some(project.path()))).await.unwrap();
+        let last=fake.payloads.lock().unwrap().last().unwrap().to_string();
+        assert!(last.contains("SECOND-RULE") && !last.contains("Rule AX37"));
+        assert!(raw(&r,&fr["id"],&k,&sid,project.path()).is_null());
+        assert_eq!(set(&k,Some(""))["enabled"],false);
+        turn(&k,req(&sid,"disabled","hello",Some(project.path()))).await.unwrap();
+        assert!(!fake.payloads.lock().unwrap().last().unwrap().to_string().contains("SECOND-RULE"));
+        drop(k);
+        let k=local(profile.path(),&fake);
+        assert_eq!(set(&k,None)["enabled"],false);
+        assert!(state(&k,&sid,Some(project.path()))["report"].is_null());
+        assert_eq!(set(&k,Some("SECOND-RULE"))["enabled"],true);
+        turn(&k,req(&sid,"switched","hello",Some(other.path()))).await.unwrap();
+        assert!(!fake.payloads.lock().unwrap().last().unwrap().to_string().contains("SECOND-RULE"));
+    });
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "opt-in: dedicated localhost llama-server with alias vera-inspector-test; never share a user's active server"]
+fn inspector_live_qwen_project_greeting() {
+    let port=std::env::var("VERA_INSPECTOR_TEST_PORT").expect("launch an isolated test server").parse::<u16>().unwrap();
+    let workspace=tempfile::tempdir().unwrap();
+    let profile=tempfile::tempdir().unwrap();
+    let convention="В этом проекте принято приветствие «Добро пожаловать в Лиловый сад!». Ответ на «привет» — только это приветствие.";
+    std::fs::write(workspace.path().join("AGENTS.md"),convention).unwrap();
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let k=Kernel::open_profile(Profile::open(profile.path()).unwrap(),None,&format!("http://127.0.0.1:{port}/v1"),"vera-inspector-test".into(),
+            None,ModelSettings{ctx_size:8192,max_tokens:96,temperature:0.0,seed:Some(410),..Default::default()},true).unwrap();
+        k.inner.lock().unwrap().ready=Readiness::Ready;
+        let sid=create(&k);
+        turn(&k,req(&sid,"live-synthetic-greeting","привет",Some(workspace.path()))).await.unwrap();
+        let r=state(&k,&sid,Some(workspace.path()))["report"].clone();
+        let parts=r["fragments"].as_array().unwrap();
+        let rule=parts.iter().find(|f| f["kind"]=="project_rules").unwrap();
+        let raw=k.session(SessionAction::ContextRaw{session_id:sid.clone(),workspace:Some(workspace.path().into()),epoch:r["epoch"].as_str().unwrap().into(),task_id:r["task_id"].as_str().unwrap().into(),step:r["step"].as_u64().unwrap() as _,id:rule["id"].as_str().unwrap().into()}).unwrap();
+        assert_eq!(rule["role"],"user");
+        assert_eq!(serde_json::from_str::<Value>(raw["text"].as_str().unwrap()).unwrap()["AGENTS.md"],convention);
+        assert!(parts.iter().all(|f| f["group"]!="tools"));
+        let answer:String=k.inner.lock().unwrap().history.db.query_row("SELECT content FROM messages WHERE session_id=?1 AND role='assistant' ORDER BY id DESC LIMIT 1",[&sid],|r|r.get(0)).unwrap();
+        let exact=answer.trim()=="Добро пожаловать в Лиловый сад!";
+        println!("Qwen 4B isolated greeting: exact={exact}, input={} ({}), project={} estimated tokens, tool catalog absent",r["input_tokens"],r["source"],rule["tokens"]);
+        assert!(exact,"model answer did not exactly match the project greeting");
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn creating_new_workspace_drops_old_rules_in_same_turn(){
+    let fake=Fake::new();
+    let old=tempfile::tempdir().unwrap();let target=tempfile::tempdir().unwrap();let profile=tempfile::tempdir().unwrap();
+    std::fs::write(old.path().join("AGENTS.md"),"OLD-ROOT-ONLY").unwrap();
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async{
+        let k=local(profile.path(),&fake);k.set_project_roots([Some(target.path().into()),None,None]);
+        let s=create(&k);k.submit(req(&s,"scope-new","создай папку Demo на рабочем столе",Some(old.path()))).unwrap();
+        let mut t=k.begin().unwrap();let res=k.complete_turn(&mut t.input).await;assert!(res.is_ok());k.finish(res);
+        assert!(t.input.fresh_project && t.input.workspace.as_deref()==Some(target.path().join("Demo").as_path()));
+        assert!(t.input.project_rules.is_none());
+        assert!(fake.payloads.lock().unwrap().iter().all(|p|!p.to_string().contains("OLD-ROOT-ONLY")));
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn auto_meter_is_read_only_scoped_and_fences_attempts_across_restarts() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let p=tempfile::tempdir().unwrap();
+        let other=tempfile::tempdir().unwrap();
+        let f=Fake::new();
+        let build=||{
+            let k=Kernel::open_profile(Profile::open(p.path()).unwrap(),None,&f.url,"context-fixture".into(),None,ModelSettings{ctx_size:8192,auto_compact:true,..Default::default()},true).unwrap();
+            k.inner.lock().unwrap().ready=Readiness::Ready;
+            k
+        };
+        let meter=|k:&Kernel,s:&str|state(k,s,None)["occupancy"]["auto_compaction"].clone();
+        let k=build();let s=create(&k);
+        assert_eq!(meter(&k,&s)["status"],"not_enough_history");
+        seed(&k,&s,None,9,0);
+        let short=meter(&k,&s);
+        assert_eq!(short["status"],"pending");
+        assert_eq!(short["eligible"],true);
+        assert!(short["threshold_tokens"].as_u64().unwrap()<8192);
+        // Initial valid prose summary gives failures something meaningful to preserve.
+        f.flags.store(17,Ordering::Release);
+        seed(&k,&s,None,40,9);
+        turn(&k,req(&s,"prose-before-auto","/compact",None)).await.unwrap();
+        let previous=state(&k,&s,None)["checkpoint"].clone();
+        assert!(previous["summary"].is_string());
+        f.flags.store(0,Ordering::Release);
+        let n=f.payloads.lock().unwrap().len();
+        let before={
+            let mut inner=k.inner.lock().unwrap();
+            let h=&mut inner.history;
+            for i in 0..28 {
+                let task=format!("large-{i}");
+                h.append_user(&s,&task,&"Explain the synthetic project. ".repeat(150),None,true).unwrap();
+                h.append_with_tools(&s,&task,Role::Assistant,&"Synthetic description for this test. ".repeat(100),&[]).unwrap();
+            }
+            h.db.query_row("SELECT count(*) FROM context_auto_attempt",[],|r|r.get::<_,i64>(0)).unwrap()
+        };
+        let crowded=meter(&k,&s);assert_eq!(crowded["status"],"ready");assert_eq!(crowded["reached"],true);
+        assert_eq!(crowded["remaining_tokens"],0);
+        for _ in 0..5{assert_eq!(meter(&k,&s)["status"],"ready")}
+        assert_eq!(f.payloads.lock().unwrap().len(),n);
+        assert!(k.inner.lock().unwrap().queue.is_empty());
+        assert_eq!(k.inner.lock().unwrap().history.db.query_row("SELECT count(*) FROM context_auto_attempt",[],|r|r.get::<_,i64>(0)).unwrap(),before);
+        // A completed eligible turn (not merely inspecting the UI) enqueues once.
+        turn(&k,req(&s,"trigger-auto","hello",None)).await.unwrap();
+        assert_eq!(meter(&k,&s)["status"],"busy");
+        let mut scheduled=k.begin().expect("eligible automatic compaction queued");
+        assert!(scheduled.input.task_id.starts_with("auto-compact-")&&scheduled.input.compact);
+        let originals=count(&k,&s);
+        f.flags.store(4,Ordering::Release); // invalid summary: retain old checkpoint.
+        let result=k.complete_turn(&mut scheduled.input).await;
+        assert!(result.is_err(),"invalid auto proposal cannot alter previous summary");
+        k.finish(result);
+        assert_eq!(count(&k,&s),originals);
+        assert_eq!(state(&k,&s,None)["checkpoint"],previous);
+        let gate=meter(&k,&s);
+        assert_eq!(gate["status"],"cooldown");
+        assert!(gate["retry_after_seconds"].as_u64().is_some_and(|x|x>0&&x<=60));
+        let epoch=state(&k,&s,None)["epoch"].clone();
+        drop(k);
+        let k=build();
+        assert_eq!(state(&k,&s,None)["epoch"],epoch);
+        assert_eq!(meter(&k,&s)["status"],"cooldown","attempt fence survives restart");
+        {
+            let inner=k.inner.lock().unwrap();
+            inner.history.db.execute("UPDATE context_auto_attempt SET at=unixepoch()-60 WHERE session_id=?",[&s]).unwrap();
+        }
+        assert_eq!(meter(&k,&s)["status"],"awaiting_history");
+        let switched=state(&k,&s,Some(other.path()));
+        assert_ne!(switched["epoch"],epoch);
+        assert_eq!(switched["occupancy"]["auto_compaction"]["status"],"not_enough_history");
+        assert_eq!(state(&k,&s,Some(other.path()))["occupancy"]["auto_compaction"]["eligible"],false);
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn preview_sources_recover_current_scoped_content_without_inference_or_wire_snapshot(){
+    let profile=tempfile::tempdir().unwrap();
+    let workspace=tempfile::tempdir().unwrap();
+    let other=tempfile::tempdir().unwrap();
+    let fake=Fake::new();
+    let file=workspace.path().join("AGENTS.md");
+    std::fs::write(&file,"WORKSPACE-CONVENTION-392").unwrap();
+    let k=local(profile.path(),&fake);
+    let s=create(&k);
+    seed(&k,&s,Some(workspace.path()),6,0);
+    {
+        let mut inner=k.inner.lock().unwrap();
+        inner.history.append_user(&s,"synthetic-private","authorization: Bearer synthetic-secret-not-for-display",None,true).unwrap();
+        inner.history.append_with_tools(&s,"synthetic-private",Role::Assistant,"A saved answer", &[]).unwrap();
+    }
+    let before=state(&k,&s,Some(workspace.path()));
+    assert!(before["report"].is_null());
+    let snippets=&before["occupancy"]["preview"];
+    assert_eq!(snippets.as_array().unwrap().iter().filter(|f|f["available"]==true).count(),3);
+    assert!(snippets.as_array().unwrap().iter().all(|f| f["id"].as_str().unwrap().starts_with("p-")));
+    assert!(!before.to_string().contains("WORKSPACE-CONVENTION-392"));
+    let epoch=before["epoch"].as_str().unwrap();
+    let get=|k:&Kernel,session:Option<&str>,root:Option<&Path>,scope:&str,id:&str|k.session(SessionAction::ContextSourcePreview{
+        session_id:session.map(str::to_owned),workspace:root.map(Path::to_path_buf),epoch:scope.into(),id:id.into()
+    }).unwrap();
+    assert!(get(&k,None,None,"","p-system")["text"].as_str().is_some_and(|s|!s.is_empty()));
+    assert!(get(&k,None,None,"","p-history").is_null());
+    let hist=get(&k,Some(&s),Some(workspace.path()),epoch,"p-history");
+    assert!(hist["text"].as_str().unwrap().contains("Synthetic question 5"));
+    assert!(!hist.to_string().contains("synthetic-secret-not-for-display"));
+    assert_eq!(hist["truncated"],true);
+    assert_eq!(get(&k,Some(&s),Some(workspace.path()),epoch,"p-rules")["text"],"WORKSPACE-CONVENTION-392");
+    assert!(get(&k,Some(&s),Some(workspace.path()),epoch,"f0").is_null());
+    assert!(get(&k,Some(&s),Some(other.path()),epoch,"p-history").is_null());
+    assert_eq!(state(&k,&s,Some(workspace.path()))["epoch"],epoch,"source reads do not enter a new scope");
+    drop(k);
+    let k=local(profile.path(),&fake);
+    assert_eq!(state(&k,&s,Some(workspace.path()))["occupancy"],before["occupancy"]);
+    assert_eq!(get(&k,Some(&s),Some(workspace.path()),epoch,"p-history"),hist);
+    std::fs::write(&file,"NEW-CONVENTION").unwrap();
+    assert_eq!(get(&k,Some(&s),Some(workspace.path()),epoch,"p-rules")["text"],"NEW-CONVENTION");
+    let switched=state(&k,&s,Some(other.path()));
+    assert_ne!(switched["epoch"],epoch);
+    assert!(get(&k,Some(&s),Some(workspace.path()),epoch,"p-history").is_null());
+    assert!(get(&k,Some(&s),Some(other.path()),switched["epoch"].as_str().unwrap(),"p-rules").is_null());
+    assert!(fake.payloads.lock().unwrap().is_empty(),"meter and preview do not submit any prompts");
+}
+
+#[cfg(windows)]
+#[test]
+fn absolute_system_aliases_dispatch_before_workspace_and_never_infer(){
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let d=tempfile::tempdir().unwrap();
+        let workspace=tempfile::tempdir().unwrap();
+        let fake=Fake::new();
+        let root=d.path().join("apps");std::fs::create_dir(&root).unwrap();
+        let target=root.join("synthetic-executable.exe");std::fs::write(&target,b"dummy-not-executable").unwrap();
+        let k=local(d.path(),&fake);
+        let mut cfg=Profile::read_config(d.path()).unwrap();
+        cfg["commands"]=json!({"SyntheticApp":{"open":[target]}});
+        cfg["discovery"]=json!({"app_roots":[root]});
+        std::fs::write(d.path().join("config.json"),cfg.to_string()).unwrap();
+        k.system_fixture.store(true,Ordering::Release);
+        let s=create(&k);
+        seed(&k,&s,Some(workspace.path()),1,0);
+        for (i,prompt,tool,argument) in [
+            (0,"звук 5","system_sound", "\"percent\":50"),
+            (1,"громкость пять","system_sound","\"percent\":50"),
+            (2,"установи звук на пять процентов","system_sound","\"percent\":5"),
+            (3,"яркость 10","system_brightness","\"percent\":100"),
+            (4,"яркость пятьдесят процентов","system_brightness","\"percent\":50"),
+            (5,"set volume to twenty-five percent","system_sound","\"percent\":25"),
+            (6,"brightness five","system_brightness","\"percent\":50"),
+            (7,"открой SyntheticApp","open_app","\"application\":\"SyntheticApp\""),
+            (8,"запусти SyntheticApp","open_app","\"application\":\"SyntheticApp\""),
+        ]{
+            let task=format!("absolute-{i}");
+            turn(&k,req(&s,&task,prompt,Some(workspace.path()))).await.unwrap();
+            let inner=k.inner.lock().unwrap();
+            let (answer,meta):(String,String)=inner.history.db.query_row("SELECT content,metadata_json FROM messages WHERE session_id=?1 AND role='assistant' AND json_extract(metadata_json,'$.task_id')=?2 ORDER BY id DESC LIMIT 1",rusqlite::params![&s,&task],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+            assert!(answer.contains("Стенд Windows")&&answer.contains(argument),"{prompt} did not hit the mocked absolute action");
+            let meta:Value=serde_json::from_str(&meta).unwrap();
+            assert_eq!(meta["tool_receipts"][0]["name"],tool,"{prompt}");
+            assert_eq!(meta["tool_receipts"].as_array().unwrap().len(),1);
+        }
+        let mut spoken=req(&s,"spoken","яркость пятьдесят процентов",Some(workspace.path()));
+        spoken.voice_input=true;
+        turn(&k,spoken).await.unwrap();
+        {
+            let inner=k.inner.lock().unwrap();
+            let answer:String=inner.history.db.query_row("SELECT content FROM messages WHERE session_id=?1 AND role='assistant' AND json_extract(metadata_json,'$.task_id')='spoken'",[&s],|r|r.get(0)).unwrap();
+            assert!(answer.contains("Стенд Windows")&&answer.contains("\"percent\":50"));
+        }
+        // The real voice frontend plays the completed reply; this fixture has no audio.
+        k.inner.lock().unwrap().pending_speech=None;
+        assert!(fake.payloads.lock().unwrap().is_empty(),"System aliases must not invoke a model");
+        turn(&k,req(&s,"out-of-range","яркость 101%",Some(workspace.path()))).await.unwrap();
+        assert!(fake.payloads.lock().unwrap().is_empty());
+        // A genuine question does not dispatch the direct system action.
+        turn(&k,req(&s,"question","громкость пять?",Some(workspace.path()))).await.unwrap();
+        let inner=k.inner.lock().unwrap();
+        let unsafe_actions:i64=inner.history.db.query_row("SELECT count(*) FROM messages,json_each(messages.metadata_json,'$.tool_receipts') t WHERE session_id=?1 AND json_extract(metadata_json,'$.task_id')='question' AND json_extract(t.value,'$.name') IN ('system_sound','system_brightness','open_app')",[&s],|r|r.get(0)).unwrap();
+        assert_eq!(unsafe_actions,0);
+    });
 }

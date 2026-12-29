@@ -1,57 +1,16 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ContextInspector, usableWindow } from './ContextInspector';
 import { Archive, ChevronDown, ChevronRight, RotateCcw, X } from 'lucide-react';
 import { intlLocale, tr, useVeraLocale } from '../services/i18n';
 import {
-    contextParts, loadContext, rollbackContext, watchContext, projectRules, type RulePreview, type ContextReport, type PromptLayers,
-    type Checkpoint, type ContextEvent, type ContextPart, type ContextOccupancy, type ContextState,
+    loadContext, rollbackContext, watchContext, projectRules, type RulePreview,
+    type Checkpoint, type ContextEvent, type ContextOccupancy, type ContextReport, type ContextState,
 } from '../services/sessionContext';
 import './contextMeter.css';
 
-const titles: Record<ContextPart, [string, string]> = {
-    instructions: ['Инструкции', 'Instructions'], tools: ['Описания инструментов', 'Tool definitions'],
-    history: ['История', 'Conversation'], summary: ['Сводка', 'Summary'],
-    current: ['Текущая реплика', 'Current message'], evidence: ['Результаты инструментов', 'Tool results'],
-    attachments: ['Вложения', 'Attachments'],
-};
 const number = (value: number) => value.toLocaleString(intlLocale());
-const validNumber = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const usableWindow = (report: ContextOccupancy | null) => report && report.window_source !== 'configured' && validNumber(report.window) && report.window > 0 ? report.window : null;
 const fitsModel = (report: ContextOccupancy | null, model: string) => !report?.model_name || !model || report.model_name === model;
-const localText = (a: string, b: string) => tr(a, b);
-
-const layerTitles:Record<keyof PromptLayers,[string,string]>={
-    core:['Ядро','Core'],profile:['Память','Memory'],skill:['Навык','Skill'],runtime:['Среда','Environment'],
-    workflow:['Режим и обвязка','Workflow and framing'],operation:['Текущий шаг','Current step'],
-    rules:['AGENTS.md','AGENTS.md'],project:['История проекта','Project history'],
-};
-
-function LastRequest({report:r}:{report:ContextReport}){
-    const layers=r.layers;
-    if(!layers || !r.parts)return null;
-    const rows=(Object.keys(layerTitles) as (keyof PromptLayers)[]).map(k=>({
-        label:localText(...layerTitles[k]),value:layers[k],
-    }));
-    for(const key of contextParts){
-        if(key==='instructions')continue;
-        rows.push({label:localText(...titles[key]),value:key==='current'?
-            Math.max(0,r.parts.current-layers.rules-layers.project):r.parts[key]});
-    }
-    const items=rows.filter(x=>validNumber(x.value)&&x.value>0);
-    const total=items.reduce((sum,x)=>sum+x.value,0);
-    return <div className="ctx-checkpoint ctx-request">
-        <strong>{tr('Последний запрос модели','Last model request')}</strong>
-        <dl className="ctx-stats">
-            <dt>{r.source==='usage'?tr('Вход по данным модели','Reported input'):tr('Оценка входа','Estimated input')}</dt>
-            <dd>{r.source==='usage'?'':'≈'}{number(r.input_tokens)}</dd>
-            <dt>{tr('Резерв ответа','Answer reserve')}</dt><dd>{number(r.answer_reserve)}</dd>
-        </dl>
-        <p className="ctx-sub">{tr('По источникам, оценка в токенах','Estimated tokens by source')}</p>
-        <dl className="ctx-stats">{items.map(({label,value})=><div key={label}>
-            <dt>{label}<span className="ctx-share" style={{width:100*value/total+'%'}}/></dt>
-            <dd>{number(value)}</dd>
-        </div>)}</dl>
-    </div>;
-}
 
 function ProjectRules({workspace}:{workspace:string}){
     const [preview,setPreview]=useState<RulePreview>();
@@ -70,7 +29,7 @@ function ProjectRules({workspace}:{workspace:string}){
         </button>
         {failed&&<p role="status">{tr('Не удалось прочитать правила.','Unable to read rules.')}</p>}
         {preview&&(preview.text?<><p className="ctx-sub">
-            {tr('Только для правок в этой папке до перезапуска. Этот текст получит выбранная модель.','Only for edits in this folder until restart. The selected model will receive this text.')}
+            {tr(preview.enabled?'Правила проекта подключены автоматически.':'Правила проекта отключены.',preview.enabled?'Project rules are enabled automatically.':'Project rules are disabled.')}
             {preview.truncated&&tr(' Показана доступная часть.',' Showing the portion that fits.')}
         </p><pre>{preview.text}</pre>
         <button type="button" className="ctx-action ctx-secondary" disabled={pending}
@@ -126,8 +85,8 @@ function CheckpointView({ checkpoint: cp, session, epoch, onRollback, busy }: {
     </section>;
 }
 
-export function ContextMeter({session,workspace,model,connected,activeTask,emptyCompaction,scopeKey,onScope}:{
-    session:string|null;workspace:string;model:string;connected:boolean;activeTask:boolean;emptyCompaction:number;scopeKey:string;onScope:(scope:import('./CompactMarker').SnapshotScope|null)=>void;
+export function ContextMeter({session,workspace,model,connected,activeTask,emptyCompaction,scopeKey,onScope,panelHost,togglePanel}:{
+    panelHost:HTMLDivElement|null;togglePanel:()=>void;session:string|null;workspace:string;model:string;connected:boolean;activeTask:boolean;emptyCompaction:number;scopeKey:string;onScope:(scope:import('./CompactMarker').SnapshotScope|null)=>void;
 }) {
     useVeraLocale();
     // Display one reconstructed, session-scoped occupancy, never the transient usage
@@ -138,12 +97,11 @@ export function ContextMeter({session,workspace,model,connected,activeTask,empty
     const [notice,setNotice]=useState<{status:string;message:string}|null>(null);
     const [failed,setFailed]=useState(false);
     const [retry,setRetry]=useState(0);
-    const [open,setOpen]=useState(false);
-    const [breakdown,setBreakdown]=useState(false);
+    const open=panelHost!==null;
     const refreshRef=useRef<()=>void>(()=>{});
-    const panelId=useId();
-    const host=useRef<HTMLDivElement>(null);
+
     const trigger=useRef<HTMLButtonElement>(null);
+    const toggle=useRef(togglePanel);toggle.current=togglePanel;
     useEffect(()=>{
         setState(null);setFailed(false);setNotice(null);
         if(!connected)return;
@@ -151,6 +109,10 @@ export function ContextMeter({session,workspace,model,connected,activeTask,empty
         let scope:string|null=null;
         let timer:number|undefined;
         let buffered:ContextEvent|null=null;
+        let reportRevision=0;
+        let eventReport:ContextReport|null=null;
+        const validReport=(report:ContextReport|null)=>report?.epoch===scope&&(!model||!report.model_name||report.model_name===model)?report:null;
+        const resetReport=()=>{++reportRevision;eventReport=null;setState(old=>old?{...old,occupancy:null,report:null}:old);};
         const refresh=()=>{
             if(!live)return;
             if(loading){dirty=true;return;}
@@ -160,13 +122,18 @@ export function ContextMeter({session,workspace,model,connected,activeTask,empty
         async function read(){
             if(!live)return;
             timer=undefined;loading=true;
+            const startedAt=reportRevision;
             try{
                 const result=await loadContext(session,workspace);
                 if(!live)return;
                 if(!result||typeof result.epoch!=='string'){setFailed(true);return;}
                 scope=result.epoch;
                 const current=result.occupancy;
-                setState({...result,occupancy:current?.epoch===scope&&fitsModel(current,model)?current:null});
+                // A report/reset event delivered during a read is newer than its
+                // original request. Never let a slow IPC response replace it.
+                const eventChanged=startedAt!==reportRevision;
+                const latest=eventChanged&&(eventReport===null||eventReport.epoch===scope)?eventReport:result.report;
+                setState({...result,occupancy:current?.epoch===scope&&fitsModel(current,model)?current:null,report:validReport(latest)});
                 setFailed(false);
                 if(buffered){const ev=buffered;buffered=null;apply(ev);}
             }catch{if(live)setFailed(true);}
@@ -175,21 +142,22 @@ export function ContextMeter({session,workspace,model,connected,activeTask,empty
         function apply(ev:ContextEvent){
             // A settings/model change affects even sessions without a generation report.
             if(ev.type==='context_notice'&&ev.status==='reset'&&ev.session_id===''){
-                setState(old=>old?{...old,occupancy:null}:old);refresh();return;
+                resetReport();refresh();return;
             }
             if(ev.session_id!==session)return;
             if(ev.type==='context_dirty'){refresh();return;}
             // Generation usage is still kept by the native diagnostics, but it does
             // not replace the persistent conversation occupancy.
             if(ev.type==='context_report'){
-                if(ev.report.epoch===scope && (!model||!ev.report.model_name||ev.report.model_name===model)){
-                    setState(old=>old?.epoch===scope?{...old,report:ev.report}:old);
+                if((scope===null||ev.report.epoch===scope)&&(!model||!ev.report.model_name||ev.report.model_name===model)){
+                    ++reportRevision;eventReport=ev.report;
+                    setState(old=>old?.epoch===ev.report.epoch?{...old,report:ev.report}:old);
                 }
                 return;
             }
             if(scope===null){buffered=ev;return;}
             if(ev.epoch!==scope)return;
-            if(ev.status==='reset'){setState(old=>old?{...old,occupancy:null}:old);refresh();return;}
+            if(ev.status==='reset'){resetReport();refresh();return;}
             setNotice({status:ev.status,message:ev.message});
             if(ev.status==='ready')refresh();
         }
@@ -207,83 +175,53 @@ export function ContextMeter({session,workspace,model,connected,activeTask,empty
     },[session,emptyCompaction]);
 
     useLayoutEffect(()=>{
-        if(!open||!host.current)return;
-        const el=host.current;
-        const resize=()=>{
-            const main=el.closest('.vera-workspace-main');
-            const top=Math.max(0,main?.getBoundingClientRect().top||0);
-            el.style.setProperty('--ctx-space',Math.max(52,el.getBoundingClientRect().top-top-8)+'px');
+        if(!panelHost)return;
+        panelHost.querySelector<HTMLElement>('.ctx-panel')?.focus({preventScroll:true});
+        const keyboard=(e:KeyboardEvent)=>{
+            if(e.key!=='Escape' || panelHost.querySelector('dialog[open]') ||
+                !(e.target instanceof Node && (panelHost.contains(e.target) || trigger.current?.contains(e.target))))return;
+            e.preventDefault();e.stopPropagation();toggle.current();trigger.current?.focus({preventScroll:true});
         };
-        resize();
-        const observer=new ResizeObserver(resize);
-        const container=el.closest('.vera-workspace-composer-wrap');
-        if(container)observer.observe(container);
-        window.addEventListener('resize',resize);
-        const outside=(e:PointerEvent)=>{if(e.target instanceof Node&&!el.contains(e.target))setOpen(false);};
-        const keyboard=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();setOpen(false);trigger.current?.focus();}};
-        document.addEventListener('pointerdown',outside);
         document.addEventListener('keydown',keyboard,true);
-        return ()=>{observer.disconnect();window.removeEventListener('resize',resize);document.removeEventListener('pointerdown',outside);document.removeEventListener('keydown',keyboard,true);};
-    },[open]);
-
+        return ()=>document.removeEventListener('keydown',keyboard,true);
+    },[panelHost]);
     const occupancy=state?.occupancy??null;
+    const auto=occupancy?.auto_compaction;
+    useEffect(()=>{
+        if(!panelHost||!auto?.enabled||auto.status!=='cooldown'||typeof auto.retry_after_seconds!=='number'||
+            !Number.isFinite(auto.retry_after_seconds)||auto.retry_after_seconds<=0)return;
+        // Re-evaluate only once when the scheduler cooldown elapsed, not on each streaming chunk.
+        const timer=window.setTimeout(()=>refreshRef.current(),Math.min(auto.retry_after_seconds,60)*1000+500);
+        return ()=>window.clearTimeout(timer);
+    },[panelHost,auto?.enabled,auto?.status,auto?.retry_after_seconds]);
     const windowSize=usableWindow(occupancy);
     const percent=occupancy&&windowSize?Math.round(occupancy.used_tokens/windowSize*100):null;
     const stat=!occupancy?'':percent!==null?'≈'+number(percent)+'%':'≈'+number(occupancy.used_tokens);
-    const label=tr('Контекст','Context');
+    const label=tr('Контекст','Context')+(stat?': '+stat+(percent===null?' '+tr('токенов','tokens'):''):'');
     const queueing=notice?.status==='queued';
-    return <div ref={host} className="ctx-shelf">
+    return <div className="ctx-shelf">
         {notice&&<div className={notice.status==='ready'?'ctx-notice ctx-notice-sr':'ctx-notice'} role="status" data-status={notice.status}>
             <span>{notice.message}</span>
             <button type="button" aria-label={tr('Скрыть уведомление','Dismiss notice')} onClick={()=>setNotice(null)}><X size={12}/></button>
         </div>}
         <button type="button" ref={trigger} className="ctx-trigger" data-source={occupancy?.source??'none'}
-            aria-label={label+(stat?': '+stat+(percent===null?' '+tr('токенов','tokens'):''):'')}
-            title={tr('Заполненность контекста','Context occupancy')} aria-expanded={open}
-            aria-controls={open?panelId:undefined} onClick={()=>setOpen(v=>!v)}>
+            aria-label={label}
+            title={label} aria-expanded={open}
+            aria-controls={open?"vera-context-panel":undefined} onClick={togglePanel}>
             <svg viewBox="0 0 16 16" width="15" height="15" className="ctx-ring" aria-hidden="true">
                 <circle cx="8" cy="8" r="5.6" className={percent===null?'ctx-unknown':''}/>
                 {percent!==null&&<circle cx="8" cy="8" r="5.6" className="ctx-fill" pathLength="100"
                     strokeDasharray={Math.min(100,Math.max(0,percent))+' 100'} transform="rotate(-90 8 8)"/>}
             </svg>
-            {label}{stat&&<strong>{stat}{percent===null?' '+tr('ток.','tok.') :''}</strong>}
         </button>
-        {open&&<section className="ctx-panel" role="region" aria-label={tr('Окно контекста','Context window')} id={panelId}
-            onBlur={e=>{if(e.relatedTarget instanceof Node&&host.current&&!host.current.contains(e.relatedTarget))setOpen(false);}}>
-            <header><h2>{tr('Окно контекста','Context window')}</h2>
-                <button type="button" aria-label={tr('Закрыть','Close')} onClick={()=>{setOpen(false);trigger.current?.focus();}}><X size={15}/></button></header>
-            {failed&&<div className="ctx-sub" role="status">{tr('Не удалось обновить контекст.','Could not update context.')} <button type="button"
-                className="ctx-ref" onClick={()=>setRetry(n=>n+1)}>{tr('Повторить','Retry')}</button></div>}
-            {!occupancy&&!failed?<p className="ctx-sub">{connected?tr('Считаем контекст…','Calculating context…'):tr('Соединение недоступно.','Connection unavailable.')}</p>
-                :occupancy&&<>
-                    <div className="ctx-metric"><strong>≈{number(occupancy.used_tokens)}</strong><span>{windowSize?' / '+number(windowSize):''} {tr('токенов','tokens')}</span></div>
-                    <dl className="ctx-stats">
-                        {windowSize===null&&<>
-                            <dt>{tr('Окно модели','Model window')}</dt><dd>{tr('Неизвестно','Unknown')}</dd>
-                        </>}
-                        {windowSize!==null&&occupancy.window_source!=='slot'&&<>
-                            <dt>{tr('Окно модели','Model window')}</dt><dd>{tr('Расчётное','Estimated')}</dd>
-                        </>}
-                        {(windowSize===null || occupancy.context_mode==='auto' || windowSize!==occupancy.configured_window)&&<><dt>{tr('Настроено в Вере','Configured in Vera')}</dt><dd>{windowSize!==null&&occupancy.context_mode==='auto'?tr('Авто','Auto'):number(occupancy.configured_window)}</dd></>}
-                        <dt>{tr('Резерв генерации','Generation reserve')}</dt><dd>{number(occupancy.answer_reserve)}</dd>
-                        {windowSize!==null&&<><dt>{tr('Свободно с учётом резерва','Available after reserve')}</dt><dd>≈{number(Math.max(0,windowSize-occupancy.used_tokens-occupancy.answer_reserve-occupancy.margin))}</dd></>}
-                    </dl>
-                    {occupancy.overflow?<p className="ctx-sub">{tr('Обязательный контекст не помещается.','Required context does not fit.')}</p>
-                        :occupancy.truncated?<p className="ctx-sub">{tr('Часть старой истории за пределами окна.','Some earlier history is outside the window.')}</p>:null}
-                    <button className="ctx-disclosure" type="button" aria-expanded={breakdown} onClick={()=>setBreakdown(!breakdown)}>
-                        {breakdown?<ChevronDown size={14}/>:<ChevronRight size={14}/>} {tr('Состав контекста','Context breakdown')}
-                    </button>
-                    {breakdown&&<dl className="ctx-stats ctx-parts">{contextParts.filter(part=>occupancy.parts[part]>0).map(part=><div key={part}>
-                        <dt>{localText(...titles[part])}</dt><dd>≈{number(occupancy.parts[part])}</dd>
-                    </div>)}</dl>}
-                    {breakdown&&state?.report?.epoch===epoch&&state?.report&&<LastRequest report={state.report}/>}
-                </>}
+        {panelHost&&createPortal(<ContextInspector occupancy={occupancy} report={state?.report??null} session={session} workspace={workspace}
+            connected={connected} loading={!state} failed={failed} onRetry={()=>setRetry(n=>n+1)}>
             {workspace&&connected&&<ProjectRules key={workspace} workspace={workspace}/>}
             {state?.checkpoint&&session&&<CheckpointView key={state.epoch+'/'+state.checkpoint.id} checkpoint={state.checkpoint}
                 session={session} epoch={state.epoch} busy={activeTask||queueing} onRollback={next=>{
                     setState(next);setNotice({status:'undone',message:tr('Сжатие отменено. История сохранена.','Compaction undone. Chat history is unchanged.')});
                     refreshRef.current();
                 }}/>}
-        </section>}
+        </ContextInspector>,panelHost)}
     </div>;
 }

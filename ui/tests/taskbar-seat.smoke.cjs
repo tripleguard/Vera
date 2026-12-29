@@ -48,9 +48,16 @@ test('taskbar setting -> physical seat, gestures, click-through and return home'
     const im='document.querySelector(".mini-seated-art")';
     await wait(im+'?.dataset.ready==="true"','real seated WebP visible above Windows taskbar');
     const auto='[role=switch][aria-label="Самостоятельные занятия мини-Веры"]';
+    const savedAutonomy=async enabled=>{
+        const state=JSON.parse(await fs.readFile(path.join(app.directory,'profile','widget-preferences.json'),'utf8'));
+        const control=await c('document.querySelector('+JSON.stringify(auto)+')?.getAttribute("aria-checked")==='+JSON.stringify(String(enabled))+' && !document.querySelector('+JSON.stringify(auto)+')?.disabled');
+        return state.widgetAutonomy===enabled&&control;
+    };
     await click(auto);await wait(im+'?.dataset.ready==="false"','quiet isolated widget');
+    await until(()=>savedAutonomy(false),'Autonomy off saved and toggle enabled for another change');
     await w('window.seedSeatRandom()');
-    await click(auto);await wait(im+'?.dataset.ready==="true"','deterministic isolated motion');
+    await click(auto);await until(()=>savedAutonomy(true),'Autonomy on persisted in isolated profile');
+    await wait(im+'?.dataset.ready==="true"','deterministic isolated motion');
     const pos=probe(app.child.pid);
     const geom=await w('(()=>{let r='+im+'.getBoundingClientRect();return {width:r.width,top:r.top,scale:devicePixelRatio}})()');
     assert.notEqual(pos.top,null,'actual Shell_TrayWnd intersects the isolated widget');

@@ -1,6 +1,6 @@
 use super::{
-    discovery::Discovery,
-    local_path::{local_path, pin_directory_tree, pin_file, quoted_literal, same_path},
+    discovery::{Discovery, LaunchTarget},
+    local_path::{quoted_literal, same_path},
     open_path::windows_open,
     reminders::interval,
     ToolResult,
@@ -14,9 +14,16 @@ use std::{
     },
 };
 
+mod level;
+mod open_alias;
+#[cfg(windows)]
+mod brightness;
+
 pub(crate) enum Action {
     Power(Power),
     Sound(Sound),
+    Brightness(u32),
+    InvalidLevel(level::Kind),
     Window(Window),
     Bin(Bin),
     App(App, String),
@@ -48,6 +55,7 @@ pub(crate) enum Bin {
 }
 pub(crate) enum App {
     Open,
+    OpenExact,
     Close,
     Restore,
     Focus,
@@ -55,6 +63,7 @@ pub(crate) enum App {
 
 impl Action {
     pub fn parse(raw: &str) -> Option<Self> {
+        if let Some(level)=level::parse(raw){return Some(level)}
         let text = raw.trim().trim_end_matches(['.', '!', '?']);
         let lower = text.to_lowercase();
         let action = match lower.as_str() {
@@ -127,29 +136,8 @@ impl Action {
                         _ => Power::Invalid,
                     };
                     Self::Power(power)
-                } else if let Some(number) = [
-                    "установи громкость на ",
-                    "установи громкость ",
-                    "громкость на ",
-                    "set the volume to ", "set volume to ", "volume ",
-                    "громкость ",
-                ]
-                .into_iter()
-                .find_map(|prefix| lower.strip_prefix(prefix))
-                {
-                    let digits = number.trim_end_matches('%').trim();
-                    let number = digits.parse::<u32>().ok()?;
-                    let volume = if digits.len() < 3 && !lower.ends_with('%') && number <= 10 {
-                        number * 10
-                    } else {
-                        number
-                    };
-                    if volume > 100 {
-                        return None;
-                    }
-                    Self::Sound(Sound::Volume(volume))
                 } else {
-                    let (kind, prefix) = [
+                    let explicit = [
                         (App::Open, "открой приложение "),
                         (App::Open, "open application "),(App::Open, "open app "),(App::Open, "launch app "),
                         (App::Close, "close app "), (App::Restore, "restore app "), (App::Focus, "switch to app "),
@@ -159,25 +147,30 @@ impl Action {
                         (App::Focus, "переключись на приложение "),
                     ]
                     .into_iter()
-                    .find(|(_, prefix)| lower.starts_with(prefix))?;
-                    let (app, rest) = quoted_literal(text[prefix.len()..].trim_start())?;
-                    if !rest.trim().is_empty() || app.is_empty() || app.len() > 320 {
-                        return None;
+                    .find(|(_, prefix)| lower.starts_with(prefix));
+                    if let Some((kind,prefix))=explicit{
+                        if let Some((app,rest))=quoted_literal(text[prefix.len()..].trim_start()){
+                            if raw.contains('?')||!rest.trim().is_empty()||app.is_empty()||app.len()>320{return None}
+                            return Some(Self::App(kind,app.into()));
+                        }
                     }
-                    Self::App(kind, app.into())
+                    Self::App(App::OpenExact,open_alias::parse(raw)?.into())
                 }
             }
         };
         Some(action)
     }
 
+    pub fn is_direct_alias(&self)->bool {matches!(self,Self::Brightness(_)|Self::InvalidLevel(_)|Self::Sound(Sound::Volume(_))|Self::App(App::Open|App::OpenExact,_))}
     pub fn name(&self) -> &'static str {
         match self {
             Self::Power(_) => "power",
             Self::Sound(_) => "system_sound",
+            Self::Brightness(_) => "system_brightness",
+            Self::InvalidLevel(kind) => kind.name(),
             Self::Window(_) | Self::App(App::Focus | App::Restore, _) => "window",
             Self::Bin(_) => "recycle_bin",
-            Self::App(App::Open, _) => "open_app",
+            Self::App(App::Open|App::OpenExact, _) => "open_app",
             Self::App(App::Close, _) => "close_app",
         }
     }
@@ -194,6 +187,8 @@ impl Action {
             Self::Power(Power::Sleep) => json!({"operation":"sleep"}),
             Self::Power(Power::Invalid) => json!({"operation":"invalid"}),
             Self::Sound(Sound::Volume(value)) => json!({"operation":"volume", "percent": value}),
+            Self::Brightness(value) => json!({"operation":"brightness","percent":value}),
+            Self::InvalidLevel(_) => json!({"operation":"invalid_level"}),
             Self::Sound(Sound::Toggle) => json!({"operation":"play_pause"}),
             Self::Sound(Sound::Next) => json!({"operation":"next_track"}),
             Self::Sound(Sound::Previous) => json!({"operation":"previous_track"}),
@@ -205,7 +200,7 @@ impl Action {
             Self::Bin(Bin::Count) => json!({"operation":"count"}),
             Self::Bin(Bin::Empty) => json!({"operation":"empty"}),
             Self::App(kind, name) => {
-                json!({"application":name, "operation": match kind { App::Open => "open", App::Close => "close", App::Focus => "focus", App::Restore => "restore" }})
+                json!({"application":name, "operation": match kind { App::Open|App::OpenExact => "open", App::Close => "close", App::Focus => "focus", App::Restore => "restore" }})
             }
         }
     }
@@ -218,22 +213,14 @@ impl Action {
                 "Укажите задержку от 1 секунды до 24 часов.".into(),
             );
         }
+        if matches!(self, Self::InvalidLevel(_)) {
+            return ToolResult::needs_input("invalid_level","Укажите целое число от 0 до 100 процентов.".into());
+        }
         let application = if let Self::App(_, app) = self {
-            let Some(request) = Discovery::parse(&format!("Найди приложение «{app}»"))
-            else {
-                return ToolResult::error("invalid_application", "Некорректное имя приложения.");
-            };
-            let result = request.execute(profile, None, stop.clone());
-            if result.outcome != "ok" {
-                return result;
+            match Discovery::resolve_launch(profile, app, stop.clone(), fixture) {
+                Ok(target) => Some(target),
+                Err(result) => return result,
             }
-            let Some(path) = result.reference.and_then(|path| local_path(&path)) else {
-                return ToolResult::error(
-                    "application_not_found",
-                    "У приложения нет проверенного локального пути.",
-                );
-            };
-            Some(path)
         } else {
             None
         };
@@ -243,10 +230,13 @@ impl Action {
         if stop.load(Ordering::Acquire) {
             return ToolResult::error("cancelled", "Действие отменено до отправки Windows.");
         }
-        if cfg!(feature = "web-fixtures") && fixture {
+        if cfg!(any(test,feature = "web-fixtures")) && fixture {
+            if let (Self::App(App::Open|App::OpenExact, name), Some(LaunchTarget::Steam { url, .. })) = (self, &application) {
+                return ToolResult::ok(format!("Fixture: Steam launch request for {name} ({url})."));
+            }
             return ToolResult::ok(format!("Стенд Windows подтвердил {}.", self.arguments()));
         }
-        platform::execute(self, application.as_deref())
+        platform::execute(self, application.as_ref(),&stop)
     }
 }
 
@@ -289,13 +279,15 @@ mod platform {
         },
     };
 
-    pub(super) fn execute(action: &Action, application: Option<&str>) -> ToolResult {
+    pub(super) fn execute(action: &Action, application: Option<&LaunchTarget>,stop:&AtomicBool) -> ToolResult {
         match action {
             Action::Power(power) => power_action(power),
             Action::Sound(sound) => sound_action(sound),
+            Action::Brightness(value) => brightness::execute(*value,stop),
+            Action::InvalidLevel(_) => unreachable!(),
             Action::Window(window) => window_action(window),
             Action::Bin(bin) => bin_action(bin),
-            Action::App(kind, _) => app_action(kind, application.unwrap_or_default()),
+            Action::App(kind, _) => application.map_or_else(|| ToolResult::error("application_not_found", "Не найдено приложение."), |target|app_action(kind,target)),
         }
     }
 
@@ -494,39 +486,16 @@ mod platform {
         ToolResult::ok(format!("Команда передана окнам: {count}."))
     }
 
-    fn app_action(action: &App, path: &str) -> ToolResult {
-        let file = Path::new(path);
-        let extension = file
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or_default();
-        if matches!(action, App::Open)
-            && ["exe", "lnk"]
-                .iter()
-                .any(|ext| extension.eq_ignore_ascii_case(ext))
-        {
-            let checked = file
-                .parent()
-                .and_then(|parent| Some((pin_directory_tree(parent).ok()?, pin_file(path).ok()?)));
-            let Some((_dirs, file)) = checked else {
-                return ToolResult::error("app_unavailable", "Путь приложения больше недоступен.");
-            };
-            if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
-                return ToolResult::error(
-                    "app_unavailable",
-                    "Путь приложения не указывает на файл.",
-                );
-            }
-            return windows_open(path).err().unwrap_or_else(|| {
-                ToolResult::ok("Windows приняла запрос на запуск приложения.".into())
-            });
+    fn app_action(action: &App, target: &LaunchTarget) -> ToolResult {
+        if matches!(action, App::Open|App::OpenExact) {
+            return target.launch();
         }
-        if !extension.eq_ignore_ascii_case("exe") {
+        let Some(path) = target.executable_path() else {
             return ToolResult::needs_input(
                 "app_path_required",
                 "Для управления окном нужен проверенный путь исполняемого файла приложения.".into(),
             );
-        }
+        };
         let mut targets = windows()
             .into_iter()
             .filter(|&window| image_path(window).is_some_and(|actual| same_path(&actual, path)));
@@ -558,8 +527,8 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
-    use super::{Action, ToolResult};
-    pub(super) fn execute(_: &Action, _: Option<&str>) -> ToolResult {
+    use super::{Action, ToolResult, LaunchTarget};
+    pub(super) fn execute(_: &Action, _: Option<&LaunchTarget>,_:&std::sync::atomic::AtomicBool) -> ToolResult {
         ToolResult::error("windows_required", "Действие доступно в Windows.")
     }
 }

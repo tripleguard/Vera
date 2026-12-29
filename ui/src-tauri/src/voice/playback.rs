@@ -18,6 +18,12 @@ struct Turn {
 }
 
 impl Turn {
+    fn cancel(&self) -> Result<(), String> {
+        if !self.stopped.swap(true, Ordering::AcqRel) {
+            self.options.terminate().map_err(crate::err)?;
+        }
+        Ok(())
+    }
     fn listen(
         &self,
         streaming: bool,
@@ -49,8 +55,7 @@ impl Turn {
                     fragments = None;
                 }
                 Value::Bool(false) if persistent => {
-                    self.stopped.store(true, Ordering::Release);
-                    self.options.terminate().map_err(crate::err)?;
+                    self.cancel()?;
                     return Ok(());
                 }
                 Value::Bool(true) if persistent && fragments.is_none() => return Ok(()),
@@ -58,6 +63,20 @@ impl Turn {
             }
         }
         Ok(())
+    }
+}
+
+struct CancelWatcher {
+    done: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+impl Drop for CancelWatcher {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Release);
+        if let Some(h) = self.handle.take() {
+            h.thread().unpark();
+            let _ = h.join();
+        }
     }
 }
 
@@ -206,6 +225,8 @@ impl Settings {
         cached: &mut Option<supertonic::Engine>,
         persistent: bool,
         listener: &mut Option<Listener>,
+        echo: Option<&str>,
+        epoch: u64,
     ) -> Result<Report, String> {
         let chunks = supertonic::chunks_with_language(&self.text, self.language);
         if !persistent && ((chunks.is_empty() && !self.streaming) || self.volume == 0.0) {
@@ -241,6 +262,35 @@ impl Settings {
         } else {
             drop(send);
         }
+        let mut render = echo.and_then(|name| super::echo::Render::open(name, epoch).ok());
+        #[cfg(feature = "desktop-smoke")]
+        if std::env::var("VERA_SMOKE_ASR_ECHO").as_deref() == Ok("1") {
+            if let Some(render) = render.as_mut() {
+                render.test_volume(self.volume);
+            }
+        }
+        // Direct generation-scoped cancellation: don't wait for a streaming text
+        // writer that might be blocked by synthesis backpressure.
+        let watchdog = echo
+            .and_then(|name| super::echo::Bridge::open(name).ok())
+            .map(|bridge| {
+                let tx = turn.clone();
+                let done = Arc::new(AtomicBool::new(false));
+                let finished = done.clone();
+                let handle = std::thread::spawn(move || {
+                    while !finished.load(Ordering::Acquire) {
+                        if bridge.canceled(epoch) {
+                            let _ = tx.cancel();
+                            break;
+                        }
+                        std::thread::park_timeout(std::time::Duration::from_millis(8));
+                    }
+                });
+                CancelWatcher {
+                    done,
+                    handle: Some(handle),
+                }
+            });
         let speaker = audio::Speaker::open(portaudio, device)?;
         // Rendezvous keeps only the playing buffer and one upcoming fragment.
         let (tx, rx) = std::sync::mpsc::sync_channel(0);
@@ -270,13 +320,19 @@ impl Settings {
                     .map_err(crate::err)?;
                 }
             }
-            speaker.play(&pcm, rate, &turn.stopped, || {
-                if !announced {
-                    phase(out, Phase::Playing).map_err(|(_, message)| message)?;
-                    announced = true;
-                }
-                Ok(())
-            })?;
+            speaker.play(
+                &pcm,
+                rate,
+                &turn.stopped,
+                || {
+                    if !announced {
+                        phase(out, Phase::Playing).map_err(|(_, message)| message)?;
+                        announced = true;
+                    }
+                    Ok(())
+                },
+                render.as_mut(),
+            )?;
             #[cfg(feature = "desktop-smoke")]
             if turn.stopped.load(Ordering::Acquire) {
                 if let Some(path) = &self.record {
@@ -289,6 +345,7 @@ impl Settings {
                 }
             }
         }
+        drop(watchdog);
         *cached = Some(
             producer
                 .join()

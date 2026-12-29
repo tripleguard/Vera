@@ -89,11 +89,8 @@ pub fn copy_profile(source_base: &Path, target_base: &Path) -> Result<(), String
         "vera.db-wal",
         "heartbeat_tasks.json",
         "reminders.json",
-        "scheduled_apps.json",
         "attachments",
-        "uploads",
         "llama-runtime",
-        "audit",
     ] {
         copy_optional(&source_data.join(name), &data.join(name))?;
     }
@@ -118,6 +115,7 @@ mod tests {
     use super::*;
 
     const RETIRED_PROMPTS: [&str; 4] = ["IDENTITY.md", "SOUL.md", "TOOLS.md", "USER.md"];
+    const RETIRED_PROFILE_ENTRIES: [&str; 4]=["scheduled_apps.json","uploads","audit","app_index.json"];
 
     #[test]
     fn fresh_profile_uses_embedded_prompt_without_retired_files() {
@@ -145,7 +143,7 @@ mod tests {
         fs::write(data.join("memory.json"), memory).unwrap();
         fs::write(data.join("CORE.md"), core).unwrap();
         profile.save_prompt(Some(custom)).unwrap();
-        for name in RETIRED_PROMPTS {
+        for name in RETIRED_PROMPTS.into_iter().chain(RETIRED_PROFILE_ENTRIES) {
             fs::write(data.join(name), b"Unused legacy fixture").unwrap();
         }
         let skill = source.join("Vera/skills/example");
@@ -155,8 +153,8 @@ mod tests {
 
         copy_profile(&source, &target).unwrap();
         let saved = target.join("Vera/data");
-        for name in RETIRED_PROMPTS {
-            assert!(!saved.join(name).exists(), "retired prompt was copied: {name}");
+        for name in RETIRED_PROMPTS.into_iter().chain(RETIRED_PROFILE_ENTRIES) {
+            assert!(!saved.join(name).exists(), "unused profile entry was copied: {name}");
             assert_eq!(fs::read(data.join(name)).unwrap(), b"Unused legacy fixture");
         }
         assert_eq!(fs::read(saved.join("config.json")).unwrap(), config);

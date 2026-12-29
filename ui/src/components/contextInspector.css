@@ -1,0 +1,69 @@
+.workspace-panel:has(.ctx-panel-host){width:clamp(300px,var(--vera-workspace-panel-width,410px),calc(100% - var(--vera-workspace-chat-reserve,300px)))}
+.workspace-panel-tabs .ctx-panel-tab.active{width:auto;padding-inline:8px;gap:6px;font-size:12px;font-weight:600}
+.ctx-tab-glyph{display:inline-block;width:14px;height:14px;border:1.75px solid currentColor;border-right-color:transparent;border-radius:100%;transform:rotate(-25deg)}
+.ctx-close-panel{margin-inline-start:auto}
+.ctx-panel-host{flex:1;min-width:0;min-height:0;overflow:hidden}
+.ctx-panel{height:100%;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:19px 16px 24px;text-align:left;background:var(--vera-workspace-main-bg);color:var(--vera-workspace-text);font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums}
+.ctx-panel:focus{outline:none}
+.ctx-panel-top,.ctx-dialog-title,.ctx-source-detail header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ctx-panel h2,.ctx-dialog-title h2{margin:0;font-size:16px;line-height:1.25;font-weight:650;letter-spacing:-.02em}
+.ctx-panel button,.ctx-dialog button{cursor:pointer}
+.ctx-panel button:disabled,.ctx-dialog button:disabled{opacity:.42;cursor:default}
+.ctx-panel button:focus-visible,.ctx-dialog :is(button,pre):focus-visible,.ctx-panel summary:focus-visible{outline:2px solid var(--vera-workspace-accent);outline-offset:1px}
+.ctx-panel-top button,.ctx-group-filters button,.ctx-dialog-title button,.ctx-raw-actions button{padding:4px 7px;border-radius:5px;color:var(--vera-workspace-subtle)}
+.ctx-panel-top button{border:1px solid var(--vera-workspace-line);font-size:11px}
+.ctx-panel-top button:hover,.ctx-dialog button:hover:enabled,.ctx-group-filters [aria-pressed=true]{background:var(--vera-workspace-hover);color:var(--vera-workspace-text)}
+.ctx-panel .ctx-metric{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin:15px 0 7px}.ctx-panel .ctx-metric strong{font-size:25px;line-height:1;font-weight:600;letter-spacing:-.045em}
+.ctx-metric span,.ctx-sub,.ctx-chart-caption p,.ctx-panel .ctx-parts small{color:var(--vera-workspace-subtle)}.ctx-panel .ctx-sub{margin:7px 0}
+.ctx-capacity{position:relative;height:4px;background:var(--vera-workspace-line);border-radius:8px}
+.ctx-capacity i{display:block;height:100%;border-radius:inherit;background:var(--vera-workspace-accent)}
+.ctx-auto-mark{position:absolute;top:50%;transform:translate(-50%,-50%);width:15px;height:20px;display:grid;place-items:center;color:var(--vera-workspace-subtle);cursor:help;z-index:1}
+.ctx-auto-mark::before{content:'';width:1.5px;height:11px;border-radius:1px;background:currentColor}
+.ctx-auto-mark[data-muted=true]::before{opacity:.58}
+.ctx-auto-mark:focus-visible{outline:2px solid var(--vera-workspace-accent);outline-offset:1px;border-radius:3px}
+.ctx-auto-tooltip{position:absolute;display:none;pointer-events:none;z-index:4;right:0;top:10px;width:max-content;max-width:100%;padding:7px 9px;border:1px solid var(--vera-workspace-line);border-radius:6px;box-shadow:0 4px 12px #0002;background:var(--vera-workspace-main-bg);color:var(--vera-workspace-subtle);font-size:11px;line-height:1.45;overflow-wrap:anywhere}
+.ctx-auto-tooltip strong{display:block;color:var(--vera-workspace-text);font-weight:550}
+.ctx-auto-tooltip span{display:block}
+.ctx-auto-mark:is(:hover,:focus-visible)+.ctx-auto-tooltip{display:block}
+.ctx-chart-caption{margin-top:22px;margin-bottom:8px}
+.ctx-panel h3{margin:0;font-size:12px;font-weight:600}
+.ctx-chart-caption p{margin:1px 0;font-size:11px}
+.ctx-treemap{position:relative;width:100%;height:100px;border-radius:7px;overflow:hidden}
+.ctx-tile{position:absolute;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;border:1px solid var(--vera-workspace-main-bg);background:color-mix(in srgb,var(--ink) 23%,var(--vera-workspace-main-bg));border-radius:4px}
+.ctx-tile span,.ctx-tile b{padding:3px 6px;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ctx-tile span{font-size:11px}.ctx-tile b{font-size:13px;font-weight:650}
+.ctx-parts section{margin-top:15px}.ctx-parts section h3{margin-bottom:5px;color:var(--vera-workspace-subtle);font-size:11px}
+.ctx-parts ul{list-style:none;padding:0;margin:0;border-top:1px solid var(--vera-workspace-line)}
+.ctx-parts li{border-bottom:1px solid var(--vera-workspace-line)}.ctx-parts li>button{width:100%;display:grid;grid-template-columns:6px minmax(0,1fr) auto 34px;align-items:center;gap:8px;padding:7px 3px;text-align:left}
+.ctx-parts li>button:hover{background:var(--vera-workspace-hover)}
+.ctx-parts li span,.ctx-fragment-list span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ctx-parts i,.ctx-fragment-list i{height:6px;width:6px;border-radius:2px;background:var(--ink)}.ctx-parts li b{font-weight:550}.ctx-parts li small{text-align:right;font-size:11px}
+.ctx-panel .ctx-budget{margin-top:14px}.ctx-budget summary{color:var(--vera-workspace-subtle);cursor:pointer;padding:3px 0}
+.ctx-dialog{position:fixed;inset:0;margin:auto;width:min(880px,calc(100vw - 32px));height:min(650px,calc(100dvh - 60px));max-width:100vw;max-height:100dvh;padding:0;border:1px solid var(--vera-workspace-line);border-radius:12px;background:var(--vera-workspace-main-bg);color:var(--vera-workspace-text);box-shadow:0 12px 55px #0003;text-align:left;font-size:13px;overflow:hidden}
+.ctx-dialog[open]{display:flex;flex-direction:column}
+.ctx-dialog::backdrop{background:rgb(8 8 12/.49)}
+.ctx-dialog-title{padding:16px 18px 10px}.ctx-dialog-title button,.ctx-raw-actions button{display:inline-grid;place-items:center;min-height:29px;min-width:29px}
+.ctx-group-filters{display:flex;flex-wrap:wrap;gap:3px;padding:0 15px 12px;border-bottom:1px solid var(--vera-workspace-line)}.ctx-group-filters button{font-size:12px}
+.ctx-dialog-body{min-height:0;flex:1;display:grid;grid-template-columns:minmax(145px,29%) minmax(0,1fr)}
+.ctx-fragment-list,.ctx-source-detail pre{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.ctx-fragment-list{padding:10px 6px;border-right:1px solid var(--vera-workspace-line);min-height:0}
+.ctx-fragment-list button{display:grid;grid-template-columns:6px minmax(0,1fr) auto;width:100%;align-items:center;column-gap:7px;text-align:left;padding:7px 6px;border-radius:5px;font-size:12px}
+.ctx-fragment-list button[aria-current=true]{background:var(--vera-workspace-hover);font-weight:600}
+.ctx-fragment-list small,.ctx-source-detail header span,.ctx-raw-note,.ctx-copy-status,.ctx-fragment-list p{color:var(--vera-workspace-subtle);font-size:11px}
+.ctx-source-detail{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.ctx-source-detail header{padding:12px;border-bottom:1px solid var(--vera-workspace-line)}.ctx-source-detail header>div:first-child{min-width:0}.ctx-source-detail h3{overflow-wrap:anywhere;margin:0;font-size:13px;font-weight:600}.ctx-raw-actions{display:flex;align-items:center}
+.ctx-source-detail pre{flex:1;min-height:0;margin:0;padding:14px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;font:12px/1.6 ui-monospace,Consolas,monospace}
+.ctx-raw-note,.ctx-copy-status:not(:empty),.ctx-fragment-list p{margin:0;padding:8px 12px}
+@media (max-width:700px){.workspace-panel:has(.ctx-panel-host){position:absolute;inset:0 0 0 auto;z-index:30;width:min(400px,100%);min-width:min(300px,100%);padding:0}.workspace-panel:has(.ctx-panel-host) .workspace-resize-handle{display:none}}
+@media (max-width:590px){.ctx-dialog{width:calc(100vw - 16px);height:min(700px,calc(100dvh - 20px))}.ctx-dialog-body{display:flex;flex-direction:column}.ctx-fragment-list{max-height:25%;flex:0 1 auto;border-right:0;border-bottom:1px solid var(--vera-workspace-line)}.ctx-source-detail{flex:1}.ctx-dialog-title{padding:12px}.ctx-group-filters{padding-inline:7px}.ctx-group-filters button{padding:4px 5px}}
+
+.ctx-fragment-label{display:grid;min-width:0;gap:1px}
+.ctx-fragment-label strong,.ctx-fragment-label small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.35}
+.ctx-fragment-label strong{font-weight:500}.ctx-fragment-list button[aria-current=true] .ctx-fragment-label strong{font-weight:650}
+.ctx-fragment-label small{font-weight:400;font-size:10px}
+.ctx-source-detail header span{overflow-wrap:anywhere}
+
+.ctx-tile{text-align:left}
+.ctx-tile:hover{border-color:color-mix(in srgb,var(--ink) 70%,var(--vera-workspace-main-bg));background:color-mix(in srgb,var(--ink) 32%,var(--vera-workspace-main-bg))}
+.ctx-tile:focus-visible{outline-offset:-2px;z-index:1}
+.ctx-preview-disclaimer{margin:0;padding:0 18px 10px;color:var(--vera-workspace-subtle);font-size:11px;line-height:1.45}

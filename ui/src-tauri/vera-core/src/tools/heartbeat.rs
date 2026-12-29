@@ -2,7 +2,7 @@ mod dialog;
 mod due;
 mod runner;
 #[cfg(test)] mod qa;
-mod steam;
+pub(crate) mod steam;
 pub(crate) use dialog::{request as conversational_request,Routine};
 pub(crate) use due::Tick;
 use super::web::digest::Key as NewsKey;

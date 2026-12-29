@@ -1,5 +1,7 @@
+mod asr;
 mod audio;
 mod background;
+mod echo;
 mod library;
 mod playback;
 mod sherpa;
@@ -71,6 +73,12 @@ enum Source {
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Settings {
+    // The local experimental adapter is a development-only provenance boundary.
+    // A public build ignores serialized pilot paths, even if a worker is invoked
+    // directly with a stale development settings payload.
+    #[serde(default)]
+    #[cfg_attr(not(any(debug_assertions,feature="desktop-smoke",test)),serde(skip))]
+    experiment: Option<asr::Experiment>,
     model: Model,
     sherpa: PathBuf,
     portaudio: PathBuf,
@@ -81,6 +89,12 @@ struct Settings {
     source: Source,
     #[serde(default)]
     background: bool,
+    #[serde(default)]
+    #[cfg_attr(not(any(debug_assertions,feature="desktop-smoke",test)),serde(skip))]
+    echo: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(not(any(debug_assertions,feature="desktop-smoke",test)),serde(skip))]
+    speech_epoch: u64,
 }
 
 impl Settings {
@@ -91,7 +105,11 @@ impl Settings {
         // Only one recognizer is loaded per selected language. Existing Russian
         // installations/custom model settings remain unchanged.
         let english = vera_core::Language::from_config(config).is_en();
-        let cfg = if english { &config["sherpa_onnx_en"] } else { &config["sherpa_onnx"] };
+        let cfg = if english {
+            &config["sherpa_onnx_en"]
+        } else {
+            &config["sherpa_onnx"]
+        };
         let model_dir = root.join(
             cfg["model_dir"]
                 .as_str()
@@ -162,6 +180,26 @@ impl Settings {
             source
         };
         Ok(Self {
+            experiment: (cfg!(any(debug_assertions,feature="desktop-smoke",test))&&!packaged
+                && std::env::var("VERA_EXPERIMENTAL_ASR").as_deref() == Ok("tinyasr"))
+            .then(|| {
+                let chosen = config
+                    .pointer("/audio/asr_language")
+                    .and_then(Value::as_str);
+                let fixed = matches!(chosen, Some("ru" | "en"));
+                asr::Experiment {
+                    dir: root.join("build/tinyasr-lab"),
+                    lang: if fixed {
+                        chosen.unwrap()
+                    } else if english {
+                        "en"
+                    } else {
+                        "ru"
+                    }
+                    .into(),
+                    fixed,
+                }
+            }),
             model,
             sherpa: local_library(&root, packaged, sherpa_lib),
             portaudio: local_library(&root, packaged, audio_lib),
@@ -176,6 +214,8 @@ impl Settings {
             ),
             source,
             background: false,
+            echo: None,
+            speech_epoch: 0,
         })
     }
 }
@@ -220,6 +260,10 @@ impl From<Phase> for VoicePhase {
 enum Report {
     Phase(Phase),
     Transcript(String),
+    Partial(String),
+    Interrupt {
+        epoch: u64,
+    },
     Heard {
         text: String,
         addressed: bool,
@@ -240,12 +284,19 @@ enum Report {
     InputValidated,
 }
 
+enum RecognitionUpdate {
+    Partial(String),
+    Interrupt { epoch: u64 },
+    Heard { text: String, addressed: bool },
+}
+
 struct Capture {
     owner: u32,
     stop: Arc<AtomicBool>,
 }
 
 struct Speech {
+    epoch: u64,
     unload: Arc<AtomicBool>,
     owner: Option<u32>,
     session_id: String,
@@ -313,6 +364,7 @@ struct WarmSpeech {
 
 pub struct Voice {
     warm: Mutex<Option<WarmSpeech>>,
+    echo: Option<echo::Bridge>,
     profile: PathBuf,
     active: Mutex<Option<Capture>>,
     speech: Mutex<Option<Speech>>,
@@ -350,7 +402,7 @@ impl WarmSpeech {
                     &stop,
                     Duration::from_secs(30),
                     |_| {},
-                    |_, _| {},
+                    |_| {},
                     None,
                     Some((&mut worker, &stop)),
                 );
@@ -370,7 +422,12 @@ impl WarmSpeech {
 impl Voice {
     pub fn new(profile: PathBuf, config: Value) -> Self {
         let warm = WarmSpeech::startup(&profile, config);
+        let echo = (cfg!(any(debug_assertions,feature="desktop-smoke",test)) && std::env::var("VERA_EXPERIMENTAL_ASR").as_deref() == Ok("tinyasr")
+            && Launch::detect().is_ok_and(|i| !i.packaged))
+        .then(|| echo::Bridge::create().ok())
+        .flatten();
         Self {
+            echo,
             profile,
             warm: Mutex::new(warm),
             active: Mutex::new(None),
@@ -433,9 +490,19 @@ impl Voice {
             .name("vera-voice".into())
             .spawn(move || {
                 let result = if voice.wait_for_speaker() {
-                    supervise(&settings, &stop, Duration::from_secs(55), |phase| {
-                        kernel.set_voice_status(phase.into(), None);
-                    })
+                    supervise_worker(
+                        &settings,
+                        &stop,
+                        Duration::from_secs(55),
+                        |phase| kernel.set_voice_status(phase.into(), None),
+                        |update| {
+                            if let RecognitionUpdate::Partial(text) = update {
+                                kernel.voice_partial(owner, &session_id, text);
+                            }
+                        },
+                        None,
+                        None,
+                    )
                 } else {
                     Err((
                         Phase::Audio,
@@ -443,6 +510,7 @@ impl Voice {
                     ))
                 };
                 let mut active = voice.active.lock().unwrap();
+                kernel.voice_partial(owner, &session_id, String::new());
                 *active = None;
                 match result {
                     Err((phase, error)) if !stop.load(Ordering::Acquire) => {
@@ -506,6 +574,9 @@ impl Voice {
         if let Some(active) = self.speech.lock().unwrap().as_ref() {
             if owner.is_none() || owner == active.owner {
                 active.stop.store(true, Ordering::Release);
+                if let Some(bridge) = &self.echo {
+                    bridge.cancel(active.epoch);
+                }
             }
         }
     }
@@ -562,6 +633,9 @@ impl Voice {
         if let Some(active) = active.as_ref() {
             active.unload.store(true, Ordering::Release);
             active.stop.store(true, Ordering::Release);
+            if let Some(bridge) = &self.echo {
+                bridge.cancel(active.epoch);
+            }
         }
         self.warm.lock().unwrap().take();
     }
@@ -653,7 +727,14 @@ impl Voice {
         settings.source = Source::Speech(playback);
         let stop = Arc::new(AtomicBool::new(false));
         let unload = Arc::new(AtomicBool::new(false));
+        let epoch = rand::random::<u64>().max(1);
+        if let Some(bridge) = &self.echo {
+            settings.echo = Some(bridge.name().into());
+            settings.speech_epoch = epoch;
+            bridge.begin(epoch);
+        }
         *speech = Some(Speech {
+            epoch,
             unload: unload.clone(),
             owner,
             session_id,
@@ -679,7 +760,7 @@ impl Voice {
                             }
                         }
                     },
-                    |_, _| {},
+                    |_| {},
                     input,
                     Some((&mut reusable, &unload)),
                 );
@@ -696,6 +777,9 @@ impl Voice {
                         voice.apply_cache_policy(&config);
                     }
                 }
+                if let Some(bridge) = &voice.echo {
+                    bridge.end(epoch);
+                }
                 *active = None;
                 voice.speech_idle.notify_all();
                 let status = match result {
@@ -710,6 +794,9 @@ impl Voice {
                 }
             })
         {
+            if let Some(bridge) = &self.echo {
+                bridge.end(epoch);
+            }
             *speech = None;
             self.speech_idle.notify_all();
             return Err(crate::err(error));
@@ -857,8 +944,16 @@ impl Voice {
 }
 
 fn activation_word(config: &Value, english: bool) -> String {
-    let name = config["activation_word"].as_str().unwrap_or("Вера").trim().to_lowercase();
-    if english && name == "вера" { "vera".into() } else { name }
+    let name = config["activation_word"]
+        .as_str()
+        .unwrap_or("Вера")
+        .trim()
+        .to_lowercase();
+    if english && name == "вера" {
+        "vera".into()
+    } else {
+        name
+    }
 }
 
 fn stop_phrase(text: &str) -> bool {
@@ -869,6 +964,10 @@ fn stop_phrase(text: &str) -> bool {
         text.as_str(),
         "стоп"
             | "хватит"
+            | "стой"
+            | "подожди"
+            | "погоди"
+            | "останови речь"
             | "остановись"
             | "останови"
             | "тихо"
@@ -877,6 +976,8 @@ fn stop_phrase(text: &str) -> bool {
             | "отключи"
             | "stop"
             | "stop talking"
+            | "wait"
+            | "hold on"
             | "be quiet"
             | "enough"
     )
@@ -888,7 +989,7 @@ fn supervise(
     timeout: Duration,
     status: impl FnMut(Phase),
 ) -> Result<Option<Report>, (Phase, String)> {
-    supervise_worker(settings, stop, timeout, status, |_, _| {}, None, None)
+    supervise_worker(settings, stop, timeout, status, |_| {}, None, None)
 }
 
 fn supervise_worker(
@@ -896,7 +997,7 @@ fn supervise_worker(
     stop: &AtomicBool,
     timeout: Duration,
     mut status: impl FnMut(Phase),
-    mut heard: impl FnMut(String, bool),
+    mut speech_event: impl FnMut(RecognitionUpdate),
     input: Option<Receiver<String>>,
     reuse: Option<(&mut Option<Worker>, &AtomicBool)>,
 ) -> Result<Option<Report>, (Phase, String)> {
@@ -1029,9 +1130,23 @@ fn supervise_worker(
                             status(phase);
                         }
                     }
+                    Ok(Report::Partial(text)) => {
+                        if !settings.background
+                            && matches!(phase, Phase::Capture)
+                            && text.len() <= MAX_TEXT
+                            && !stop.load(Ordering::Acquire)
+                        {
+                            speech_event(RecognitionUpdate::Partial(text));
+                        }
+                    }
+                    Ok(Report::Interrupt { epoch }) if settings.background => {
+                        if !stop.load(Ordering::Acquire) {
+                            speech_event(RecognitionUpdate::Interrupt { epoch });
+                        }
+                    }
                     Ok(Report::Heard { text, addressed }) if settings.background => {
                         if !stop.load(Ordering::Acquire) {
-                            heard(text, addressed);
+                            speech_event(RecognitionUpdate::Heard { text, addressed });
                         }
                     }
                     Ok(Report::Error(phase, error)) => break Err((phase, error)),
@@ -1098,7 +1213,12 @@ fn route_phrase<'a>(text: &'a str, activation: &str) -> (&'a str, bool) {
             .filter(|(_, c)| voice_separator(*c))
             .chain(std::iter::once((text.len(), '\0')))
         {
-            if text[..index].to_lowercase() == activation {
+            let prefix = text[..index].to_lowercase();
+            // The default name has two spellings; never create aliases for custom names.
+            if prefix == activation
+                || (matches!(activation, "вера" | "vera")
+                    && matches!(prefix.as_str(), "вера" | "vera"))
+            {
                 return (text[index..].trim_start_matches(voice_separator), true);
             }
         }
@@ -1121,6 +1241,34 @@ fn utterance(text: String, activation: &str) -> Report {
     }
 }
 
+#[derive(Default)]
+struct Partial {
+    last: String,
+    at: Option<Instant>,
+}
+impl Partial {
+    // Replace the visible draft only on change. Never report ambient background speech.
+    fn show(
+        &mut self,
+        decoder: &asr::Decoder,
+        out: &mut impl Write,
+    ) -> Result<(), (Phase, String)> {
+        if self
+            .at
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(100))
+        {
+            return Ok(());
+        }
+        self.at = Some(Instant::now());
+        let text = decoder.text();
+        if self.last != text && text.len() <= MAX_TEXT {
+            report(out, &Report::Partial(text.clone()))
+                .map_err(|e| (Phase::Capture, crate::err(e)))?;
+            self.last = text;
+        }
+        Ok(())
+    }
+}
 fn capture(settings: &Settings, out: &mut impl Write) -> Result<Report, (Phase, String)> {
     if matches!(settings.source, Source::Devices) {
         let [(inputs, active), (outputs, active_output)] = audio::devices(
@@ -1148,8 +1296,13 @@ fn capture(settings: &Settings, out: &mut impl Write) -> Result<Report, (Phase, 
         }
     }
     let validate = matches!(settings.source, Source::ValidateInput);
-    let mic = audio::Microphone::open(&settings.portaudio, settings.device.as_ref(), validate)
-        .map_err(|error| (Phase::Audio, error))?;
+    let mic = audio::Microphone::open(
+        &settings.portaudio,
+        settings.device.as_ref(),
+        validate,
+        settings.experiment.is_some() && !validate && !matches!(settings.source, Source::Probe),
+    )
+    .map_err(|error| (Phase::Audio, error))?;
     if validate {
         mic.start().map_err(|error| (Phase::Audio, error))?;
         return Ok(Report::InputValidated);
@@ -1176,24 +1329,26 @@ fn capture(settings: &Settings, out: &mut impl Write) -> Result<Report, (Phase, 
         });
     }
     phase(out, Phase::Model)?;
-    let decoder = sherpa::Decoder::open(&settings.sherpa, &settings.model)
-        .map_err(|error| (Phase::Model, error))?;
+    let mut decoder = asr::Decoder::open(settings).map_err(|error| (Phase::Model, error))?;
     phase(out, Phase::FirstPacket)?;
     mic.start().map_err(|error| (Phase::FirstPacket, error))?;
     let packet = first_packet(&mic).map_err(|error| (Phase::FirstPacket, error))?;
-    decoder.push(mic.rate, packet.samples());
     #[cfg(feature = "desktop-smoke")]
     if matches!(settings.source, Source::Disconnect) {
         phase(out, Phase::Capture)?;
         return Err((Phase::Capture, "Микрофон отключён или остановился.".into()));
     }
     if settings.background {
-        return background::listen(settings, &mic, &decoder, out);
+        return background::listen(settings, &mic, &mut decoder, packet, out);
     }
+    decoder
+        .push(mic.rate, packet.samples())
+        .map_err(|e| (Phase::Capture, e))?;
     phase(out, Phase::Capture)?;
     let deadline = Instant::now() + CAPTURE_TIME;
     let mut last_packet = Instant::now();
     let mut after_wake = None;
+    let mut partial = Partial::default();
     while Instant::now() < deadline {
         if after_wake.is_some_and(|until| Instant::now() >= until) {
             if decoder.text().is_empty() {
@@ -1206,7 +1361,10 @@ fn capture(settings: &Settings, out: &mut impl Write) -> Result<Report, (Phase, 
         let packet = mic.receive().map_err(|error| (Phase::Capture, error))?;
         if let Some(packet) = packet {
             last_packet = Instant::now();
-            decoder.push(mic.rate, packet.samples());
+            decoder
+                .push(mic.rate, packet.samples())
+                .map_err(|e| (Phase::Capture, e))?;
+            partial.show(&decoder, out)?;
             if decoder.endpoint() {
                 let text = decoder.text();
                 let (phrase, woke) = route_phrase(&text, &settings.activation);
@@ -1216,7 +1374,7 @@ fn capture(settings: &Settings, out: &mut impl Write) -> Result<Report, (Phase, 
                 if woke {
                     after_wake = Some(Instant::now() + settings.silence);
                 }
-                decoder.reset();
+                decoder.reset().map_err(|e| (Phase::Capture, e))?;
             }
         } else if last_packet.elapsed() >= AUDIO_TIMEOUT {
             return Err((
@@ -1230,8 +1388,10 @@ fn capture(settings: &Settings, out: &mut impl Write) -> Result<Report, (Phase, 
             "Фраза не завершилась за 30 секунд. Повторите её по частям.".into(),
         ));
     }
-    decoder.push(mic.rate, &vec![0.0; mic.rate as usize / 4]);
-    decoder.finish();
+    decoder
+        .push(mic.rate, &vec![0.0; mic.rate as usize / 4])
+        .map_err(|e| (Phase::Capture, e))?;
+    decoder.finish().map_err(|e| (Phase::Capture, e))?;
     Ok(utterance(decoder.text(), &settings.activation))
 }
 
@@ -1303,6 +1463,8 @@ pub fn worker() -> i32 {
                             &mut engine,
                             persistent,
                             &mut listener,
+                            settings.echo.as_deref(),
+                            settings.speech_epoch,
                         )
                         .map_err(|error| (Phase::Synthesizing, error))
                 }
@@ -1343,9 +1505,17 @@ mod tests {
     #[test]
     fn profile_language_selects_one_recognizer_without_changing_russian_model() {
         let root = PathBuf::from("fixture");
-        let make = |config: Value| Settings::new(
-            Launch { root: root.clone(), packaged: true }, &config, &root,
-        ).unwrap();
+        let make = |config: Value| {
+            Settings::new(
+                Launch {
+                    root: root.clone(),
+                    packaged: true,
+                },
+                &config,
+                &root,
+            )
+            .unwrap()
+        };
         let ru = make(serde_json::json!({}));
         let en = make(serde_json::json!({"interface":{"language":"en"}}));
         assert_eq!(ru.model.encoder, root.join(MODEL).join("encoder.onnx"));
@@ -1356,7 +1526,10 @@ mod tests {
             "interface":{"language":"en"}, "sherpa_onnx":{"model_dir":"ru-custom"},
             "sherpa_onnx_en":{"model_dir":"en-custom"}
         }));
-        assert_eq!(configured.model.encoder, root.join("en-custom").join("encoder.onnx"));
+        assert_eq!(
+            configured.model.encoder,
+            root.join("en-custom").join("encoder.onnx")
+        );
     }
 
     #[test]
@@ -1372,9 +1545,19 @@ mod tests {
         );
         assert!(stop_phrase(" Стоп! "));
         assert!(stop_phrase(" Stop! "));
-        assert_eq!(route_phrase("Vera, open notes", "vera"), ("open notes", true));
+        assert_eq!(
+            route_phrase("Vera, open notes", "vera"),
+            ("open notes", true)
+        );
+        assert_eq!(route_phrase("Vera, stop!", "вера"), ("stop!", true));
+        assert_eq!(route_phrase("Вера, стоп!", "vera"), ("стоп!", true));
+        assert_eq!(route_phrase("Vera, stop!", "нова"), ("Vera, stop!", false));
+        assert_eq!(route_phrase("Veranda", "вера"), ("Veranda", false));
         assert_eq!(activation_word(&serde_json::json!({}), true), "vera");
-        assert_eq!(activation_word(&serde_json::json!({"activation_word":"Nova"}), true), "nova");
+        assert_eq!(
+            activation_word(&serde_json::json!({"activation_word":"Nova"}), true),
+            "nova"
+        );
         assert_eq!(activation_word(&serde_json::json!({}), false), "вера");
         assert!(!stop_phrase("write the word stop"));
         assert!(!stop_phrase("Напиши слово стоп"));

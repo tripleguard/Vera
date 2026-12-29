@@ -200,9 +200,7 @@ impl Kernel {
                         let profile = self.profile_dir.clone();
                         let fixture = self.system_fixture.load(Ordering::Acquire);
                         let mut result = tokio::task::spawn_blocking(move || {
-                            if let Some(r) = super::steam::open_shortcut(&app, &profile, fixture) {
-                                return r;
-                            }
+
                             tools::system::Action::App(tools::system::App::Open, app).execute(
                                 &profile,
                                 Arc::new(AtomicBool::new(false)),

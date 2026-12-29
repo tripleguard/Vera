@@ -29,7 +29,7 @@ export function settingsCatalog(t: Translate): { label: string; sections: Sectio
         ]},
         { label: t('Агент', 'Agent'), sections: [
             { id: 'model', label: t('Модель', 'Model'), description: t('Локальные ресурсы, контекст, генерация и системные инструкции.', 'Local resources, context, generation and system instructions.'),
-                entries: [{ label: t('Профиль ресурсов и контекст', 'Resource profile and context'), target: 'settings-model', aliases: 'экономный balanced context ctx память ram' },
+                entries: [{ label: t('Профиль ресурсов и контекст', 'Resource profile and context'), target: 'settings-model', aliases: 'экономный balanced context ctx память ram автосжатие автоматическое сжатие compact compaction' },
                     { label: t('Изображения и OCR', 'Images and OCR'), target: 'settings-vision', aliases: 'mmproj vision projector' },
                     { label: t('Графический ускоритель и GPU', 'Acceleration and GPU'), target: 'settings-acceleration', aliases: 'cuda vulkan cpu видеокарта offload' },
                     { label: t('Параметры генерации', 'Generation parameters'), target: 'settings-generation', aliases: 'temperature top_p top-p top-k top_k min-p min_p max_tokens repeat_penalty лимит токенов температура повтор' },

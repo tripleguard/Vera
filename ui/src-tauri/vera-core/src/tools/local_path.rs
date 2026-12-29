@@ -161,12 +161,12 @@ pub(super) fn same_path(left: &str, right: &str) -> bool {
 
 #[cfg(windows)]
 pub(crate) fn open_local(path: &str, read: bool) -> io::Result<File> {
-    open_local_shared(path, read, true)
+    open_local_shared(path, read, true, true)
 }
 
 #[cfg(windows)]
 pub(super) fn pin_file(path: &str) -> io::Result<File> {
-    open_local_shared(path, true, false)
+    open_local_shared(path, true, false, true)
 }
 
 #[cfg(not(windows))]
@@ -174,10 +174,21 @@ pub(super) fn pin_file(_: &str) -> io::Result<File> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+// Executables and launch shortcuts remain byte-stable through ShellExecute;
+// do not permit another process to replace, delete or rewrite a pinned target.
+#[cfg(windows)]
+pub(super) fn pin_launch_file(path: &str) -> io::Result<File> {
+    open_local_shared(path, true, false, false)
+}
+#[cfg(not(windows))]
+pub(super) fn pin_launch_file(_: &str) -> io::Result<File> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 #[cfg(windows)]
 pub(super) fn pin_directory(path: &Path) -> io::Result<File> {
     let raw = path.to_str().ok_or(io::ErrorKind::InvalidInput)?;
-    let pinned = open_local_shared(raw, false, false)?;
+    let pinned = open_local_shared(raw, false, false, true)?;
     if !pinned.metadata()?.is_dir() {
         return Err(io::ErrorKind::NotADirectory.into());
     }
@@ -206,7 +217,7 @@ pub(crate) fn pin_directory_tree(_: &Path) -> io::Result<Vec<File>> {
 }
 
 #[cfg(windows)]
-fn open_local_shared(path: &str, read: bool, share_delete: bool) -> io::Result<File> {
+fn open_local_shared(path: &str, read: bool, share_delete: bool, share_write: bool) -> io::Result<File> {
     use std::{
         fs,
         os::windows::{
@@ -246,7 +257,7 @@ fn open_local_shared(path: &str, read: bool, share_delete: bool) -> io::Result<F
     let mut options = fs::OpenOptions::new();
     options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS);
     if !share_delete {
-        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+        options.share_mode(FILE_SHARE_READ | if share_write { FILE_SHARE_WRITE } else { 0 });
     }
     if read {
         options.read(true);

@@ -1,4 +1,14 @@
 @tailwind base;
+
+.voice-live-preview {
+    margin: 0 0 .4rem;
+    padding-inline: .5rem;
+    max-height: 3.2em;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    font-size: .9rem;
+    color: var(--text-secondary, currentColor);
+}
 @tailwind components;
 @tailwind utilities;
 
@@ -511,13 +521,6 @@ body {
     overflow-wrap: anywhere;
     font-size: 15px;
     line-height: 1.65;
-}
-
-.message-bubble.role-user {
-    max-width: 85%;
-    border-radius: 14px;
-    background: var(--vera-user);
-    padding: 9px 14px;
 }
 
 .user-message-stack {
@@ -2965,7 +2968,6 @@ body.light-mode ::-webkit-scrollbar-thumb:hover {
 }
 .vera-composer-status:empty { display: none; }
 .vera-composer-status .ctx-shelf { margin: 0 2px 0 auto; min-height: 28px; }
-.vera-composer-status .ctx-panel { width: min(350px, 100cqi - 4px); }
 .vera-task-plan {
     flex: 1 1 230px;
     min-width: 0;

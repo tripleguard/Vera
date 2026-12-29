@@ -42,9 +42,18 @@ function createBlankNote(): NoteEntry {
     };
 }
 
-function normalizeStoredNotes(parsed: unknown): NoteEntry[] {
+function normalizeStoredNotes(parsed: unknown, strict = false): NoteEntry[] {
     try {
-        if (!Array.isArray(parsed)) return [createBlankNote()];
+        if (!Array.isArray(parsed)) {
+            if (strict) throw new Error(tr("Некорректные заметки"));
+            return [createBlankNote()];
+        }
+        if (strict && parsed.some(item => !item || typeof item !== 'object' || Array.isArray(item) ||
+            typeof item.id !== 'string' || !item.id || typeof item.title !== 'string' ||
+            (item.body !== undefined && typeof item.body !== 'string') ||
+            (item.tasks !== undefined && (!Array.isArray(item.tasks) || item.tasks.some((task: unknown) =>
+                !task || typeof task !== 'object' || Array.isArray(task))))))
+            throw new Error(tr("Некорректные заметки"));
         const notes = parsed
             .filter(item => item && typeof item === 'object')
             .map((item): NoteEntry => ({
@@ -62,8 +71,10 @@ function normalizeStoredNotes(parsed: unknown): NoteEntry[] {
                 drawing: typeof item.drawing === 'string' ? item.drawing : undefined,
                 updatedAt: Number(item.updatedAt || Date.now()),
             }));
+        if (strict && new Set(notes.map(note=>note.id)).size !== notes.length) throw new Error(tr("Некорректные заметки"));
         return notes.length ? notes : [createBlankNote()];
-    } catch {
+    } catch (error) {
+        if (strict) throw error;
         return [createBlankNote()];
     }
 }
@@ -75,6 +86,15 @@ function loadLegacyNotes(): NoteEntry[] {
     } catch {
         return [createBlankNote()];
     }
+}
+
+// An invalid backup is not an authoritative snapshot. Keep it untouched and
+// prefer readable IndexedDB notes instead of replacing them with a blank note.
+function legacySnapshot(): NoteEntry[] | null {
+    const raw = localStorage.getItem(NOTES_STORAGE_KEY);
+    if (raw === null) return null;
+    try { return normalizeStoredNotes(JSON.parse(raw), true); }
+    catch { return null; }
 }
 
 function formatNoteDate(timestamp: number): string {
@@ -121,9 +141,9 @@ export default function NotesView() {
         const hydrate = async () => {
             let loaded: NoteEntry[];
             try {
-                const hasLegacyCopy = localStorage.getItem(NOTES_STORAGE_KEY) !== null;
-                if (hasLegacyCopy) {
-                    loaded = loadLegacyNotes();
+                const backup = legacySnapshot();
+                if (backup) {
+                    loaded = backup;
                     await saveWorkspaceNotes(loaded);
                     try { localStorage.removeItem(NOTES_STORAGE_KEY); } catch { /* IndexedDB has the copy. */ }
                 } else {

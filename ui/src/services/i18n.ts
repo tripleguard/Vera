@@ -33,9 +33,6 @@ export function tr(ru: string, en?: string): string {
 export function fmt(ru: string, values: readonly unknown[], en?: string): string {
     return tr(ru, en).replace(/\{(\d+)\}/g, (_match, n: string) => String(values[Number(n)] ?? ''));
 }
-export function localLabel<T>(value: T): T {
-    return (typeof value === 'string' ? tr(value) : value) as T;
-}
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
 export function useVeraLocale() {
     useSyncExternalStore(subscribe, () => revision, () => 0);

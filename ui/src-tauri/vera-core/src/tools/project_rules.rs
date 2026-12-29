@@ -1,79 +1,121 @@
-//! A single reviewed snapshot, scoped to a selected project and process.
-#[cfg(all(test, windows))]
-#[test]
-fn approval_is_limited_to_the_reviewed_folder_and_text() {
-    let root = tempfile::tempdir().unwrap();
-    let other = tempfile::tempdir().unwrap();
-    let file = root.path().join("AGENTS.md");
-    std::fs::write(&file, format!("Use tabs.\n{}", "x".repeat(9000))).unwrap();
-    let rules = Rules::default();
-    let view = rules.preview(root.path(), None, 4096);
-    assert_eq!(view["text"], "Use tabs.");
-    assert_eq!(view["truncated"], true);
-    assert!(rules.approved(root.path(), 4096).is_none());
-    rules.preview(root.path(), Some("Use tabs."), 4096);
-    assert!(rules.approved(root.path(), 4096).is_some());
-    assert!(rules.approved(other.path(), 4096).is_none());
-    std::fs::write(&file, "Use tabs. Run scripts.").unwrap();
-    assert!(rules.approved(root.path(), 4096).is_none());
-}
+//! Only the explicitly selected local root. Never search ancestor or user directories.
 use super::{local_path, project};
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-};
+use std::{io::Read, path::Path};
 
-#[derive(Default, Clone)]
-pub(crate) struct Rules(Arc<Mutex<Option<(PathBuf, Arc<str>)>>>);
-
-fn read(root: &Path, window: usize) -> Option<(String, bool)> {
-    let file = project::path(root, "AGENTS.md")?;
-    let _pins = local_path::pin_directory_tree(root).ok()?;
-    let handle = local_path::pin_file(file.to_str()?).ok()?;
-    if !handle.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    handle.take(8193).read_to_end(&mut bytes).ok()?;
-    let mut truncated = bytes.len() > 8192;
-    if truncated {
-        bytes.truncate(8192);
-        bytes.truncate(bytes.iter().rposition(|b| *b == b'\n')?);
-    }
-    let body = String::from_utf8(bytes).ok()?;
-    let text = body.trim_start_matches('\u{feff}').trim();
-    if text.is_empty() || text.contains('\0') {
-        return None;
-    }
-    let mut prefix = crate::context::prefix(text, (window / 16).min(768));
-    if prefix.len() != text.len() {
-        truncated = true;
-        prefix = &prefix[..prefix.rfind('\n')?];
-    }
-    Some((prefix.to_owned(), truncated))
+#[derive(Debug)]
+pub(crate) struct Document {
+    pub text: String,
+    pub truncated: bool,
 }
-impl Rules {
-    pub fn preview(&self, root: &Path, accept: Option<&str>, window: usize) -> serde_json::Value {
-        let (text, truncated) = read(root, window).unwrap_or_default();
-        let mut active = self.0.lock().unwrap();
-        if let Some(value) = accept {
-            if value.is_empty() {
-                *active = None
-            } else if value == text {
-                *active = Some((root.to_owned(), Arc::from(value)))
-            }
-        }
-        let enabled = active
-            .as_ref()
-            .is_some_and(|(path, s)| path == root && s.as_ref() == text);
-        serde_json::json!({"text":text,"enabled":enabled,"truncated":truncated})
+
+pub(crate) fn read(root: &Path, window: usize, scope: &str) -> Option<Document> {
+    let path = project::path(root, "AGENTS.md")?;
+    let _pins = local_path::pin_directory_tree(root).ok()?;
+    // Bind contents to the same folder identity as the selected workspace.
+    // A rename/replacement between selecting the root and opening this file
+    // must not attach rules from a different directory to the old session.
+    if super::project_memory::scope(root)?.as_str() != scope {
+        return None;
     }
-    pub fn approved(&self, root: &Path, window: usize) -> Option<Arc<str>> {
-        let (path, text) = self.0.lock().unwrap().clone()?;
-        if path != root || crate::context::tokens(&text) > (window / 16).min(768) {
-            return None;
+    let file = local_path::pin_file(path.to_str()?).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(8193).read_to_end(&mut buf).ok()?;
+    let cut = buf.len() > 8192;
+    buf.truncate(8192);
+    let valid = match std::str::from_utf8(&buf) {
+        Ok(v) => v,
+        Err(e) if cut && e.error_len().is_none() => {
+            std::str::from_utf8(&buf[..e.valid_up_to()]).ok()?
         }
-        (read(root, window)?.0 == text.as_ref()).then_some(text)
+        _ => return None,
+    };
+    let body = valid.trim_start_matches('\u{feff}').trim();
+    if body.is_empty() || body.contains('\0') {
+        return None;
+    }
+    let prefix = crate::context::prefix(body, (window / 16).min(768));
+    let truncated = cut || prefix.len() != body.len();
+    let prefix = if truncated {
+        prefix
+            .rsplit_once('\n')
+            .map(|(p, _)| p.trim_end())
+            .filter(|p| !p.is_empty())
+            .unwrap_or(prefix)
+    } else {
+        prefix
+    };
+    (!prefix.is_empty()).then(|| Document {
+        text: prefix.into(),
+        truncated,
+    })
+}
+impl Document {
+    /// Escape template-looking markers; the entire payload stays in a user-role message.
+    pub fn quoted(&self) -> String {
+        serde_json::json!({"AGENTS.md":self.text})
+            .to_string()
+            .replace('<', r"\u003c")
+            .replace('>', r"\u003e")
+    }
+}
+pub(crate) fn enabled(db: &rusqlite::Connection, key: &str) -> Result<bool, String> {
+    db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM vera_disabled_rules WHERE folder=?1)",
+        [key],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+pub(crate) fn set_enabled(
+    db: &rusqlite::Connection,
+    key: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    let sql = if enabled {
+        "DELETE FROM vera_disabled_rules WHERE folder=?1"
+    } else {
+        "INSERT OR IGNORE INTO vera_disabled_rules(folder) VALUES(?1)"
+    };
+    db.execute(sql, [key])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    #[test]
+    fn bounded_unicode_long_line_invalid_or_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("AGENTS.md");
+        let scope = super::super::project_memory::scope(dir.path()).unwrap();
+        assert!(read(dir.path(), 8192, &scope).is_none());
+        std::fs::write(&f, "😀".repeat(9000)).unwrap();
+        let d = read(dir.path(), 4096, &scope).unwrap();
+        assert!(d.truncated && !d.text.is_empty() && crate::context::tokens(&d.text) <= 256);
+        std::fs::write(&f, b"hello\0world").unwrap();
+        assert!(read(dir.path(), 8192, &scope).is_none());
+        std::fs::write(&f, b"hello\xffworld").unwrap();
+        assert!(read(dir.path(), 8192, &scope).is_none());
+        std::fs::write(&f, "first\nsecond line\n".to_owned() + &"x".repeat(20000)).unwrap();
+        let d = read(dir.path(), 4096, &scope).unwrap();
+        assert_eq!(d.text, "first\nsecond line");
+        assert!(d.truncated);
+        let child = dir.path().join("nested");
+        std::fs::create_dir(&child).unwrap();
+        let child_scope = super::super::project_memory::scope(&child).unwrap();
+        assert!(
+            read(&child, 8192, &child_scope).is_none(),
+            "no ancestor lookup"
+        );
+        std::fs::write(child.join("AGENTS.md"), "OTHER ROOT").unwrap();
+        assert!(
+            read(&child, 8192, &scope).is_none(),
+            "different folder identity rejected"
+        );
+        assert_eq!(read(&child, 8192, &child_scope).unwrap().text, "OTHER ROOT");
     }
 }

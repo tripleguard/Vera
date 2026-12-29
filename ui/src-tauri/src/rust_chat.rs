@@ -1125,6 +1125,7 @@ pub fn agent_watch(
         let mut held = None;
         loop {
             match events.recv().await {
+                Ok(Event::VoicePartial { owner, .. }) if owner != id => continue,
                 Ok(event) => {
                     if deliver_chat_event(&mut held, &output, event).is_err() {
                         break;

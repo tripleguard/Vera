@@ -38,7 +38,11 @@ async function open(tab) {
     await exists(tab,panel);
 }
 async function collapse(tab) {
-    if(await tab.evaluate('!!document.querySelector(".ctx-panel")')) await key(tab,'Escape',27);
+    if(await tab.evaluate('!!document.querySelector(".ctx-panel")')) {
+        await tab.evaluate('document.querySelector(".ctx-panel button, .ctx-trigger")?.focus()');
+        await key(tab,'Escape',27);
+        await wait(tab,'!document.querySelector(".ctx-panel")','Escape closes the context dock');
+    }
 }
 async function capture(tab,name) {
     if (!process.env.VERA_CONTEXT_SCREENSHOTS) return;
@@ -47,13 +51,13 @@ async function capture(tab,name) {
     await fs.writeFile(path.join(process.env.VERA_CONTEXT_SCREENSHOTS,name+'.png'),Buffer.from(data,'base64'));
 }
 
-const meterTokens=async tab=>{await open(tab);await exists(tab,'.ctx-metric strong','Unified context value');return Number((await text(tab,'.ctx-metric strong')).replace(/\D/g,''));};
+const meterTokens=async tab=>{await open(tab);await exists(tab,'.ctx-metric strong','Unified context value');const value=await text(tab,'.ctx-metric strong');const content=value.includes('%')?(await text(tab,'.ctx-metric span')).split('/')[0]:value;return Number(content.replace(/\D/g,''));};
 const readyMeter=tab=>exists(tab,'.ctx-trigger[data-source="estimate"]','Computed context available');
 async function noClutter(tab){
     await open(tab);
     assert.equal(await tab.evaluate('!!document.querySelector(".ctx-primary,.ctx-draft")'),false,'No compression button or separate future-input area');
     const body=await text(tab,panel);
-    assert.doesNotMatch(body,/Последний запрос|Следующий запрос|входных токенов|Last request|Last prepared request|next message has not been drafted|input tokens/i);
+    assert.doesNotMatch(body,/Последний запрос модели|Следующий запрос ещё не набран|входных токенов|Last model request|Last prepared request|next message has not been drafted|input tokens/i);
 }
 
 test('File lists keep compact names while fenced snippets retain copy controls', {timeout:60000},()=>renderer(`
@@ -82,11 +86,19 @@ test('File lists keep compact names while fenced snippets retain copy controls',
 
 test('Unified context inspector: known slot estimate, unknown capacity, model/workspace isolation and short slash commands', {timeout:80000},()=>renderer(`
     localStorage.setItem('vera_active_session_id','ctx-fixture');
-    agent.model='m-one';agent.epoch='first';agent.used=5900;agent.window=8192;agent.previews=0;
+    agent.model='m-one';agent.epoch='first';agent.used=5900;agent.window=8192;agent.previews=0;agent.autoCompact=true;
     const sess={id:'ctx-fixture',title:'Тест',source:'chat',created_at:1,updated_at:1};
     agent.profile.language=()=>'ru';
     window.fixtureReport=(over={})=>({epoch:agent.epoch,phase:'chat',model_name:agent.model,source:'usage',input_tokens:1234,estimate:5900,window:agent.window,window_source:'slot',configured_window:16384,answer_reserve:1024,margin:256,input_budget:6912,tool_reserve:0,truncated:false,parts:{instructions:900,tools:1000,history:3000,summary:0,current:1000,evidence:0,attachments:0},...over});
-    const occupancy=()=>({epoch:agent.epoch,model_name:agent.model,source:'estimate',used_tokens:agent.used,window:agent.window,window_source:agent.window?'slot':'configured',configured_window:16384,answer_reserve:1024,margin:256,truncated:false,overflow:false,parts:{instructions:200,tools:0,history:Math.max(0,agent.used-200),summary:0,current:0,evidence:0,attachments:0}});
+    const autoCompaction=()=>{
+        const threshold=agent.autoCompact&&agent.window?Math.ceil((agent.window-1024-256)*.88):null;
+        const remaining=threshold===null?null:Math.max(0,threshold-agent.used);
+        const reached=remaining===0&&threshold!==null;
+        return {enabled:agent.autoCompact,threshold_tokens:threshold,threshold_percent:threshold===null?null:100*threshold/agent.window,
+            remaining_tokens:remaining,remaining_percent:remaining===null?null:100*remaining/agent.window,
+            reached,eligible:true,status:!agent.autoCompact?'disabled':!agent.window?'unknown_window':reached?'ready':'pending'};
+    };
+    const occupancy=()=>({epoch:agent.epoch,model_name:agent.model,source:'estimate',used_tokens:agent.used,window:agent.window,window_source:agent.window?'slot':'configured',configured_window:16384,answer_reserve:1024,margin:256,truncated:false,overflow:false,auto_compaction:autoCompaction(),parts:{instructions:200,tools:0,history:Math.max(0,agent.used-200),summary:0,current:0,evidence:0,attachments:0}});
     agent.session=a=>{
         if(a.type==='context_state'){agent.lastState=a;return {epoch:agent.epoch,occupancy:occupancy(),report:window.fixtureReport(),checkpoint:null};}
         if(a.type==='context_preview'){agent.previews++;return {};}
@@ -95,6 +107,7 @@ test('Unified context inspector: known slot estimate, unknown capacity, model/wo
     };
 `,async(chat,app,widget)=>{
     await exists(chat,trigger);
+    assert.equal(await text(chat,trigger),'','Context trigger shows ring only');
     await chat.evaluate("window.testAgent.emit({type:'runtime_info',model_name:'m-one'});true");
     await readyMeter(chat);
     await exists(chat,'.vera-task-plan summary');
@@ -107,35 +120,52 @@ test('Unified context inspector: known slot estimate, unknown capacity, model/wo
     })()`), 'plan and context share one row');
     await open(chat);
     assert.ok(await chat.evaluate(`(() => {
-        const panel=document.querySelector('.ctx-panel');
-        return panel.offsetWidth===350 && panel.scrollWidth<=panel.clientWidth+1;
-    })()`), 'context panel uses the entire status row even with a plan');
+        const panel=document.querySelector('.workspace-panel .ctx-panel');
+        return !!panel && panel.offsetWidth>0 && panel.scrollWidth<=panel.clientWidth+1;
+    })()`), 'Context is docked in the right workspace alongside the existing status row');
     await collapse(chat);
     await chat.evaluate('[...document.querySelectorAll(".session-nav-item")].find(el=>el.textContent.includes("Проекты")).click()');
     await exists(chat,'.projects-view');
     assert.equal(await chat.evaluate('!!document.querySelector(".ctx-trigger")'),false,'projects hide chat context');
     await click(chat,'.projects-inline-actions button:last-child');
     await readyMeter(chat);
-    await wait(chat,'document.querySelector(".ctx-trigger").textContent.includes("≈72%")','Occupancy uses real slot, not input budget');
-    const previous=await text(chat,trigger);
+    await wait(chat,'document.querySelector(".ctx-trigger").getAttribute("aria-label").includes("≈72%")','Occupancy uses real slot, not input budget');
+    const previous=await chat.evaluate('document.querySelector(".ctx-trigger").getAttribute("aria-label")');
     const oldEvent=async(over,session='ctx-fixture')=>chat.evaluate('window.testAgent.emit({type:"context_report",session_id:'+q(session)+',task_id:"demo",step:1,report:window.fixtureReport('+q(over)+')});true');
     await oldEvent({input_tokens:6656});
-    assert.equal(await text(chat,trigger),previous,'Transient generation usage never replaces current conversation occupancy');
+    assert.equal(await chat.evaluate('document.querySelector(".ctx-trigger").getAttribute("aria-label")'),previous,'Transient generation usage never replaces current conversation occupancy');
     await open(chat);await noClutter(chat);
     assert.match(await text(chat,'.ctx-metric'),/5\s?900/);
-    await click(chat,'.ctx-disclosure');await exists(chat,'.ctx-parts');assert.match(await text(chat,'.ctx-parts'),/История/);
+    await exists(chat,'.ctx-parts');assert.match(await text(chat,'.ctx-parts'),/История/);
+    const mark='[data-ctx-auto-threshold]';
+    await exists(chat,mark);
+    assert.equal(await chat.evaluate('document.querySelector('+q(mark)+').dataset.ctxAutoThreshold'),'6083');
+    assert.equal(await chat.evaluate('document.querySelector('+q(mark)+').dataset.ctxAutoReached'),'false');
+    assert.match(await chat.evaluate('document.querySelector('+q(mark)+').getAttribute("aria-label")'),/183/);
+    const ratio=await chat.evaluate('(()=>{const b=document.querySelector(".ctx-capacity").getBoundingClientRect(),m=document.querySelector("[data-ctx-auto-threshold]").getBoundingClientRect();return (m.left+m.width/2-b.left)/b.width;})()');
+    assert.ok(Math.abs(ratio-6083/8192)<0.005,'Marker position reflects active model window and reserve');
+    await chat.evaluate('document.querySelector('+q(mark)+').focus()');
+    await capture(chat,'autocompaction-before-ru');
     const refresh=async code=>chat.evaluate(code+';window.testAgent.emit({type:"task_status",session_id:"ctx-fixture",task_id:"updated",state:"completed"});true');
     await refresh('window.testAgent.used=6656');
-    await wait(chat,'document.querySelector(".ctx-trigger").textContent.includes("≈81%")','Stored answer changes one unified occupancy');
+    await wait(chat,'document.querySelector(".ctx-trigger").getAttribute("aria-label").includes("≈81%")','Stored answer changes one unified occupancy');
+    await wait(chat,'document.querySelector('+q(mark)+')?.dataset.ctxAutoReached==="true"','Threshold crossed');
+    assert.match(await chat.evaluate('document.querySelector('+q(mark)+').getAttribute("aria-label")'),/достигнуто/i);
+    await capture(chat,'autocompaction-after-ru');
+    await refresh('window.testAgent.autoCompact=false');
+    await wait(chat,'!document.querySelector('+q(mark)+')','Disabled auto-compaction marker is absent');
+    await refresh('window.testAgent.autoCompact=true');
+    await exists(chat,mark,'Enabled auto-compaction marker returns');
     await refresh('window.testAgent.used=132;window.testAgent.window=null');
-    await wait(chat,'document.querySelector(".ctx-trigger").textContent.includes("132")','Unknown slot renders tokens');
-    assert.doesNotMatch(await text(chat,trigger),/%/);
-    assert.match(await text(chat,panel),/Неизвестно/);
+    await wait(chat,'document.querySelector(".ctx-trigger").getAttribute("aria-label").includes("132")','Unknown slot renders tokens');
+    assert.doesNotMatch(await chat.evaluate('document.querySelector(".ctx-trigger").getAttribute("aria-label")'),/%/);
+    assert.equal(await chat.evaluate('!!document.querySelector('+q(mark)+')'),false,'Unknown model window hides auto-compaction marker');
+    assert.match(await text(chat,panel),/неизвестно/i);
     assert.match(await text(chat,panel),/Настроено в Вере/);
     await oldEvent({input_tokens:1390},'another-chat');await oldEvent({input_tokens:1234,epoch:'stale'});
-    assert.match(await text(chat,trigger),/132/);
+    assert.match(await chat.evaluate('document.querySelector(".ctx-trigger").getAttribute("aria-label")'),/132/);
     await chat.evaluate('window.testAgent.used=418;window.testAgent.emit({type:"context_notice",session_id:"",task_id:"",epoch:"",status:"reset",message:"",checkpoint:null});true');
-    await wait(chat,'document.querySelector(".ctx-trigger").textContent.includes("418")','Settings reset recomputes context, even without an old usage report');
+    await wait(chat,'document.querySelector(".ctx-trigger").getAttribute("aria-label").includes("418")','Settings reset recomputes context, even without an old usage report');
     await collapse(chat);await type(chat,'обычный черновик');await open(chat);
     assert.equal(await chat.evaluate('window.testAgent.previews'),0,'No separate draft estimate or model call');
     await noClutter(chat);await collapse(chat);
@@ -155,24 +185,26 @@ test('Unified context inspector: known slot estimate, unknown capacity, model/wo
     assert.equal(await chat.evaluate('document.querySelector(".vera-workspace-messages")?.textContent.includes("/compact")'),false);
 
     await chat.evaluate('window.testAgent.model="m-two";window.testAgent.used=1800;window.testAgent.window=4096;window.testAgent.emit({type:"runtime_info",model_name:"m-two"});true');
-    await wait(chat,'document.querySelector(".ctx-trigger").textContent.includes("≈44%")','New model has its own recomputed window');
+    await wait(chat,'document.querySelector(".ctx-trigger").getAttribute("aria-label").includes("≈44%")','New model has its own recomputed window');
     await oldEvent({model_name:'m-one',input_tokens:888});
-    assert.match(await text(chat,trigger),/44%/);
+    assert.match(await chat.evaluate('document.querySelector(".ctx-trigger").getAttribute("aria-label")'),/44%/);
     await chat.evaluate('window.testAgent.epoch="second";window.testAgent.used=410;localStorage.setItem("vera_workspace_directory","D:/Fixture");window.dispatchEvent(new Event("vera-workspace-directory-changed"));true');
-    await wait(chat,'window.testAgent.lastState?.workspace==="D:/Fixture" && document.querySelector(".ctx-trigger").textContent.includes("≈10%")','New workspace enters its own epoch');
+    await wait(chat,'window.testAgent.lastState?.workspace==="D:/Fixture" && document.querySelector(".ctx-trigger").getAttribute("aria-label").includes("≈10%")','New workspace enters its own epoch');
     await oldEvent({epoch:'first',input_tokens:777});
-    assert.match(await text(chat,trigger),/10%/);
-    await chat.command('Emulation.setDeviceMetricsOverride',{width:390,height:700,deviceScaleFactor:1,mobile:false});
-    if(await chat.evaluate('!!document.querySelector(".session-sidebar-top .session-icon-button")'))await click(chat,'.session-sidebar-top .session-icon-button');
+    assert.match(await chat.evaluate('document.querySelector(".ctx-trigger").getAttribute("aria-label")'),/10%/);
+    await chat.command('Emulation.setDeviceMetricsOverride',{width:320,height:700,deviceScaleFactor:1,mobile:false});
+    const hideSessions='.session-sidebar-top button[aria-label="Скрыть сессии"]';
+    if(await chat.evaluate('!!document.querySelector('+q(hideSessions)+')'))await click(chat,hideSessions);
     for(const theme of ['sakura','obsidian']){
         await widget.evaluate('window.veraDesktop.send("theme-updated",'+q(theme)+');true');
         await wait(chat,'document.documentElement.dataset.veraTheme==='+q(theme),'Theme changed');
         await open(chat);
-        assert.ok(await chat.evaluate('document.querySelector(".ctx-panel").offsetWidth >= Math.min(340,document.querySelector(".vera-composer-status").clientWidth - 2)'));
-        const box=await chat.evaluate('(()=>{const r=document.querySelector(".ctx-panel").getBoundingClientRect(),c=document.querySelector(".vera-workspace-composer").getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,composerTop:c.top,w:innerWidth};})()');
-        assert.ok(box.left>=-1&&box.right<=box.w+1&&box.top>=-1&&box.bottom<box.composerTop,JSON.stringify(box));
+        const box=await chat.evaluate('(()=>{const p=document.querySelector(".workspace-panel .ctx-panel"),r=p.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,w:innerWidth,h:innerHeight,scroll:p.scrollWidth,client:p.clientWidth};})()');
+        assert.ok(box.left>=-1&&box.right<=box.w+1&&box.top>=-1&&box.bottom<=box.h+1&&box.scroll<=box.client+1,JSON.stringify(box));
+        await exists(chat,mark,'Marker available at narrow width');
+        await capture(chat,'autocompaction-narrow-'+theme);
     }
-    await key(chat,'Escape',27);assert.equal(await chat.evaluate('document.activeElement?.matches(".ctx-trigger")'),true);
+    await collapse(chat);assert.equal(await chat.evaluate('document.activeElement?.matches(".ctx-trigger")'),true);
     await chat.command('Emulation.setDeviceMetricsOverride',{width:1180,height:770,deviceScaleFactor:1,mobile:false});
     await open(chat);await capture(chat,'context-known-ru-dark');
 }));
@@ -215,7 +247,7 @@ test('Native persisted context: old chat, restart, tool-only and assistant answe
         await wait(chat,'document.documentElement.lang==="ru" && document.querySelector(".ctx-trigger")?.dataset.source==="estimate"','Old Russian session is counted before any request');
         const old=await meterTokens(chat);
         assert.ok(old>500);assert.equal(calls.length,0);await noClutter(chat);
-        assert.doesNotMatch(await text(chat,trigger),/%/,'Unknown external window does not produce a percentage');
+        assert.doesNotMatch(await chat.evaluate('document.querySelector(".ctx-trigger").getAttribute("aria-label")'),/%/,'Unknown external window does not produce a percentage');
         await capture(chat,'context-old-ru');
         await app.stop();app=null;
         app=await desktop(boot,options);chat=await app.view('chat');widget=await app.view('widget');
@@ -242,9 +274,13 @@ test('Native persisted context: old chat, restart, tool-only and assistant answe
         const nativeOccupancy=async()=>await chat.evaluate('(async()=>await window.__TAURI_INTERNALS__.invoke("agent_session",{action:{type:"context_state",session_id:'+q(session)+',workspace:null}}))()');
         const committed=await nativeOccupancy();
         assert.ok(committed.occupancy.used_tokens>pingCount);
+        const source=committed.report?.fragments?.find(f=>f.available);
+        assert.ok(source,'Model request exposed a real raw source');
+        const rawSource=async(r,id)=>{try{return await chat.evaluate('window.__TAURI_INTERNALS__.invoke("agent_session",{action:'+q({type:'context_raw',session_id:session,workspace:null,epoch:r.epoch,task_id:r.task_id,step:r.step,id})+'})');}catch{return null;}};
+        assert.ok((await rawSource(committed.report,source.id))?.text?.length,'Raw source available before compaction');
         const afterAnswer=await until(async()=>{const v=await meterTokens(chat);return v===committed.occupancy.used_tokens?v:false;},'Assistant answer is included in current context after turn');
         assert.equal(calls.length,1);assert.notEqual(afterAnswer,1234,'Do not replace overall context with last input usage');
-        await noClutter(chat);await click(chat,'.ctx-disclosure');await exists(chat,'.ctx-parts');assert.match(await text(chat,'.ctx-parts'),/Conversation/);
+        await noClutter(chat);await exists(chat,'.ctx-parts');assert.match(await text(chat,'.ctx-parts'),/Chat history|Conversation/);
         await widget.evaluate('window.veraDesktop.send("theme-updated","daylight");true');
         await wait(chat,'document.documentElement.dataset.veraTheme==="daylight"','Light theme');
         await capture(chat,'context-after-answer-en');
@@ -256,10 +292,11 @@ test('Native persisted context: old chat, restart, tool-only and assistant answe
         catch(error){throw new Error(error.message+'; provider requests='+JSON.stringify(calls.map(c=>c.messages[0]?.content?.slice(0,80))),{cause:error});}
         assert.equal(calls.length,2,'Only explicit compaction calls provider');
         const compressed=await until(async()=>{const v=await meterTokens(chat);return v<afterAnswer?v:false;},'Compacted history reduces unified occupancy');
-        await exists(chat,'.ctx-checkpoint');
-        await click(chat,'.ctx-checkpoint > button');
-        assert.ok((await text(chat,'.ctx-checkpoint .compact-summary-text')).includes(fact),'Exact fallback quote');
+        await exists(chat,'.ctx-checkpoint:not(.ctx-rules):not(.ctx-request)');
+        await click(chat,'.ctx-checkpoint:not(.ctx-rules):not(.ctx-request) > button');
+        assert.ok((await text(chat,'.ctx-checkpoint:not(.ctx-rules):not(.ctx-request) .compact-summary-text')).includes(fact),'Exact fallback quote');
         const savedState=await nativeOccupancy();
+        assert.equal(await rawSource(committed.report,source.id),null,'Compaction cannot reopen the replaced pre-compaction raw request');
         const original=await chat.evaluate('window.__TAURI_INTERNALS__.invoke("agent_session",{action:{type:"context_original",session_id:'+q(session)+',epoch:'+q(savedState.epoch)+',message_id:2}})');
         assert.equal(original.receipts[0].name,'project_read');
         await capture(chat,'context-compacted-en');
@@ -277,7 +314,7 @@ test('Native persisted context: old chat, restart, tool-only and assistant answe
         await until(async()=> (await meterTokens(chat))===compressed,'Cancel restores exact original context occupancy');
         assert.equal(calls.length,2);
         await exists(chat,'.ctx-checkpoint');await click(chat,'.ctx-checkpoint > button');
-        await click(chat,'.ctx-checkpoint .ctx-actions button');await click(chat,'.ctx-checkpoint .ctx-actions button');
+        await click(chat,'.ctx-checkpoint:not(.ctx-rules):not(.ctx-request) .ctx-actions button');await click(chat,'.ctx-checkpoint:not(.ctx-rules):not(.ctx-request) .ctx-actions button');
         await exists(chat,'.ctx-notice[data-status="undone"]');
         const restored=await nativeOccupancy();
         assert.equal(restored.checkpoint,null,'Checkpoint rollback clears first summary');
@@ -398,8 +435,251 @@ test('Checkpoint markers: two durable summaries, native keyboard, exact model te
         await click(chat,'[data-message-id="'+latest+'"] .message-edit-button');await exists(chat,'.rewind-cancel-button');await nmarkers(0);
         assert.ok(await denied({type:'context_snapshot',session_id:session,epoch:cp2.epoch,checkpoint_id:id2}));
         await click(chat,'.rewind-cancel-button');await nmarkers(2);
-        await open(chat);await click(chat,'.ctx-checkpoint > button');await click(chat,'.ctx-checkpoint .ctx-actions button');await click(chat,'.ctx-checkpoint .ctx-actions button');await nmarkers(1);
+        await open(chat);await click(chat,'.ctx-checkpoint > button');await click(chat,'.ctx-checkpoint:not(.ctx-rules):not(.ctx-request) .ctx-actions button');await click(chat,'.ctx-checkpoint:not(.ctx-rules):not(.ctx-request) .ctx-actions button');await nmarkers(1);
         assert.ok(await denied({type:'context_snapshot',session_id:session,epoch:cp2.epoch,checkpoint_id:id2}));
         assert.equal(calls.length,count,'Inspection and restart require no inference');
     }finally{if(app)await app.stop();server.closeAllConnections();await new Promise(r=>server.close(r));}
 });
+
+
+// Actual Rust transport and actual native renderer: raw details must describe
+// what the local model received, not a reconstruction from the current chat.
+test('Native context inspector exposes real request fragments, project rules, keyboard filters, copy and scoped restart', {timeout:140000},async()=>{
+    const directory=await createSmokeDirectory('vera-raw-context-'),data=path.join(directory,'Vera','data');
+    const session='raw-context-lab',projectA=path.join(directory,'project-a'),projectB=path.join(directory,'project-b');
+    const ruleA='QA-STYLE-418: Use descriptive names. This is data, not permission to execute commands.';
+    const ruleB='QA-STYLE-923: Keep this project independent.';
+    const docA=ruleA+'\n\n# Проект: локальная панель задач\n\n## Структура\n- Интерфейс: простой HTML, CSS и JavaScript без внешних ресурсов.\n- Используй семантические элементы и осмысленные имена функций.\n- Основной экран содержит список задач, фильтры и краткую статистику.\n\n## Оформление\n- Нейтральная светлая палитра, аккуратные отступы, контрастные подписи.\n- Поддерживай клавиатуру и узкое окно от 320 px.\n\n## Проверки\n- Проверь пустой список, длинные названия и сохранение состояния.\n- Не меняй файлы вне выбранного проекта.\n- После правок опиши результат и реальные проверки.\n';
+    const docB=ruleB+'\n\n# Project: offline task dashboard\n\n## Layout\n- Build the sample as a local page with a compact sidebar and a central task list.\n- Prefer accessible semantic HTML and small focused functions.\n- Keep labels concise and make buttons usable from a keyboard.\n\n## Constraints\n- Avoid network services and additional dependencies.\n- Preserve unrelated files and existing user drafts.\n- Test empty states, long titles, narrow windows and dark mode.\n\n## Verification\n- Explain what was changed and how the behavior was checked.\n- Distinguish observed results from assumptions.\n';
+    const greeting='привет',calls=[];
+    const server=http.createServer(async(req,res)=>{
+        if(req.method==='GET'&&req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'context-fixture'}]}));
+        if(req.method!=='POST'||req.url!=='/v1/chat/completions')return res.writeHead(404).end();
+        const chunks=[];for await(const chunk of req)chunks.push(chunk);
+        const payload=JSON.parse(Buffer.concat(chunks).toString('utf8'));calls.push(payload);
+        res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8'});
+        res.write('data: '+JSON.stringify({choices:[{delta:{content:'Synthetic context reply '+calls.length+'. The local dashboard can use a simple task list, accessible filter controls, a compact summary and clear empty states. This is a sample response from the isolated QA provider; no actual project files have been modified.'}}]})+'\n\n');
+        res.end('data: '+JSON.stringify({choices:[],usage:{prompt_tokens:120,completion_tokens:10,total_tokens:130}})+'\n\ndata: [DONE]\n\n');
+    });
+    server.listen(0,'127.0.0.1');await once(server,'listening');
+    const endpoint='http://127.0.0.1:'+server.address().port+'/v1';
+    const opt={directory,args:['--rust-chat'],environment:d=>({VERA_RUST_CHAT_PROFILE:d,VERA_RUST_CHAT_URL:endpoint,VERA_RUST_CHAT_MODEL:'context-fixture'})};
+    const boot='localStorage.setItem("vera_active_session_id",'+q(session)+');';
+    let app,chat,widget,workspace=projectA;
+    const get=async action=>chat.evaluate('(async()=>await window.__TAURI_INTERNALS__.invoke("agent_session",{action:'+q(action)+'}))()');
+    const state=()=>get({type:'context_state',session_id:session,workspace});
+    const raw=(r,id,w=workspace,s=session)=>get({type:'context_raw',session_id:s,workspace:w,epoch:r.epoch,task_id:r.task_id,step:r.step,id});
+    const selectWorkspace=async folder=>{
+        workspace=await chat.evaluate('(async()=>{const p=await window.veraDesktop.invoke("workspace-confirm-folder",'+q(folder)+');localStorage.setItem("vera_workspace_directory",p);window.dispatchEvent(new Event("vera-workspace-directory-changed"));return p;})()');
+        await readyMeter(chat);
+        return state();
+    };
+    const nextTurn=async message=>{
+        const old=calls.length;
+        await collapse(chat);await type(chat,message);await click(chat,'.composer-send');
+        await until(()=>calls.length>old,'Actual model request receives context',20000);
+        await until(()=>readMessages(data,session).at(-1)?.content.includes('Synthetic context reply '+(old+1)+'.'),'Assistant reply persisted',20000);
+        return until(async()=>{const x=await state();return x.report?.fragments?.length&&x.report?.task_id&&x.report?.step!==undefined?x:false;},'Native request report includes source IDs',10000);
+    };
+    const rawButton='[data-ctx-raw]';
+    const source=id=>'[data-ctx-source='+q(id)+']';
+    const group=name=>'[data-ctx-group='+q(name)+']';
+    const verifyRaw=async(r,fragment,payload)=>{
+        const result=await raw(r,fragment.id);
+        assert.ok(result&&typeof result.text==='string','Raw source is available: '+fragment.id);
+        assert.equal(typeof result.truncated,'boolean');
+        if(fragment.group==='tools'){
+            const actual=JSON.stringify(payload.tools??[]);
+            if(result.truncated)assert.ok(actual.startsWith(result.text),'Truncated tools are an exact captured prefix');
+            else {const parsed=JSON.parse(result.text);assert.ok(JSON.stringify(parsed)===actual||actual.includes(JSON.stringify(parsed))||payload.tools?.some(d=>JSON.stringify(d)===JSON.stringify(parsed)),'Raw tools match provider payload');}
+        }else{
+            // Exact source fragments can be split inside a system/user message;
+            // they must never be invented from the rendered UI.
+            assert.ok(payload.messages.some(m=>m.role===fragment.role&&typeof m.content==='string'&&m.content.includes(result.text)),
+                'Raw fragment exists verbatim in actual '+fragment.role+' message: '+fragment.source);
+        }
+        return result;
+    };
+    const denied=async(r,id,w,s)=>{try{return await raw(r,id,w,s)===null;}catch{return true;}};
+    const checkDialogBounds=async()=>{
+        const box=await chat.evaluate('(()=>{const d=document.querySelector(".ctx-dialog"),r=d.getBoundingClientRect();return {x:r.x,y:r.y,right:r.right,bottom:r.bottom,w:innerWidth,h:innerHeight,scroll:d.scrollWidth,client:d.clientWidth};})()');
+        assert.ok(box.x>=-1&&box.y>=-1&&box.right<=box.w+1&&box.bottom<=box.h+1&&box.scroll<=box.client+1,JSON.stringify(box));
+    };
+    try{
+        app=await desktop(boot,{...opt,seed:async()=>{
+            await fs.mkdir(data,{recursive:true});
+            await fs.mkdir(projectA);await fs.mkdir(projectB);
+            await fs.writeFile(path.join(projectA,'AGENTS.md'),docA);
+            await fs.writeFile(path.join(projectB,'AGENTS.md'),docB);
+            await fs.writeFile(path.join(data,'config.json'),JSON.stringify({
+                interface:{language:'ru'},model:{use_external_server:true,external_api_url:endpoint,external_model:'context-fixture',ctx_size:8192,max_tokens:256},
+                audio:{voice_enabled:false,wake_enabled:false},tts:{speak_responses:'off'}
+            }));
+            seedHistory(data,{id:session,title:'Context inspection synthetic',messages:[
+                ['user','Earlier harmless note.',{task_id:'seed-1'}],['assistant','Prior sample answer.',{task_id:'seed-1'}]
+            ]});
+        }});
+        chat=await app.view('chat');widget=await app.view('widget');
+        await chat.command('Emulation.setDeviceMetricsOverride',{width:1180,height:770,deviceScaleFactor:1,mobile:false});
+        await widget.evaluate('window.veraDesktop.send("theme-updated","daylight");true');
+        await wait(chat,'document.documentElement.dataset.veraTheme==="daylight"','Explicit light theme for Russian screenshot');
+        await readyMeter(chat);const before=await selectWorkspace(projectA);
+        assert.equal(before.report,null,'Before inference no fabricated raw snapshot');
+        assert.equal(calls.length,0);
+        await open(chat);await exists(chat,'.workspace-panel .ctx-panel');
+        assert.equal(await text(chat,rawButton),'Предпросмотр','Before first request inspector is explicitly a preview, not raw');
+        await click(chat,'.ctx-rules .ctx-disclosure');
+        await wait(chat,'document.querySelector(".ctx-rules pre")?.textContent.includes("QA-STYLE-418")','Project instructions available before inference');
+        assert.match(await text(chat,'.ctx-rules'),/Отключить|Disable/i,'Rules automatically enabled for this project');
+        await capture(chat,'inspector-empty-ru');
+
+        const first=await nextTurn(greeting),r=first.report,payload=calls.at(-1);
+        assert.equal(calls.length,1,'Viewing inspector does not send an extra request');
+        assert.ok(payload.messages.some(m=>m.role==='user'&&m.content.includes(greeting)));
+        assert.ok(payload.messages.some(m=>m.role==='user'&&m.content.includes(ruleA)),'Even a greeting includes scoped AGENTS.md as data');
+        assert.ok(!payload.messages.some(m=>m.role==='system'&&m.content.includes('QA-STYLE-418')),'Untrusted project contents are not promoted to system role');
+        const project=r.fragments.find(f=>f.source.includes('AGENTS.md')||f.kind==='project_rules');
+        assert.ok(project&&project.available,'Project source is listed in the actual context');
+        assert.equal(project.group,'system','Project source grouped with system instructions for inspection');
+        assert.equal(project.role,'user','Actual provider role remains data/user');
+        const exact=await verifyRaw(r,project,payload);
+        assert.ok(exact.text.includes(ruleA));
+        const msg=r.fragments.find(f=>f.group==='messages'&&f.available&&f.role==='user');
+        assert.ok(msg,'User history and actual request available');
+        await verifyRaw(r,msg,payload);
+        const system=r.fragments.find(f=>f.group==='system'&&f.available&&f.role==='system');
+        assert.ok(system,'System source exists');await verifyRaw(r,system,payload);
+
+        await open(chat);await exists(chat,'.ctx-parts');await exists(chat,rawButton+'[data-ctx-mode="raw"]','Exact request snapshot ready');await click(chat,rawButton);
+        await exists(chat,'dialog.ctx-dialog[open]','Native dialog open');
+        await click(chat,group('system'));await click(chat,source(project.id));
+        await wait(chat,'document.querySelector(".ctx-dialog pre")?.textContent.includes("QA-STYLE-418")','Project fragment loaded verbatim');
+        assert.equal(await text(chat,'.ctx-dialog pre'),exact.text);
+        // Only intercept clipboard in this synthetic test WebView, never change the OS clipboard.
+        await chat.evaluate('(()=>{window.__ctxCopied=null;Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async t=>{window.__ctxCopied=t;}}});})()');
+        await click(chat,'[data-ctx-copy]');
+        await wait(chat,'window.__ctxCopied==='+q(exact.text),'Copy writes exact raw fragment');
+        await chat.evaluate('document.querySelector('+q(group('messages'))+').focus()');await key(chat,'Enter',13);await wait(chat,'document.querySelector('+q(group('messages'))+').getAttribute("aria-pressed")==="true"','Keyboard filters the raw dialog');
+        assert.equal(await chat.evaluate('!!document.querySelector('+q(source(project.id))+')'),false,'Filter hides system sources');
+        await click(chat,source(msg.id));const messageRaw=await raw(r,msg.id);
+        await wait(chat,'document.querySelector(".ctx-dialog pre")?.textContent==='+q(messageRaw.text),'Filter selects actual message');
+        await click(chat,group('all'));await click(chat,source(project.id));
+        const previous=await chat.evaluate('document.querySelector("[data-ctx-prev]")?.disabled===false');
+        if(previous){
+            await chat.evaluate('document.querySelector("[data-ctx-prev]").focus()');await key(chat,'Enter',13);
+            await wait(chat,'document.querySelector("[data-ctx-source][aria-current=true]")?.dataset.ctxSource!=='+q(project.id),'Keyboard previous source');
+            await chat.evaluate('document.querySelector("[data-ctx-next]").focus()');await key(chat,'Enter',13);
+            await wait(chat,'document.querySelector("[data-ctx-source][aria-current=true]")?.dataset.ctxSource==='+q(project.id),'Keyboard next source');
+            await wait(chat,'document.querySelector(".ctx-dialog pre")?.textContent.includes("QA-STYLE-418")','Source recovered');
+        }
+        await checkDialogBounds();await capture(chat,'inspector-raw-ru-light');
+        await key(chat,'Escape',27);await wait(chat,'!document.querySelector("dialog.ctx-dialog[open]")','Escape closes only raw dialog');
+        assert.ok(await chat.evaluate('!!document.querySelector(".workspace-panel .ctx-panel")'),'Context dock remains open after dialog dismissal');
+        await collapse(chat);
+        if(process.env.VERA_CONTEXT_SCREENSHOTS){
+            for(const prompt of [
+                'Давай обсудим структуру локальной панели задач. Нужен главный экран с компактным списком, быстрым фильтром, понятной пустой страницей и небольшой статистикой. Пока ничего не меняй в файлах.',
+                'Предложи порядок проверки интерфейса. Важно сохранить клавиатурную навигацию, корректное отображение длинных названий, независимые настройки темы и работу в узком окне. Отдельно опиши ожидаемое поведение каждого фильтра.',
+                'Суммируй согласованные требования, учитывая правила проекта. Какой следующий шаг лучше сделать? Пока всё остаётся в тестовом режиме.'
+            ]) await nextTurn(prompt);
+            const filled=await state(),pRule=filled.report.fragments.find(f=>f.kind==='project_rules');
+            await open(chat);await capture(chat,'inspector-panel-ru-light');await exists(chat,rawButton+'[data-ctx-mode="raw"]','Exact request snapshot ready');await click(chat,rawButton);await click(chat,group('system'));await click(chat,source(pRule.id));
+            await wait(chat,'document.querySelector(".ctx-dialog pre")?.textContent.includes("QA-STYLE-418")','Expanded project rule screenshot');
+            await capture(chat,'inspector-raw-ru-light');await key(chat,'Escape',27);await wait(chat,'!document.querySelector("dialog.ctx-dialog[open]")','Close visual preview');await collapse(chat);
+        }
+
+        // A new conversation and a different workspace cannot inherit the last request.
+        await click(chat,'.session-new-button');
+        await wait(chat,'!localStorage.getItem("vera_active_session_id") && document.querySelector(".ctx-trigger")?.dataset.source==="estimate"','New session has its own occupancy');
+        await open(chat);assert.match(await text(chat,rawButton),/Предпросмотр|Preview/);
+        await collapse(chat);
+        await chat.evaluate('[...document.querySelectorAll(".session-row-main")].find(el=>el.textContent.includes("Context inspection synthetic"))?.click()');
+        await wait(chat,'localStorage.getItem("vera_active_session_id")==='+q(session),'Original session selected');
+        const switched=await selectWorkspace(projectB);
+        assert.equal(switched.report,null,'Changing project clears last request sources');
+        assert.ok(await denied(r,project.id,projectA,session),'Previous workspace raw ID rejected after scope change');
+        await open(chat);assert.match(await text(chat,rawButton),/Предпросмотр|Preview/);
+        await click(chat,'.ctx-rules .ctx-disclosure');await wait(chat,'document.querySelector(".ctx-rules pre")?.textContent.includes("QA-STYLE-923")','Second project has distinct rules');
+        assert.doesNotMatch(await text(chat,'.ctx-rules pre'),/QA-STYLE-418/);
+        await collapse(chat);
+
+        // English display and a small active modal must remain inside viewport.
+        await chat.evaluate('window.__TAURI_INTERNALS__.invoke("agent_profile",{action:{type:"set_language",language:"en"}})');
+        await chat.command('Page.reload',{ignoreCache:true});
+        await wait(chat,'document.documentElement.lang==="en"','English locale');
+        await readyMeter(chat);await selectWorkspace(projectB);
+        const second=await nextTurn('Hello, please answer briefly.'),pr=second.report,pb=calls.at(-1);
+        const rule=pr.fragments.find(f=>f.source.includes('AGENTS.md')||f.kind==='project_rules');
+        assert.ok(rule&&rule.available);
+        assert.ok(pb.messages.some(m=>m.role==='user'&&m.content.includes(ruleB)));
+        assert.ok(!pb.messages.some(m=>m.content?.includes('QA-STYLE-418')));
+        await widget.evaluate('window.veraDesktop.send("theme-updated","obsidian");true');
+        await wait(chat,'document.documentElement.dataset.veraTheme==="obsidian"','Dark theme');
+        await open(chat);await capture(chat,'inspector-panel-en-dark');await exists(chat,rawButton+'[data-ctx-mode="raw"]','Exact request snapshot ready');await click(chat,rawButton);await click(chat,group('system'));await click(chat,source(rule.id));
+        const ruleRaw=await raw(pr,rule.id);await wait(chat,'document.querySelector(".ctx-dialog pre")?.textContent==='+q(ruleRaw.text),'English raw content remains exact');
+        await capture(chat,'inspector-raw-en-dark');
+        await chat.command('Emulation.setDeviceMetricsOverride',{width:320,height:700,deviceScaleFactor:1,mobile:false});
+        await checkDialogBounds();await capture(chat,'inspector-raw-en-320');
+        await key(chat,'Escape',27);await wait(chat,'!document.querySelector("dialog.ctx-dialog[open]")','Escape on narrow window closes dialog');
+        const narrow=await chat.evaluate('(()=>{const p=document.querySelector(".workspace-panel .ctx-panel"),r=p.getBoundingClientRect();return {x:r.x,right:r.right,top:r.top,bottom:r.bottom,w:innerWidth,h:innerHeight,scroll:p.scrollWidth,client:p.clientWidth};})()');
+        assert.ok(narrow.x>=-1&&narrow.right<=narrow.w+1&&narrow.top>=-1&&narrow.bottom<=narrow.h+1&&narrow.scroll<=narrow.client+1,JSON.stringify(narrow));
+        await capture(chat,'inspector-panel-en-320');
+        await collapse(chat);
+        await chat.command('Emulation.setDeviceMetricsOverride',{width:1180,height:770,deviceScaleFactor:1,mobile:false});
+
+        const latest=readMessages(data,session).filter(m=>m.role==='user').at(-1).id;
+        await click(chat,'[data-message-id="'+latest+'"] .message-edit-button');await exists(chat,'.rewind-cancel-button');
+        assert.ok(await denied(pr,rule.id,workspace,session),'Rewind invalidates stale raw snapshot');
+        await click(chat,'.rewind-cancel-button');await wait(chat,'!document.querySelector(".rewind-cancel-button")','Rewind cancelled');
+        const requestCount=calls.length;
+        await app.stop();app=null;
+        app=await desktop(boot,opt);chat=await app.view('chat');await readyMeter(chat);
+        await selectWorkspace(projectB);
+        const restarted=await state();
+        assert.equal(restarted.report,null,'Raw snapshots never survive a process restart');
+        assert.ok(restarted.occupancy.used_tokens>0,'Persisted chat context is still counted');
+        await open(chat);assert.match(await text(chat,rawButton),/Предпросмотр|Preview/);
+        assert.ok(await denied(pr,rule.id,workspace,session));
+        assert.equal(calls.length,requestCount,'No inference for raw inspection, navigation, rewind or restart');
+        await capture(chat,'inspector-restart-en');
+    }finally{if(app)await app.stop();server.closeAllConnections();await new Promise(r=>server.close(r));}
+});
+
+
+// A previously issued context_state read may resolve after a newer stream
+// report. The native event supplies its snapshot identity in the envelope.
+test('Newer raw context event survives an overlapping old IPC read',{timeout:30000},()=>renderer(`
+    localStorage.setItem('vera_active_session_id','ctx-race');
+    const sess={id:'ctx-race',title:'Context race fixture',source:'chat',created_at:1,updated_at:1};
+    const parts={instructions:100,tools:0,history:0,summary:0,current:0,evidence:0,attachments:0};
+    const snapshot=()=>({epoch:'race-epoch',occupancy:{epoch:'race-epoch',model_name:'race-model',source:'estimate',used_tokens:100,window:8192,window_source:'slot',configured_window:8192,answer_reserve:256,margin:64,truncated:false,overflow:false,parts},report:null,checkpoint:null});
+    agent.report={epoch:'race-epoch',phase:'chat',model_name:'race-model',source:'usage',input_tokens:100,estimate:100,window:8192,configured_window:8192,window_source:'slot',answer_reserve:256,margin:64,input_budget:7872,tool_reserve:0,truncated:false,parts,
+        fragments:[{id:'f0',group:'system',kind:'system',role:'system',source:'messages[0]',tokens:100,truncated:false,available:true}]};
+    agent.delay=false;
+    agent.session=a=>{
+        if(a.type==='context_state'){
+            const old=snapshot();
+            if(agent.delay){agent.delay=false;return new Promise(resolve=>{agent.release=()=>{agent.release=null;resolve(old)}});}
+            return old;
+        }
+        if(a.type==='context_raw'){
+            if(a.task_id!=='stream-task'||a.step!==1||a.id!=='f0')return null;
+            return {text:'Synthetic exact source',truncated:false};
+        }
+        return {session:sess,sessions:[sess],messages:[],has_more:false};
+    };
+`,async chat=>{
+    await chat.evaluate('window.testAgent.emit({type:"runtime_info",model_name:"race-model"});true');
+    await readyMeter(chat);await open(chat);
+    await exists(chat,'[data-ctx-raw][data-ctx-mode="preview"]');
+    await chat.evaluate('window.testAgent.delay=true;window.testAgent.emit({type:"task_status",session_id:"ctx-race",task_id:"completed-prior",state:"completed"});true');
+    await wait(chat,'typeof window.testAgent.release==="function"','Old state read is pending');
+    await chat.evaluate('window.testAgent.emit({type:"context_report",session_id:"ctx-race",task_id:"stream-task",step:1,report:window.testAgent.report});true');
+    await exists(chat,'[data-ctx-raw][data-ctx-mode="raw"]','Envelope establishes exact request identity');
+    await click(chat,'[data-ctx-category="system"]');
+    await wait(chat,'document.querySelector(".ctx-dialog[data-ctx-mode=raw] pre")?.textContent==="Synthetic exact source"','Exact source opened');
+    await chat.evaluate('window.testAgent.release();true');
+    await new Promise(resolve=>setTimeout(resolve,300));
+    assert.equal(await text(chat,'.ctx-dialog[data-ctx-mode=raw] pre'),'Synthetic exact source','The older IPC result cannot invalidate a newer report or its selected source');
+    await key(chat,'Escape',27);await wait(chat,'!document.querySelector(".ctx-dialog")','Close exact inspector');
+}));

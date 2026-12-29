@@ -14,6 +14,7 @@ export const contextParts = ['instructions', 'tools', 'history', 'summary', 'cur
 export type ContextPart = typeof contextParts[number];
 export type PromptLayers = Record<'core'|'profile'|'skill'|'runtime'|'workflow'|'operation'|'rules'|'project', number>;
 export type ContextReport = {
+    fragments?: ContextFragment[];
     layers?: PromptLayers;
     epoch: string; phase: string; model_name?: string; source: 'estimate' | 'usage';
     input_tokens: number; estimate: number; window: number | null; configured_window: number; context_mode?: string;
@@ -26,7 +27,14 @@ export type Checkpoint = {
     items: Array<{id: number; kind: string; quote: string}>;
     summary?:string;
 };
+export type AutoCompaction = {
+    enabled:boolean;threshold_tokens:number|null;threshold_percent:number|null;
+    remaining_tokens:number|null;remaining_percent:number|null;reached:boolean;eligible:boolean|null;retry_after_seconds?:number|null;
+    status:'disabled'|'unknown_window'|'no_capacity'|'not_enough_history'|'cooldown'|'awaiting_history'|'rewind'|'busy'|'ready'|'pending'|'unavailable';
+};
 export type ContextOccupancy = {
+    auto_compaction?:AutoCompaction;
+    preview?:ContextFragment[];
     epoch:string; model_name:string; source:'estimate'; used_tokens:number;
     window:number|null; configured_window:number; context_mode?:string; window_source:string; answer_reserve:number;
     margin:number; truncated:boolean; overflow:boolean; parts:Record<ContextPart,number>;
@@ -35,9 +43,6 @@ export type ContextState = { epoch: string; occupancy?: ContextOccupancy | null;
 export type RulePreview = {text:string; enabled:boolean; truncated:boolean};
 export const projectRules = (workspace:string, accept?:string) =>
     invoke<RulePreview>('agent_session',{action:{type:'project_rules',workspace,accept}});
-export type ContextOriginal = { id: number; role: string; text: string; truncated: boolean;
-    receipts?: Array<{name: string; outcome: string; error_code?: string | null}> | null;
-};
 export type ContextEvent =
     | {type:'context_dirty';session_id:string}
     | { type: 'context_report'; session_id: string; task_id: string; step: number; report: ContextReport }
@@ -56,7 +61,13 @@ export function deliverContextEvent(value: Record<string, any>) {
     }
     if (value.type === 'context_report') {
         if (!value.report || typeof value.report.epoch !== 'string' || !Number.isSafeInteger(value.report.input_tokens)
-            || value.report.input_tokens < 0 || !['usage', 'estimate'].includes(value.report.source)) return;
+            || value.report.input_tokens < 0 || !['usage', 'estimate'].includes(value.report.source) ||
+            typeof value.task_id !== 'string' || !value.task_id || !Number.isSafeInteger(value.step) || value.step < 0) return;
+        // The native event keeps the snapshot identity in its envelope; the
+        // persisted context_state report embeds it. Normalize both paths.
+        const report:ContextReport={...value.report,task_id:value.task_id,step:value.step};
+        for (const listener of listeners)listener({type:'context_report',session_id:value.session_id,task_id:value.task_id,step:value.step,report});
+        return;
     } else if (value.type !== 'context_notice' || typeof value.message !== 'string' || typeof value.epoch !== 'string') return;
     for (const listener of listeners) listener(value as ContextEvent);
 }
@@ -76,13 +87,16 @@ export function loadContext(sessionId: string|null, workspace: string) {
     void tail.then(() => { if (scopeReads.get(sessionId) === tail) scopeReads.delete(sessionId); });
     return read;
 }
-export type DraftPreview = {epoch: string; estimate: number | null; window: number | null; overflow: boolean; source: 'estimate'};
-export function previewContext(sessionId: string, epoch: string, text: string) {
-    return invoke<DraftPreview>('agent_session', {action: { type: 'context_preview', session_id: sessionId, epoch, text }});
-}
-export function loadContextOriginal(sessionId: string, epoch: string, id: number) {
-    return invoke<ContextOriginal>('agent_session', {action: { type: 'context_original', session_id: sessionId, epoch, message_id: id }});
-}
 export function rollbackContext(sessionId: string, epoch: string, checkpointId: string) {
     return invoke<ContextState>('agent_session', {action: { type: 'context_rollback', session_id: sessionId, epoch, checkpoint_id: checkpointId }});
 }
+
+export type ContextGroup = 'system' | 'tools' | 'messages';
+export type ContextFragment = { id:string; group:ContextGroup; kind:string; role:string; source:string; tokens:number; truncated:boolean; available:boolean };
+export type ContextRaw = {text:string; truncated:boolean};
+export const loadContextRaw = (session:string, workspace:string, report:ContextReport, id:string) =>
+    invoke<ContextRaw|null>('agent_session',{action:{type:'context_raw',session_id:session,workspace:workspace||null,
+        epoch:report.epoch,task_id:report.task_id,step:report.step,id}});
+
+export const loadContextSourcePreview=(session:string|null,workspace:string,epoch:string,id:string) =>
+    invoke<ContextRaw|null>('agent_session',{action:{type:'context_source_preview',session_id:session,workspace:workspace||null,epoch,id}});

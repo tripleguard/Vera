@@ -4,10 +4,6 @@
     width: 100%;
     max-width: 100%;
 }
-.vera-settings .settings-preference-row > .settings-control-select {
-    flex: 0 1 min(228px, 42%);
-    min-width: 108px;
-}
 .vera-settings .settings-control-trigger.audio-device-trigger {
     display: flex;
     align-items: center;
@@ -174,12 +170,6 @@
 }
 .settings-control-switch:hover:not(:disabled) .settings-control-track {
     filter: brightness(1.09);
-}
-@media (max-width: 420px) {
-    .vera-settings .settings-preference-row > .settings-control-select {
-        flex: 0 0 auto;
-        width: 100%;
-    }
 }
 @media (prefers-reduced-motion: reduce) {
     .settings-control-trigger, .settings-control-chevron,

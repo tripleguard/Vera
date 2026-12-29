@@ -69,6 +69,15 @@ test('notes, canvas and keyboard behavior in WebView2', { timeout: 75000 }, () =
   const atomic = await run(`(async () => { try { await window.__notesReloaded.saveWorkspaceNotes([{id:'x',title:'Нельзя сохранить частично'},{id:'bad',body:()=>{}}]); } catch {} return (await window.__notesReloaded.loadWorkspaceNotes()).map(n=>n.id); })()`);
   assert.deepEqual(atomic, ['a']);
   async function until(code) { for (let n = 0; n < 200; n++) { if (await run(code)) return; await new Promise(r => setTimeout(r, 20)); } throw new Error(code); }
+  async function openCombo(label){
+    const sel=JSON.stringify('[aria-label="'+label+'"]');
+    await run(`(()=>{const field=document.querySelector(${sel});field.closest('details').open=true;return true})()`);
+    await until(`document.querySelector(${sel})?.checkVisibility()`);
+    await run(`(()=>{const field=document.querySelector(${sel});field.scrollIntoView({block:'center',behavior:'instant'});field.focus({preventScroll:true});return new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))})()`);
+    await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    await command('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    await until(`document.querySelector(${sel})?.getAttribute('aria-expanded')==='true' && Boolean(document.querySelector('[role="option"]'))`);
+  }
   await until('!!window.testAgent.output');
   await run('window.testAgent.emit({type:"agent_status",ready:true,mode:"text_only"})');
   await until(`Boolean(document.querySelector('button[title="Настройки"]'))`);
@@ -76,10 +85,7 @@ test('notes, canvas and keyboard behavior in WebView2', { timeout: 75000 }, () =
   await until(`Boolean(document.querySelector('.settings-nav'))`);
   await run(`document.querySelector('.settings-home-row[data-section="model"]').click()`);
   await until(`Boolean(document.querySelector('[aria-label="Поддержка изображений моделью"]'))`);
-  await run(`document.querySelector('[aria-label="Поддержка изображений моделью"]').closest('details').open = true; true`);
-  await until(`document.querySelector('[aria-label="Поддержка изображений моделью"]').checkVisibility()`);
-  await run(`document.querySelector('[aria-label="Поддержка изображений моделью"]').scrollIntoView({block:'nearest'}); document.querySelector('[aria-label="Поддержка изображений моделью"]').focus({preventScroll:true}); document.querySelector('[aria-label="Поддержка изображений моделью"]').click()`);
-  await until(`Boolean(document.querySelector('[role="option"]'))`);
+  await openCombo('Поддержка изображений моделью');
   await until(`document.activeElement?.getAttribute('role') === 'combobox' && Boolean(document.activeElement?.getAttribute('aria-activedescendant'))`);
   assert.ok(await run(`document.body.textContent.includes('Текстовая модель') && document.body.textContent.includes('Модель поддерживает изображения')`));
   await run(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
@@ -97,7 +103,7 @@ test('notes, canvas and keyboard behavior in WebView2', { timeout: 75000 }, () =
   await until(`Boolean(document.querySelector('.settings-home-row[data-section="model"]'))`);
   await run(`document.querySelector('.settings-home-row[data-section="model"]').click(); new Promise(requestAnimationFrame)`);
   await until(`getComputedStyle(document.querySelector('#settings-model')).display !== 'none'`);
-  await run(`(() => { const field=document.querySelector('[aria-label="Обработка изображений по умолчанию"]'); field.closest('details').open=true; field.scrollIntoView({block:'nearest'}); field.focus({preventScroll:true}); field.click(); return true; })()`);
+  await openCombo('Обработка изображений по умолчанию');
   await until(`document.activeElement?.getAttribute('role') === 'combobox' && Boolean(document.activeElement?.getAttribute('aria-activedescendant'))`);
   await run(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))`);
   await until(`document.getElementById(document.activeElement?.getAttribute('aria-activedescendant'))?.textContent.includes('Только текст')`);
@@ -136,4 +142,49 @@ test('notes, canvas and keyboard behavior in WebView2', { timeout: 75000 }, () =
   await stroke();
   await run(`document.querySelector('.note-clear-canvas').click()`);
   await until(`(async()=> (await window.__notesReloaded.loadWorkspaceNotes()).every(n=>!n.drawing))()`);
+}));
+
+
+// Exercise the real Notes view's recovery path after an IndexedDB outage.
+// A legacy localStorage copy is the latest full snapshot, not an additive import.
+test('Notes fallback migration replaces deleted stale IndexedDB rows on reopen', {timeout:30000}, () => renderer('agent.status = null;', async ({evaluate:run,command})=>{
+  await run(`new Promise((resolve,reject)=>{
+    const req=indexedDB.open('vera-notes',2);
+    req.onupgradeneeded=()=>{req.result.createObjectStore('workspace');req.result.createObjectStore('notes-v2')};
+    req.onsuccess=()=>{
+      const db=req.result,tx=db.transaction('notes-v2','readwrite'),store=tx.objectStore('notes-v2');
+      store.put({note:{id:'keep',title:'Old retained note',body:'text',tasks:[],updatedAt:1},order:0},'keep');
+      store.put({note:{id:'deleted',title:'Stale deleted note',body:'old',tasks:[],updatedAt:1},order:1},'deleted');
+      tx.oncomplete=()=>{db.close();resolve(true)};tx.onerror=()=>reject(tx.error);
+    };req.onerror=()=>reject(req.error);
+  })`);
+  await run(`localStorage.setItem('vera_notes_workspace_v1',JSON.stringify([{id:'keep',title:'Recovered latest note',body:'new text',tasks:[],updatedAt:2}]));true`);
+  async function wait(code){for(let n=0;n<200;n++){if(await run(code))return;await new Promise(r=>setTimeout(r,20))}throw Error(code)}
+  await wait('!!window.testAgent.output');
+  await run('window.testAgent.emit({type:"agent_status",ready:true,mode:"text_only"})');
+  const openNotes='Array.from(document.querySelectorAll("button")).find(b=>b.textContent.trim()==="Заметки")';
+  await wait('!!('+openNotes+')');
+  await run(openNotes+'.click();true');
+  await wait('localStorage.getItem("vera_notes_workspace_v1")===null');
+  const entries=await run(`new Promise((resolve,reject)=>{
+    const req=indexedDB.open('vera-notes',2);
+    req.onsuccess=()=>{const db=req.result, tx=db.transaction('notes-v2','readonly');const rows=tx.objectStore('notes-v2').getAll();
+      rows.onsuccess=()=>{db.close();resolve(rows.result.map(({note})=>({id:note.id,title:note.title,body:note.body})))};rows.onerror=()=>reject(rows.error)};
+    req.onerror=()=>reject(req.error)
+  })`);
+  assert.deepEqual(entries,[{id:'keep',title:'Recovered latest note',body:'new text'}]);
+  await command('Page.reload',{ignoreCache:true});
+  await wait('!!window.testAgent.output');
+  await run('window.testAgent.emit({type:"agent_status",ready:true,mode:"text_only"})');
+  await wait('!!('+openNotes+')'); await run(openNotes+'.click();true');
+  await wait('document.body.innerText.includes("Recovered latest note")');
+  assert.equal(await run('document.body.innerText.includes("Stale deleted note")'),false);
+  // A damaged emergency copy must never replace a readable notes database.
+  await run('localStorage.setItem("vera_notes_workspace_v1","{broken backup");true');
+  await command('Page.reload',{ignoreCache:true});
+  await wait('!!window.testAgent.output');
+  await run('window.testAgent.emit({type:"agent_status",ready:true,mode:"text_only"})');
+  await wait('!!('+openNotes+')'); await run(openNotes+'.click();true');
+  await wait('document.body.innerText.includes("Recovered latest note")');
+  assert.equal(await run('localStorage.getItem("vera_notes_workspace_v1")'),'{broken backup');
 }));
