@@ -10,6 +10,11 @@ interface SessionSidebarProps {
   onSettings: () => void;
   settingsDisabled: boolean;
   sessions: SessionRecord[];
+  query: string;
+  setQuery: (text: string) => void;
+  status: 'loading' | 'ready' | 'error';
+  previous?: () => void;
+  next?: () => void;
   activeSessionId: string | null;
   workingSessionIds: Set<string>;
   onSelect: (sessionId: string) => void;
@@ -36,7 +41,7 @@ function formatAge(timestamp: number): string {
 
 export function SessionSidebar({
   onHide, onSchedule, onSettings, settingsDisabled,
-  sessions,
+  sessions, query, setQuery, status, previous, next,
   activeSessionId,
   workingSessionIds,
   onSelect,
@@ -52,17 +57,9 @@ export function SessionSidebar({
   onNotes,
   activeSection,
 }: SessionSidebarProps) {
-  const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [menuId, setMenuId] = useState<string | null>(null);
-  const visibleSessions = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    if (!normalized) return sessions;
-    return sessions.filter(session =>
-      session.title.toLowerCase().includes(normalized)
-      || session.preview.toLowerCase().includes(normalized)
-    );
-  }, [query, sessions]);
+  const visibleSessions = sessions;
   const pinnedSessions = useMemo(
     () => visibleSessions.filter(session => session.pinned),
     [visibleSessions],
@@ -162,7 +159,7 @@ export function SessionSidebar({
       <button type="button" className="session-nav-item sidebar-schedule" disabled={settingsDisabled} onClick={onSchedule}>
         <Clock size={17} /> {tr("Регулярные задачи", "Scheduled tasks")}
       </button>
-      <div className="session-list">
+      <div className="session-list" aria-busy={status === 'loading'}>
         {!archiveMode && pinnedSessions.length > 0 && (
           <>
             <div className="session-section-label">{tr("Закреплённые")}</div>
@@ -173,10 +170,16 @@ export function SessionSidebar({
           {archiveMode ? tr("Архив") : tr("Сессии")} <span>{archiveMode ? visibleSessions.length : regularSessions.length}</span>
         </div>
         {renderRows(archiveMode ? visibleSessions : regularSessions)}
-        {visibleSessions.length === 0 && (
+        {status === 'error' && <div role="alert" className="session-empty">{tr("Не удалось загрузить сессии", "Could not load sessions")}</div>}
+        {status === 'loading' && <div role="status" className="session-empty">{tr("Загрузка…", "Loading…")}</div>}
+        {status === 'ready' && visibleSessions.length === 0 && (
           <div className="session-empty">{query ? tr("Сессии не найдены") : archiveMode ? tr("Архив пуст") : tr("Здесь появятся ваши диалоги")}</div>
         )}
       </div>
+      {(previous || next) && <div className="flex gap-2 px-2">
+        {previous && <button className="session-nav-item session-prev" onClick={previous}>{tr("Назад", "Previous")}</button>}
+        {next && <button className="session-nav-item session-next" onClick={next}>{tr("Далее", "Next")}</button>}
+      </div>}
       <button
         className={`session-nav-item ${archiveMode ? 'active' : ''}`}
         type="button"

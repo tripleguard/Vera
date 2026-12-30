@@ -829,6 +829,7 @@ impl Kernel {
                 &generation_settings,
                 tools,
                 choice,
+                matches!(phase,"browser-work"|"browser-link-recovery"|"browser-answer"),
                 compact.then_some((source_ids.as_slice(), phase != "compaction-plain")),
                 |s| thought(s),
                 |s| {
@@ -893,6 +894,7 @@ impl Kernel {
                     &generation_settings,
                     tools,
                     choice,
+                    false, // Only an ordinary chat context retry enters here.
                     None,
                     &mut thought,
                     &mut output,

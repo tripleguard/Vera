@@ -1066,6 +1066,28 @@ test('workspace context menu creates files in the chosen directory without overw
     await check(`document.querySelector('${dialog}')?.open`, 'Toolbar opens the same dialog');
     await escape();
     await check(`!document.querySelector('${dialog}')`, 'Toolbar dialog canceled');
+    for(let start=0;start<410;start+=10) {
+        await Promise.all(Array.from({length:10},(_,i)=>fs.writeFile(path.join(root,'item-'+String(start+i).padStart(4,'0')+'.txt'),'')));
+    }
+    await run('window.dispatchEvent(new Event("vera-workspace-files-changed"));true');
+    await check('!!document.querySelector(".workspace-page-next")','Large directory has a second page');
+    const pageNames='Array.from(document.querySelectorAll(".workspace-tree .workspace-tree-row:not(.workspace-parent-row) .workspace-tree-name"),n=>n.textContent)';
+    const firstPage=await run(pageNames);
+    assert.equal(firstPage.length,200);
+    assert.equal(firstPage[0],'subfolder');
+    await run('document.querySelector(".workspace-page-next").click();true');
+    await check('!!document.querySelector(".workspace-page-prev")','Move forward in global order');
+    const secondPage=await run(pageNames);
+    assert.equal(secondPage.length,200);
+    assert.equal(new Set([...firstPage,...secondPage]).size,400);
+    await run('document.querySelector(".workspace-page-prev").click();true');
+    await check('!document.querySelector(".workspace-page-prev")','Back to the first page');
+    assert.deepEqual(await run(pageNames),firstPage);
+    await run(`document.querySelector('.workspace-heading-actions button[title="Создать файл"]').click(); true`);
+    await check(`document.querySelector('${dialog}')?.open`, 'Create after partial load');
+    await enterName('zzzz-created.txt');
+    await check('document.querySelector(".workspace-tree").textContent.includes("zzzz-created.txt")','New file is visible beyond first page');
+    assert.equal((await fs.stat(path.join(root,'zzzz-created.txt'))).size,0);
     assert.equal(await run(`window.veraDesktop.invoke('workspace-create-file', ${JSON.stringify({ root, directory: app.directory, name: 'outside.txt' })}).then(() => false, () => true)`), true);
     await assert.rejects(fs.access(path.join(app.directory, 'outside.txt')), { code: 'ENOENT' });
 }));
@@ -1101,8 +1123,14 @@ test('files, browser and CMD share a single native workspace width', { timeout: 
         };
         api.startTerminal = (size, callback) => {
             window.__panelTest.starts++;
+            window.__panelTest.callback=callback;
             return startTerminal(size, event => {
                 if (event.type === 'output') window.__panelTest.output += event.value;
+                if (window.clearDuringOutput && window.__panelTest.output.includes('STREAM-20')) {
+                    window.clearDuringOutput=false;
+                    document.querySelector('button[title="Очистить терминал"]').click();
+                }
+                if (event.type === 'cleared') window.__panelTest.clears=(window.__panelTest.clears||0)+1;
                 callback(event);
             });
         };
@@ -1119,9 +1147,49 @@ test('files, browser and CMD share a single native workspace width', { timeout: 
 
     await run(`${panel}.querySelector('button[title="CMD"]').click(); true`);
     await check(`window.__panelTest.output.includes('>') && window.__panelTest.sizes.length > 0`, 'Real CMD starts with fitted columns');
+    await run(`window.nativeInvoke=window.veraDesktop.invoke;
+        window.busyRejects=0;
+        window.veraDesktop.invoke=(action,...args)=>{
+            if(action==='terminal-input' && busyRejects++<3)return Promise.reject('terminal_busy');
+            return nativeInvoke(action,...args);
+        };
+        window.pasteCmd=text=>{
+            const clipboardData=new DataTransfer();
+            clipboardData.setData('text/plain',text);
+            document.querySelector('.workspace-terminal-output textarea').dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}));
+        };
+        for(const c of 'echo VERA_БЫСТРО_1234567890\\r')pasteCmd(c);
+        true`);
+    await check('window.__panelTest.output.split("VERA_БЫСТРО_1234567890").length>=3','Busy input is delivered in order');
+    await run('window.veraDesktop.invoke=nativeInvoke;pasteCmd("я".repeat(32769));true');
+    await check('!!document.querySelector(".workspace-terminal-view [role=alert]")','Oversized paste visibly rejected');
+    await run('document.querySelector(".workspace-terminal-view [role=alert] button").click();true');
+    const clearButton=`document.querySelector('button[title="Очистить терминал"]')`;
+    const rowsText='document.querySelector(".xterm-rows").textContent';
+    await check(rowsText+'.includes("БЫСТРО")','xterm received the previous text');
+    await run(`window.veraDesktop.invoke=(type,...args)=>type==='terminal-clear'
+        ? Promise.resolve(__panelTest.callback({type:'cleared',value:false})):nativeInvoke(type,...args);
+        ${clearButton}.click();true`);
+    await check('!!document.querySelector(".workspace-terminal-view [role=alert]")','Failed ConPTY clear is visible');
+    assert.equal(await run(rowsText+'.includes("БЫСТРО")'),true);
+    await run('window.veraDesktop.invoke=nativeInvoke;true');
+    for(let n=1;n<=2;n++){
+        await run(clearButton+'.click();true');
+        await check(`__panelTest.clears===${n} && !${clearButton}.disabled && !${rowsText}.includes("БЫСТРО")`,'Confirmed clear applied');
+    }
+    const cursor='document.querySelector(".xterm-cursor")';
+    await check(cursor+'?.parentElement===document.querySelector(".xterm-rows").firstElementChild','Cursor is on first row');
+    await run('pasteCmd("echo FIRST_OK\\r");true');
+    await check(rowsText+'.includes("FIRST_OK") && __panelTest.output.split("FIRST_OK").length>=3','First command after clear');
     const initialTerminal = await run(`({ width: ${width}, screen: ${screenWidth}, cols: window.__panelTest.sizes.at(-1).cols })`);
     assert.equal(initialTerminal.width, filesWidth);
+    await run(`window.clearDuringOutput=true;
+        pasteCmd("for /L %i in (1,1,1200) do @echo STREAM-%i\\r");true`);
+    await check('__panelTest.clears===3','Clear delivered during output');
     await dragBy(-120);
+    await check('__panelTest.output.includes("STREAM-1200")','Output still delivered after clear');
+    await run(clearButton+'.click();true');
+    await check(`__panelTest.clears===4 && !${clearButton}.disabled && !${rowsText}.includes("STREAM-")`,'Clear after a long stream');
     const terminalWidth = await check(`${width} >= ${initialTerminal.width + 115} && ${width}`, 'Dragging widens CMD');
     await check(`${screenWidth} > ${initialTerminal.screen} && window.__panelTest.sizes.at(-1).cols > ${initialTerminal.cols}`, 'xterm fits and sends the new dimensions to ConPTY');
     assert.equal(await run(`Number(localStorage.getItem('vera_workspace_panel_width'))`), terminalWidth);
@@ -1144,6 +1212,18 @@ test('files, browser and CMD share a single native workspace width', { timeout: 
     assert.equal(await run(`Number(localStorage.getItem('vera_workspace_panel_width'))`), terminalWidth - 24);
     await chat.command('Emulation.clearDeviceMetricsOverride');
     await check(`${width} === ${terminalWidth - 24}`, 'Preferred width returns after enlarging the window');
+    await run(`window.oldCallback=__panelTest.callback;
+        window.veraDesktop.invoke=(type,...args)=>type==='terminal-clear'?Promise.resolve():nativeInvoke(type,...args);
+        ${clearButton}.click();pasteCmd("exit\\r");true`);
+    await check('!!document.querySelector(".workspace-terminal-view[data-phase=exited]")','Exit while awaiting clear');
+    await run(`window.veraDesktop.invoke=nativeInvoke;
+        document.querySelector('button[title="Перезапустить CMD"]').click();true`);
+    await check('!!document.querySelector(".workspace-terminal-view[data-phase=running]")','Manual restart');
+    await run('pasteCmd("echo NEW_SESSION\\r");true');
+    await check(rowsText+'.includes("NEW_SESSION")','New session ready');
+    await run('oldCallback({type:"cleared",value:true});true');
+    await new Promise(resolve=>setTimeout(resolve,100));
+    assert.equal(await run(rowsText+'.includes("NEW_SESSION")'),true);
 }));
 
 test('native windows, widget persistence, IPC permissions, binary files and CMD', { timeout: 75000 }, () =>

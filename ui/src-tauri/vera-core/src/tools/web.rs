@@ -13,6 +13,10 @@ use serde_json::{json, Value};
 use std::{path::Path, sync::LazyLock, time::Duration};
 use url::Url;
 
+/// One aggregate network budget for interactive search plus its optional
+/// browser recovery. Successful HTTP requests never wait for the deadline.
+pub(crate) const INTERACTIVE_SEARCH_NETWORK_BUDGET: Duration = Duration::from_secs(28);
+
 pub(crate) fn public_url(raw: &str) -> Option<Url> {
     Url::parse(raw).ok().filter(http::valid_url)
 }
@@ -52,11 +56,49 @@ pub(crate) enum WebRequest {
     },
 }
 
+/// Desktop-host result for the one-shot private search view. Search page text
+/// is never accepted as evidence, and a challenge never starts a second request.
+pub enum BrowserSearchResult {
+    Links(Vec<String>),
+    Unavailable,
+    Refused(u16),
+    NeedsVerification,
+    PolicyBlocked,
+}
+
+impl BrowserSearchResult {
+    pub(crate) fn notice(&self, language: crate::Language) -> String {
+        let detail = match self {
+            Self::Refused(status) => if language.is_en() {
+                format!("Google returned HTTP {status} to the built-in browser.")
+            } else {
+                format!("Google вернул встроенному браузеру HTTP {status}.")
+            },
+            Self::NeedsVerification => language.pick(
+                "Google требует ручной проверки.",
+                "Google requires manual verification.").to_owned(),
+            Self::PolicyBlocked => language.pick(
+                "Защита браузера остановила резервный поиск.",
+                "The browser's security policy stopped the backup search.").to_owned(),
+            Self::Unavailable | Self::Links(_) => return String::new(),
+        };
+        format!("\n\n{detail} {}", language.pick(
+            "Можно открыть Google в обычной вкладке браузера и пройти проверку самостоятельно, если она появится.",
+            "You can open Google in a normal browser tab and complete the verification yourself if prompted."))
+    }
+}
+
+pub(crate) enum BrowserRecovery {
+    Verified(WebOutput),
+    Notice(BrowserSearchResult),
+}
+
 pub(crate) struct WebOutput {
     pub result: ToolResult,
     pub evidence: Option<Value>,
     pub(crate) sources: Vec<Url>,
     pub(crate) conflicts: Vec<String>,
+    pub(crate) browser_notice: String,
 }
 
 pub(crate) struct ReportSearch {
@@ -122,6 +164,29 @@ pub(crate) async fn report_sources(
     .unwrap_or_else(|_| WebOutput::network(http::Error::Timeout))
 }
 
+/// Only called from active interactive search. No view or browser state is
+/// created by the HTTP-only scheduler, report workers, weather or currency tools.
+pub(crate) async fn browser_recovery<F: std::future::Future<Output = BrowserSearchResult>>(
+    http: &Http, profile: &Path, query: &str, previous: &[Url], report: bool,
+    deadline: tokio::time::Instant, lookup: F,
+) -> Option<BrowserRecovery> {
+    if tokio::time::Instant::now() >= deadline { return None; }
+    let config = Profile::read_config(profile).ok()?;
+    let web = &config["web_search"];
+    if web.get("enabled").and_then(Value::as_bool) == Some(false)
+        || web.get("browser_fallback").and_then(Value::as_bool) == Some(false)
+        || !http::Domains::from_config(web).allows(&Url::parse("https://www.google.com/search").ok()?) {
+        return None;
+    }
+    let settings = search::Settings::from_config(&config);
+    let settings = if report { settings.for_report(false) } else { settings.for_query(query) };
+    match tokio::time::timeout_at(deadline, lookup).await.ok()? {
+        BrowserSearchResult::Links(links) => search::recover(http, &settings, query, links, previous, deadline).await.map(BrowserRecovery::Verified),
+        BrowserSearchResult::Unavailable => None,
+        failure => Some(BrowserRecovery::Notice(failure)),
+    }
+}
+
 impl WebOutput {
     fn direct(result: ToolResult) -> Self {
         Self::sourced(result, Vec::new(), None)
@@ -132,6 +197,7 @@ impl WebOutput {
             result,
             sources,
             conflicts: Vec::new(),
+            browser_notice: String::new(),
             evidence,
         }
     }
@@ -144,14 +210,18 @@ impl WebOutput {
     }
 
     pub fn answer(&self, generated: Option<&str>) -> String {
+        self.answer_with_note(generated, "")
+    }
+
+    pub(crate) fn answer_with_note(&self, generated: Option<&str>, note: &str) -> String {
         let answer = generated
             .map(str::trim)
             .filter(|answer| usable_synthesis(answer) && grounded_summary(answer, &self.result.message))
             .unwrap_or(&self.result.message);
-        format!("{answer}{}", self.source_note())
+        format!("{answer}{note}{}{}", self.browser_notice, self.source_note())
     }
     pub(crate) fn source_note(&self) -> String {
-        if self.sources.is_empty() {
+        if self.sources.is_empty() || self.result.error_code == Some("source_unavailable") {
             return String::new();
         }
         let links = self
@@ -376,7 +446,7 @@ fn source_time(time: &str) -> Option<String> {
 
 // Conservative screening of short factual answers. Fall back to the existing
 // escaped source extracts, never splice individual sentences or discard negations.
-fn grounded_summary(answer: &str, excerpt: &str) -> bool {
+pub(crate) fn grounded_summary(answer: &str, excerpt: &str) -> bool {
     use std::collections::HashSet;
     static TERMS: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"[\p{L}\d]+(?:[-.,][\p{L}\d]+)*").unwrap()
@@ -406,7 +476,7 @@ fn grounded_summary(answer: &str, excerpt: &str) -> bool {
     })
 }
 
-fn usable_synthesis(answer: &str) -> bool {
+pub(crate) fn usable_synthesis(answer: &str) -> bool {
     let lower = answer.to_ascii_lowercase();
     !answer.is_empty()
         && !lower.contains("https://")
@@ -415,7 +485,7 @@ fn usable_synthesis(answer: &str) -> bool {
         && !lower.contains("](")
 }
 
-fn display_excerpt(text: &str) -> String {
+pub(crate) fn display_excerpt(text: &str) -> String {
     // The existing renderer treats literal web URLs inside a reply as sources.
     // Keep URLs mentioned by a page readable without assigning them citation status.
     static LINKS: LazyLock<regex::Regex> =
@@ -426,6 +496,13 @@ fn display_excerpt(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unread_search_hits_are_not_cited_as_verified_sources() {
+        let url=Url::parse("https://example.org/unread").unwrap();
+        let output=WebOutput::sourced(ToolResult::partial("source_unavailable","Unread link".into()),vec![url],None);
+        assert_eq!(output.answer(None),"Unread link");
+    }
 
     #[test]
     fn reject_unsupported_details_and_changed_numbers() {

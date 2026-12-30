@@ -164,6 +164,10 @@ fn tool_limits(meta: &Value) -> u8 {
 
 pub(crate) struct Provider {
     http: reqwest::Client,
+    // The visible browser's turn is cancellable independently of the HTTP
+    // stream. Build its no-deadline pool only if that feature is actually used.
+    browser_http: OnceLock<Result<reqwest::Client, ()>>,
+    headers: reqwest::header::HeaderMap,
     base: Result<reqwest::Url, &'static str>,
     requested_model: String,
     selected_model: OnceLock<String>,
@@ -177,6 +181,17 @@ pub(crate) struct Provider {
 }
 
 impl Provider {
+    fn transport(headers: reqwest::header::HeaderMap) -> reqwest::ClientBuilder {
+        reqwest::Client::builder().default_headers(headers).no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+    }
+
+    fn generation_client(&self, interactive: bool) -> Result<&reqwest::Client, StreamError> {
+        if !interactive { return Ok(&self.http); }
+        self.browser_http.get_or_init(|| Self::transport(self.headers.clone()).build().map_err(|_| ()))
+            .as_ref().map_err(|_| StreamError::Transport)
+    }
+
     pub fn new(url: &str, model: String, key: Option<&str>, managed: bool) -> Result<Self, String> {
         let mut headers = reqwest::header::HeaderMap::new();
         if let Some(key) = key.filter(|value| !value.is_empty()) {
@@ -185,17 +200,14 @@ impl Provider {
             auth.set_sensitive(true);
             headers.insert(reqwest::header::AUTHORIZATION, auth);
         }
-        let http = reqwest::Client::builder()
-            .default_headers(headers)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+        let http = Self::transport(headers.clone())
             .connect_timeout(Duration::from_secs(3))
             .read_timeout(Duration::from_secs(180))
             .timeout(Duration::from_secs(600))
             .build()
             .map_err(|_| "Не удалось создать клиент модели")?;
         Ok(Self {
-            http,
+            http, headers, browser_http: OnceLock::new(),
             base: provider_url(url, managed),
             requested_model: model.trim().to_owned(),
             selected_model: OnceLock::new(),
@@ -416,6 +428,7 @@ impl Provider {
         settings: &ModelSettings,
         tools: &[Value],
         tool_choice: &'static str,
+        interactive: bool,
         compact:Option<(&[i64],bool)>,
         mut thought: impl FnMut(String),
         mut emit: impl FnMut(&str) -> Result<(), StreamError>,
@@ -475,8 +488,7 @@ impl Provider {
             }
         }
         let request = crate::perf::begin();
-        let mut response = self
-            .http
+        let mut response = self.generation_client(interactive)?
             .post(base.join("chat/completions").unwrap())
             .json(&Payload { messages, options })
             .send()
@@ -1057,6 +1069,32 @@ impl Sse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_interactive_generation_opts_out_of_the_regular_client_deadline() {
+        use std::{io::{Read,Write},net::TcpListener};
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let base=format!("http://{}",listener.local_addr().unwrap());
+        let server=std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut socket,_)=listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut buf=[0;512]; let _=socket.read(&mut buf);
+                std::thread::sleep(Duration::from_millis(120));
+                let _=socket.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok");
+            }
+        });
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let mut p=Provider::new(&base,"test".into(),None,false).unwrap();
+            p.http=Provider::transport(Default::default()).timeout(Duration::from_millis(30)).build().unwrap();
+            assert!(p.browser_http.get().is_none());
+            assert!(p.generation_client(false).unwrap().get(&base).send().await.unwrap_err().is_timeout());
+            assert!(p.browser_http.get().is_none());
+            let response=p.generation_client(true).unwrap().get(&base).send().await.unwrap();
+            assert_eq!(response.text().await.unwrap(),"ok");
+        });
+        server.join().unwrap();
+    }
 
     #[test]
     fn capability_metadata_is_conservative() {

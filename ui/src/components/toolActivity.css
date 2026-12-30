@@ -1,17 +1,31 @@
-.vera-tool-activity { width: 100%; color: var(--vera-workspace-text); font-size: 13px; }
-.vera-tool-step { min-width: 0; max-width: 100%; color: var(--vera-workspace-subtle); }
-.vera-tool-step summary { display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%;
-    padding: 5px 7px; margin-left: -7px; border-radius: 6px; cursor: pointer; list-style: none; }
-.vera-tool-step summary::-webkit-details-marker { display: none; }
-.vera-tool-step summary:hover, .vera-tool-step summary:focus-visible { background: var(--vera-workspace-input-bg); color: var(--vera-workspace-title); }
-.vera-tool-step summary code { overflow: hidden; text-overflow: ellipsis; }
-.vera-tool-step[open] .vera-tool-chevron { transform: rotate(90deg); }
-.vera-tool-outcome { font-size: 12px; }
-.vera-tool-outcome::before { content: '· '; }
-.vera-tool-step[data-outcome="error"] .vera-tool-outcome { font-weight: 650; color: var(--vera-workspace-title); }
-.vera-tool-step dl { margin: 3px 0 8px 6px; padding: 3px 12px 5px; border-left: 1px solid var(--vera-workspace-input-line); min-width: 0; }
-.vera-tool-step dt { margin-top: 6px; font-size: 12px; }
-.vera-tool-step dd { margin: 2px 0 5px; }
-.vera-tool-step pre { margin: 0; padding: 7px 9px; max-height: 16rem; overflow: auto; white-space: pre-wrap;
-    overflow-wrap: anywhere; background: var(--vera-workspace-input-bg); border-radius: 5px; color: var(--vera-workspace-title);
-    font-size: 12px; user-select: text; }
+.vera-tool-activity { width:100%; min-width:0; font:inherit; font-size:13px; color:var(--vera-workspace-subtle); }
+.vera-tool-group, .vera-tool-step, .vera-tool-timeline { min-width:0; }
+.vera-tool-group summary { display:flex; align-items:baseline; gap:.4em; max-width:100%; list-style:none; cursor:pointer; padding:4px 0; border-radius:3px; }
+.vera-tool-group summary::-webkit-details-marker { display:none; }
+.vera-tool-group summary:focus-visible, .vera-tool-copy:focus-visible { outline:2px solid currentColor; outline-offset:3px; }
+.vera-tool-group > summary { width:fit-content; flex-wrap:wrap; column-gap:3px; row-gap:0; line-height:1.55; }
+.vera-tool-count strong { font-weight:550; color:var(--vera-workspace-title); }
+.vera-tool-sep { padding:0 2px; }
+.vera-tool-chevron { align-self:center; flex:none; }
+.vera-tool-group[open] > summary > .vera-tool-chevron, .vera-tool-step[open] > summary > .vera-tool-chevron { transform:rotate(90deg); }
+.vera-tool-group summary:hover { color:var(--vera-workspace-title); }
+.vera-tool-timeline { margin:6px 0 5px 1px; border-left:1px solid var(--vera-workspace-input-line); padding-left:12px; }
+.vera-tool-step > summary { width:100%; line-height:1.5; align-items:center; gap:7px; }
+.vera-tool-step > summary > .vera-tool-chevron { margin-left:auto; }
+.vera-tool-kind { color:var(--vera-workspace-text); font-weight:500; flex:none; max-width:65%; overflow:hidden; text-overflow:ellipsis; }
+.vera-tool-inline { font:inherit; font-family:var(--vera-font-mono,ui-monospace,Consolas,monospace); font-size:.94em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.vera-tool-detail { margin:4px 0 10px; }
+.vera-tool-transcript { overflow:hidden; border:1px solid var(--vera-workspace-input-line); border-radius:7px; }
+.vera-tool-text { position:relative; }
+.vera-tool-text + .vera-tool-text { border-top:1px solid var(--vera-workspace-input-line); }
+.vera-tool-text pre { margin:0; padding:9px 31px 9px 11px; max-height:16rem; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--vera-workspace-text); font:12px/1.6 var(--vera-font-mono,ui-monospace,Consolas,monospace); user-select:text; }
+.vera-tool-text.is-output { background:var(--vera-workspace-input-bg); }
+.vera-tool-copy { position:absolute; top:5px; right:4px; display:grid; place-items:center; width:24px; height:24px; border:0; border-radius:4px; color:var(--vera-workspace-subtle); background:transparent; opacity:0; }
+.vera-tool-text:hover .vera-tool-copy, .vera-tool-text:focus-within .vera-tool-copy { opacity:1; }
+.vera-tool-copy:hover { color:var(--vera-workspace-title); }
+.vera-tool-state,.vera-tool-warning { font-size:11px; margin-left:3px; }
+.vera-tool-step[data-outcome="error"] .vera-tool-state,.vera-tool-step[data-outcome="failed"] .vera-tool-state { background:color-mix(in srgb,#d34d55 15%,transparent); color:var(--vera-workspace-text); padding:1px 5px; border-radius:4px; }
+.vera-tool-live { display:block; padding:4px 0; }
+.vera-tool-detail p,.vera-tool-thought { margin:2px 0; padding:3px 0; }
+.vera-tool-detail small { font-family:ui-monospace,Consolas,monospace; }
+@media (hover:none) { .vera-tool-copy { opacity:1; } }

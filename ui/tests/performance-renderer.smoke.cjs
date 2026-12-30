@@ -135,6 +135,29 @@ test('notes, canvas and keyboard behavior in WebView2', { timeout: 75000 }, () =
   await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Home', code: 'Home', windowsVirtualKeyCode: 36 });
   await until(`Number(${zoomControl}.value) < 100 && document.querySelector('.note-canvas-zoom').textContent === ${zoomControl}.value + '%'`);
   assert.notEqual(await run(`document.querySelector('.note-canvas').toDataURL()`), pixelsAtZoom);
+  // Hold PNG completions across multiple edits and release newest first.
+  await run(`window.pendingPng=[];
+    const originalSet=Map.prototype.set;
+    Map.prototype.set=function(key,value){
+      if(typeof value==='symbol' && value.description==='drawing-save')window.saves=this;
+      return originalSet.call(this,key,value);
+    };
+    HTMLCanvasElement.prototype.toBlob=function(cb,...args){
+      return __nativeToBlob.call(this,blob=>pendingPng.push(()=>cb(blob)),...args);
+    };true`);
+  await stroke();
+  await until('pendingPng.length===1');
+  await stroke();
+  await until('pendingPng.length===2');
+  await run('pendingPng.pop()();true');
+  await until('window.saves?.size===0');
+  await stroke();
+  await until('pendingPng.length===2');
+  await run('pendingPng.shift()();true');
+  assert.equal(await run('window.saves.size'),1);
+  await run('pendingPng.pop()();true');
+  await until('window.saves.size===0');
+  await run('HTMLCanvasElement.prototype.toBlob=function(cb,...args){return __nativeToBlob.call(this,b=>setTimeout(()=>cb(b),80),...args)};true');
   // Leave Notes while its asynchronous PNG encoder is deliberately delayed.
   await run(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Проекты').click()`);
   await until(`(async()=> (await window.__notesReloaded.loadWorkspaceNotes()).some(n=>n.drawing?.startsWith('vera-tiles:1:')))()`);
@@ -144,8 +167,17 @@ test('notes, canvas and keyboard behavior in WebView2', { timeout: 75000 }, () =
   await stroke();
   await run(`document.querySelector('.note-clear-canvas').click()`);
   await until(`(async()=> (await window.__notesReloaded.loadWorkspaceNotes()).every(n=>!n.drawing))()`);
+  for(let i=0;i<20;i++){
+    await run('document.querySelector(".notes-list-add").click();true');
+    await until('document.querySelectorAll(".note-list-item").length===2');
+    await stroke();
+    await until('window.saves.size===1');
+    await run('document.querySelector(".note-list-delete").click();true');
+    await until('document.querySelectorAll(".note-list-item").length===1 && window.saves.size===0');
+  }
+  await run('new Promise(resolve=>setTimeout(resolve,500))');
+  assert.deepEqual(await run('(async()=> (await window.__notesReloaded.loadWorkspaceNotes()).map(n=>n.id))()'),['a']);
 }));
-
 
 // Exercise the real Notes view's recovery path after an IndexedDB outage.
 // A legacy localStorage copy is the latest full snapshot, not an additive import.
@@ -166,6 +198,27 @@ test('Notes fallback migration replaces deleted stale IndexedDB rows on reopen',
   await run('window.testAgent.emit({type:"agent_status",ready:true,mode:"text_only"})');
   const openNotes='Array.from(document.querySelectorAll("button")).find(b=>b.textContent.trim()==="Заметки")';
   await wait('!!('+openNotes+')');
+  await run(`localStorage.removeItem("vera_notes_workspace_v1");
+    window.realGetAll=IDBObjectStore.prototype.getAll;
+    IDBObjectStore.prototype.getAll=function(...args){
+      if(this.name==="notes-v2"){
+        const request=realGetAll.apply(this,args);
+        request.addEventListener("success",()=>request.transaction.abort());
+        return request;
+      }
+      return realGetAll.apply(this,args);
+    };true`);
+  await run(openNotes+'.click();true');
+  await wait('!!document.querySelector(".notes-view [role=alert]")');
+  await new Promise(resolve=>setTimeout(resolve,1000));
+  assert.equal(await run('localStorage.getItem("vera_notes_workspace_v1")'),null);
+  await run('IDBObjectStore.prototype.getAll=realGetAll;document.querySelector(".notes-view button").click();true');
+  await wait('document.body.innerText.includes("Old retained note") && document.body.innerText.includes("Stale deleted note")');
+  await command('Page.reload',{ignoreCache:true});
+  await wait('!!window.testAgent.output');
+  await run('window.testAgent.emit({type:"agent_status",ready:true,mode:"text_only"})');
+  await wait('!!('+openNotes+')');
+  await run(`localStorage.setItem('vera_notes_workspace_v1',JSON.stringify([{id:'keep',title:'Recovered latest note',body:'new text',tasks:[],updatedAt:2}]));true`);
   await run(openNotes+'.click();true');
   await wait('localStorage.getItem("vera_notes_workspace_v1")===null');
   const entries=await run(`new Promise((resolve,reject)=>{
@@ -189,4 +242,73 @@ test('Notes fallback migration replaces deleted stale IndexedDB rows on reopen',
   await wait('!!('+openNotes+')'); await run(openNotes+'.click();true');
   await wait('document.body.innerText.includes("Recovered latest note")');
   assert.equal(await run('localStorage.getItem("vera_notes_workspace_v1")'),'{broken backup');
+}));
+test('Notes first launch, cancelled read and backup quota', {timeout:30000}, () => renderer('agent.status = null;', async ({evaluate:run})=>{
+  async function wait(code){
+    for(let n=0;n<200;n++){if(await run(code))return;await new Promise(r=>setTimeout(r,20))}
+    throw Error(code);
+  }
+  await wait('!!window.testAgent.output');
+  await run('window.testAgent.emit({type:"agent_status",ready:true,mode:"text_only"})');
+  const tab = name => 'Array.from(document.querySelectorAll("button")).find(b=>b.textContent.trim()==="'+name+'")';
+  await wait('!!('+tab('Заметки')+')');
+  await run(`window.nativeOpen=IDBFactory.prototype.open;
+    IDBFactory.prototype.open=function(...args){
+      if(args[0]!=='vera-notes')return nativeOpen.apply(this,args);
+      return window.pendingOpen={};
+    };true`);
+  await run(tab('Заметки')+'.click();true');
+  await wait('!!window.pendingOpen');
+  await run(tab('Проекты')+'.click();true');
+  await wait('!document.querySelector(".notes-view")');
+  await run('IDBFactory.prototype.open=nativeOpen;pendingOpen.onerror();true');
+  await new Promise(resolve=>setTimeout(resolve,500));
+  assert.equal(await run('localStorage.getItem("vera_notes_workspace_v1")'),null);
+  await run(tab('Заметки')+'.click();true');
+  await wait('!!document.querySelector(".note-body-input")');
+  assert.equal(await run('document.querySelector(".note-body-input").value'),'');
+  await run(`IDBObjectStore.prototype.put=function(){throw new Error('write failed')};
+    Storage.prototype.setItem=function(){throw new DOMException('full','QuotaExceededError')};
+    const body=document.querySelector('.note-body-input');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(body,'draft');
+    body.dispatchEvent(new Event('input',{bubbles:true}));true`);
+  await wait('document.querySelector(".notes-view [role=alert]")?.textContent.includes("свободное место")');
+  assert.equal(await run('document.querySelector(".note-body-input").value'),'draft');
+}));
+
+test('Notes blocked upgrade closes late connection and retries', {timeout:30000}, () => renderer('agent.status = null;', async ({evaluate:run})=>{
+  await run(moduleSource('noteStorage.ts','__db'));
+  assert.deepEqual(await run(`(async()=>{
+    const frame=document.body.appendChild(document.createElement('iframe'));
+    const old=await new Promise(resolve=>{
+      const r=frame.contentWindow.indexedDB.open('vera-notes',1);
+      r.onupgradeneeded=()=>r.result.createObjectStore('workspace').put([{id:'old',title:'old'}],'notes');
+      r.onsuccess=()=>resolve(r.result);
+    });
+    let count=0,closed=0,current;
+    const open=IDBFactory.prototype.open,close=IDBDatabase.prototype.close;
+    IDBFactory.prototype.open=function(...args){
+      count++;
+      const r=open.apply(this,args);
+      r.addEventListener('success',()=>current=r.result);
+      return r;
+    };
+    IDBDatabase.prototype.close=function(){if(this!==old)closed++;return close.call(this)};
+    const blocked=await __db.loadWorkspaceNotes().then(()=>false,()=>true);
+    old.close();
+    const rows=await __db.loadWorkspaceNotes();
+    const first=current;
+    first.dispatchEvent(new Event('close'));
+    first.close();
+    await __db.loadWorkspaceNotes();
+    first.dispatchEvent(new Event('close'));
+    await __db.loadWorkspaceNotes();
+    const beforeUpgrade=[blocked,rows[0].title,count,closed];
+    await new Promise((resolve,reject)=>{
+      const r=open.call(indexedDB,'vera-notes',3);
+      r.onblocked=()=>reject(Error('blocked by stale database'));
+      r.onsuccess=()=>{r.result.close();resolve()};
+    });
+    return beforeUpgrade;
+  })()`),[true,'old',3,2]);
 }));

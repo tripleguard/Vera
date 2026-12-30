@@ -14,6 +14,10 @@ export default function WorkspaceTerminal({ active, shown, request }: { active: 
     const activeRef = useRef(active);
     activeRef.current = active;
     const [generation, setGeneration] = useState(0);
+    const blockedRef = useRef(false);
+    const [inputError, setInputError] = useState(false);
+    const [clearing, setClearing] = useState(false);
+    const [clearError, setClearError] = useState(false);
     const [phase, setPhase] = useState<'starting' | 'running' | 'exited' | 'error'>('starting');
 
     useEffect(() => {
@@ -62,9 +66,23 @@ export default function WorkspaceTerminal({ active, shown, request }: { active: 
         themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-vera-theme'] });
         applyTheme();
         fit();
+        setClearing(false);
+        setClearError(false);
         let ended = false;
         const onTerminalEvent = (event: VeraTerminalEvent) => {
             if (disposed) return;
+            if (event.type === 'cleared') {
+                if (ended) return;
+                // Queue the viewport change behind prior output on this session's channel.
+                term.write('', () => {
+                    if (disposed || ended) return;
+                    if (event.value) term.clear();
+                    setClearError(!event.value);
+                    setClearing(false);
+                    term.focus();
+                });
+                return;
+            }
             if (event.type === 'output') {
                 term.write(event.value, () => {
                     if (!disposed) desktop?.send('terminal-ack', event.value.length);
@@ -72,12 +90,55 @@ export default function WorkspaceTerminal({ active, shown, request }: { active: 
                 return;
             }
             ended = true;
+            setClearing(false);
             started = false;
             setPhase('exited');
             term.writeln(fmt("\r\n[CMD завершён: {0}]", [event.value]));
         };
+        const encoder = new TextEncoder();
+        const limit = 64 * 1024;
+        let pending = '';
+        let pendingBytes = 0;
+        let sending = false;
+        const drain = async () => {
+            if (sending || !desktop) return;
+            sending = true;
+            try {
+                while (pending && started && !disposed) {
+                    const chunk = pending;
+                    pending = '';
+                    pendingBytes = 0;
+                    while (started && !disposed) {
+                        try {
+                            await desktop.invoke('terminal-input', chunk);
+                            break;
+                        } catch (error) {
+                            // Only a full queue explicitly guarantees no bytes were accepted.
+                            if (error !== 'terminal_busy') {
+                                pending = '';
+                                pendingBytes = 0;
+                                if (!disposed) { blockedRef.current = true; setInputError(true); }
+                                return;
+                            }
+                            await new Promise(resolve => setTimeout(resolve, 16));
+                        }
+                    }
+                }
+            } finally { sending = false; }
+        };
+        blockedRef.current = false;
+        setInputError(false);
         const input = term.onData(data => {
-            if (started) desktop?.send('terminal-input', data);
+            if (!started || disposed || blockedRef.current) return;
+            const size = data.length > limit ? limit + 1 : encoder.encode(data).length;
+            if (pendingBytes + size > limit) {
+                blockedRef.current = true;
+                setInputError(true);
+                return;
+            }
+            pending += data;
+            pendingBytes += size;
+            void drain();
         });
         // Keep Ctrl+C as interrupt unless the user is copying selected text.
         term.attachCustomKeyEventHandler(event => {
@@ -147,15 +208,31 @@ export default function WorkspaceTerminal({ active, shown, request }: { active: 
                     {(phase === 'exited' || phase === 'error') && window.veraDesktop && (
                         <button type="button" onClick={() => setGeneration(value => value + 1)} title={tr("Перезапустить CMD")}>{tr("Перезапустить")}</button>
                     )}
-                    <button type="button" onClick={() => {
-                        // Moving only xterm's viewport desynchronizes its cursor
-                        // from ConPTY's absolute cursor coordinates. Clear both.
-                        terminalRef.current?.clear();
-                        if (phase === 'running') window.veraDesktop?.send('terminal-clear');
-                        terminalRef.current?.focus();
+                    <button type="button" disabled={clearing || phase === 'starting'} onClick={() => {
+                        const term = terminalRef.current;
+                        if (!term) return;
+                        setClearError(false);
+                        if (phase !== 'running') {
+                            term.clear();
+                            term.focus();
+                            return;
+                        }
+                        setClearing(true);
+                        void window.veraDesktop?.invoke('terminal-clear').catch(() => {
+                            if (term !== terminalRef.current) return;
+                            setClearError(true);
+                            setClearing(false);
+                        });
                     }} title={tr("Очистить терминал")}>{tr("Очистить")}</button>
                 </div>
             </div>
+            {clearError && <div role="alert" className="px-3 py-1 text-sm">
+                {tr("Не удалось очистить CMD. Вывод сохранён.", "Could not clear CMD. Output was kept.")}
+            </div>}
+            {inputError && <div role="alert" className="px-3 py-1 text-sm">
+                {tr("Часть ввода могла не попасть в CMD. Проверьте строку.", "Some input may not have reached CMD. Check the command line.")}
+                <button className="ml-2 underline" onClick={() => {blockedRef.current = false; setInputError(false); terminalRef.current?.focus();}}>{tr("Закрыть", "Dismiss")}</button>
+            </div>}
             <div ref={hostRef} className="workspace-terminal-output" />
         </div>
     );

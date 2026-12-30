@@ -33,15 +33,22 @@ async function expectJson<T>(request: Promise<Response>): Promise<T> {
 }
 
 export async function listSessions(fetcher: AuthFetch, archived = false, query = ''): Promise<SessionRecord[]> {
+  return (await listSessionPage(fetcher, archived, query)).sessions;
+}
+
+export type SessionCursor = [boolean, string, string];
+
+export async function listSessionPage(fetcher: AuthFetch, archived: boolean, query: string, cursor?: SessionCursor) {
   const params = new URLSearchParams({
     archived: String(archived),
     limit: '200',
   });
   if (query.trim()) params.set('q', query.trim());
-  const data = await expectJson<{ sessions: SessionRecord[] }>(
+  if (cursor) params.set('cursor', JSON.stringify(cursor));
+  const data = await expectJson<{ sessions: SessionRecord[]; next_cursor?: SessionCursor }>(
     fetcher(`/api/sessions?${params.toString()}`),
   );
-  return data.sessions || [];
+  return { sessions: data.sessions || [], next: data.next_cursor };
 }
 
 export async function getSession(fetcher: AuthFetch, sessionId: string): Promise<SessionRecord | null> {

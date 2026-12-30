@@ -13,6 +13,8 @@ use tauri::{
     WebviewUrl,
 };
 mod webview;
+#[cfg(feature = "rust-chat")]
+pub(crate) mod search;
 use webview::{cdp, native, observe_navigation, protect, set_suspended};
 
 const MAX_TABS: usize = 3;
@@ -24,6 +26,10 @@ pub struct Browser {
     state: Mutex<BrowserState>,
     operation: tauri::async_runtime::Mutex<()>,
     cancelled: Mutex<VecDeque<String>>,
+    search_session: tokio::sync::watch::Sender<String>,
+    search_slot: tokio::sync::Mutex<()>,
+    #[cfg(feature = "rust-chat")]
+    search_pause: Mutex<Option<std::time::Instant>>,
 }
 
 #[derive(Default)]
@@ -73,6 +79,8 @@ pub struct Bounds {
 pub struct Permit {
     request_id: String,
     deadline: u64,
+    #[serde(default)]
+    workflow: bool,
 }
 
 #[derive(Deserialize)]
@@ -83,11 +91,13 @@ pub struct Permit {
     deny_unknown_fields
 )]
 pub enum Command {
+    SearchSession,
     Layout {
         bounds: Option<Bounds>,
     },
     Open {
         url: Option<String>,
+        workflow: Option<bool>,
     },
     Select {
         tab_id: String,
@@ -112,17 +122,25 @@ pub enum Command {
     Observe {
         tab_id: String,
         query: Option<String>,
+        workflow: Option<bool>,
+        document: Option<u64>,
     },
+    AgentBack { tab_id: String, url: String, document: u64 },
+    Scroll { tab_id: String, direction: String, document: u64 },
     Click {
         tab_id: String,
         element: String,
         preview: Option<String>,
+        workflow: Option<bool>,
+        document: Option<u64>,
     },
     Fill {
         tab_id: String,
         element: String,
         text: String,
         submit: Option<bool>,
+        workflow: Option<bool>,
+        document: Option<u64>,
     },
     Cancel {
         request_id: String,
@@ -130,7 +148,13 @@ pub enum Command {
 }
 
 impl Browser {
-    fn permits(&self, permit: &Permit) -> bool {
+    fn permits(&self, app: &AppHandle, permit: &Permit) -> bool {
+        if permit.workflow {
+            #[cfg(feature = "rust-chat")]
+            if !app.try_state::<crate::rust_chat::RustChat>().is_some_and(|chat| chat.kernel.browser_request_active(&permit.request_id)) { return false; }
+            #[cfg(not(feature = "rust-chat"))]
+            { return false; }
+        }
         !permit.request_id.is_empty()
             && permit.request_id.len() <= 64
             && deadline_ok(permit.deadline)
@@ -259,6 +283,16 @@ fn public_url(url: &Url, fixture: Option<u16>) -> bool {
         .any(|suffix| host.ends_with(suffix))
 }
 
+fn workflow_url(url: &Url) -> bool {
+    #[cfg(feature="rust-chat")]
+    if !vera_core::browser_work_url_allowed(url.as_str()) { return false; }
+    if url.host_str() == Some("127.0.0.1") {
+        return fixture_port().is_some_and(|port| url.port() == Some(port))
+            && url.scheme() == "http" && url.username().is_empty() && url.password().is_none();
+    }
+    public_url(url, None) && matches!(url.port_or_known_default(), Some(80 | 443))
+}
+
 fn address(text: &str, fixture: Option<u16>) -> Result<Url, String> {
     let text = text.trim();
     if text.is_empty()
@@ -362,7 +396,7 @@ async fn open(
             .as_ref()
             .is_some_and(|u| vera_core::preview_allowed(u.as_str()));
     #[cfg(feature = "rust-chat")]
-    if preview && permit.is_some_and(|p| browser.permits(p)) {
+    if preview && permit.is_some_and(|p| browser.permits(app, p)) {
         let reuse = {
             let mut state = browser.state.lock().unwrap();
             let active = state.active.clone();
@@ -397,7 +431,14 @@ async fn open(
             return Ok(id);
         }
     }
-    if browser.state.lock().unwrap().tabs.len() >= MAX_TABS {
+    let open_tabs = browser.state.lock().unwrap().tabs.len();
+    if open_tabs + 1 == MAX_TABS && browser.search_slot.try_lock().is_err() {
+        // A user opening the last available tab takes priority. Wake the
+        // ephemeral view and let its Drop run without closing any user tab.
+        browser.search_session.send_modify(|_| {});
+        drop(browser.search_slot.lock().await);
+    }
+    if open_tabs >= MAX_TABS {
         return Err("Открыто три вкладки. Закройте одну из них, чтобы открыть новую".into());
     }
     let id = format!("browser-{:016x}", rand::random::<u64>());
@@ -427,11 +468,11 @@ async fn open(
         view.hide().map_err(err)?;
         let (handle, tab) = (app.clone(), id.clone());
         native(&view, move |core, env| {
-            protect(&core, &env, fixture)?;
+            protect(&core, &env, fixture, None)?;
             observe_navigation(&core, handle, tab, fixture)
         })
         .await?;
-        if permit.is_some_and(|permit| !browser.permits(permit)) {
+        if permit.is_some_and(|permit| !browser.permits(app, permit)) {
             return Err("Запрос браузера отменён или просрочен".into());
         }
         {
@@ -462,7 +503,7 @@ async fn open(
             state.active = Some(id.clone());
         }
         layout(app)?;
-        if permit.is_some_and(|permit| !browser.permits(permit)) {
+        if permit.is_some_and(|permit| !browser.permits(app, permit)) {
             return Err("Запрос браузера отменён или просрочен".into());
         }
         if let Some(url) = url {
@@ -498,10 +539,11 @@ async fn page(
     input: Value,
 ) -> Result<Value, String> {
     let browser = app.state::<Browser>();
-    if !browser.permits(permit) {
+    if !browser.permits(app, permit) {
         return Ok(json!({"code": "expired"}));
     }
     // Window queries run on the Windows UI thread, which also delivers navigation callbacks.
+    let workflow = input["workflow"] == true;
     let window_visible = app.get_window(CHAT).is_some_and(|window| {
         window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(true)
     });
@@ -517,6 +559,12 @@ async fn page(
         }
         if tab.info.failed {
             return Ok(json!({"code": "load_failed"}));
+        }
+        if workflow && input["document"].as_u64().is_some_and(|current| current != tab.info.document) {
+            return Ok(json!({"code":"stale_element"}));
+        }
+        if workflow && !Url::parse(&tab.info.url).ok().is_some_and(|url| workflow_url(&url)) {
+            return Ok(json!({"code":"needs_user"}));
         }
         if !tab.info.ready || tab.info.url.is_empty() {
             return Ok(json!({"code": if tab.info.loading { "loading" } else { "unavailable" }}));
@@ -562,7 +610,7 @@ async fn page(
         let state = browser.state.lock().unwrap();
         let tab = state.tab(tab_id, session)?;
         if !tab.visible
-            || !browser.permits(permit)
+            || !browser.permits(app, permit)
             || tab.world != Some(context)
             || tab.info.document != document
         {
@@ -584,10 +632,10 @@ async fn page(
         json!({"contextId": context, "expression": expression, "returnByValue": true, "awaitPromise":probe}),
     )
     .await?;
-    if probe {
+    if probe || workflow {
         let state = browser.state.lock().unwrap();
         let tab = state.tab(tab_id, session)?;
-        if !browser.permits(permit)
+        if !browser.permits(app, permit)
             || !tab.visible
             || tab.info.document != document
             || tab.world != Some(context)
@@ -595,21 +643,23 @@ async fn page(
             return Ok(json!({"code":"stale_element"}));
         }
     }
-    let result = reply
+    let mut result = reply
         .pointer("/result/value")
         .cloned()
         .ok_or("Снимок страницы недоступен")?;
     if let Some(url) = result["navigate"].as_str() {
         let url = address(url, fixture_port())?;
+        if workflow && !workflow_url(&url) { return Ok(json!({"code":"needs_user"})); }
         let state = browser.state.lock().unwrap();
         let tab = state.tab(tab_id, session)?;
-        if !tab.visible || !browser.permits(permit) || tab.info.document != document {
+        if !tab.visible || !browser.permits(app, permit) || tab.info.document != document {
             return Ok(json!({"code":"stale_element"}));
         }
         drop(state);
         view.navigate(url).map_err(err)?;
         return Ok(json!({"code":"navigated"}));
     }
+    if workflow && result["code"] == "ok" { result["document"] = json!(document); }
     Ok(result)
 }
 
@@ -625,6 +675,13 @@ pub async fn browser_command(
         return Err("Браузер доступен из окна чата".into());
     }
     let browser = app.state::<Browser>();
+    if matches!(command, Command::SearchSession) {
+        // This only scopes an in-flight recovery; it never creates a WebView.
+        browser.search_session.send_if_modified(|old| {
+            if *old == session { false } else { *old = session; true }
+        });
+        return Ok(Value::Null);
+    }
     if let Command::Cancel { request_id } = command {
         browser.cancel(request_id);
         return Ok(Value::Null);
@@ -664,17 +721,19 @@ pub async fn browser_command(
     }
     if permit
         .as_ref()
-        .is_some_and(|permit| !browser.permits(permit))
+        .is_some_and(|permit| !browser.permits(&app, permit))
     {
         return Ok(json!({"code":"expired"}));
     }
+    if matches!(&command, Command::AgentBack{..}|Command::Scroll{..}|Command::Observe{workflow:Some(true),..}|Command::Click{workflow:Some(true),..}|Command::Fill{workflow:Some(true),..}|Command::Open{workflow:Some(true),..})
+        && !permit.as_ref().is_some_and(|p| p.workflow) { return Ok(json!({"code":"expired"})); }
     let agent = || {
         permit
             .as_ref()
             .ok_or_else(|| "Операция требует активного запроса браузера".to_string())
     };
     match command {
-        Command::Open { url } => {
+        Command::Open { url, workflow } => {
             let url = url
                 .as_deref()
                 .map(|value| {
@@ -684,6 +743,10 @@ pub async fn browser_command(
                     )
                 })
                 .transpose()?;
+            if workflow == Some(true) && !url.as_ref().is_some_and(workflow_url) { return Ok(json!({"code":"needs_user"})); }
+            if workflow == Some(true) && browser.state.lock().unwrap().tabs.len() >= MAX_TABS {
+                return Ok(json!({"code":"tab_limit"}));
+            }
             let id = open(&app, &session, url, permit.as_ref()).await?;
             let mut snapshot = browser.state.lock().unwrap().snapshot();
             snapshot["tabId"] = json!(id);
@@ -776,7 +839,29 @@ pub async fn browser_command(
             .await?;
             Ok(Value::Null)
         }
-        Command::Observe { tab_id, query } => {
+        Command::AgentBack { tab_id, url, document } => {
+            let permit = agent()?;
+            let target = address(&url, fixture_port())?;
+            if !workflow_url(&target) { return Ok(json!({"code":"needs_user"})); }
+            let view = {
+                let state = browser.state.lock().unwrap();
+                let tab = state.tab(&tab_id, &session)?;
+                if !tab.visible || !browser.permits(&app, permit) || tab.info.document != document {
+                    return Ok(json!({"code":"stale_element"}));
+                }
+                tab.view.clone()
+            };
+            // Never follow arbitrary browser history: the core supplies the
+            // positively observed previous URL from this task's own stack.
+            view.navigate(target).map_err(err)?;
+            Ok(json!({"code":"navigated"}))
+        }
+        Command::Scroll { tab_id, direction, document } => {
+            if !matches!(direction.as_str(), "up" | "down") { return Ok(json!({"code":"needs_user"})); }
+            page(&app, &session, &tab_id, agent()?,
+                json!({"op":"scroll","direction":direction,"document":document,"workflow":true})).await
+        }
+        Command::Observe { tab_id, query, workflow, document } => {
             if query.as_ref().is_some_and(|q| q.chars().count() > 120) {
                 return Err("Слишком длинная строка поиска".into());
             }
@@ -785,7 +870,7 @@ pub async fn browser_command(
                 &session,
                 &tab_id,
                 agent()?,
-                json!({"op":"observe", "query":query}),
+                json!({"op":"observe", "query":query, "workflow":workflow, "document":document}),
             )
             .await
         }
@@ -793,7 +878,10 @@ pub async fn browser_command(
             tab_id,
             element,
             preview,
+            workflow,
+            document,
         } => {
+            if workflow == Some(true) && preview.is_some() { return Ok(json!({"code":"needs_user"})); }
             if let Some(expected) = preview.as_deref() {
                 #[cfg(feature = "rust-chat")]
                 let local = vera_core::preview_allowed(expected)
@@ -822,7 +910,7 @@ pub async fn browser_command(
                 &session,
                 &tab_id,
                 agent()?,
-                json!({"op":"click", "element":element,"preview":preview}),
+                json!({"op":"click", "element":element,"preview":preview,"workflow":workflow,"document":document}),
             )
             .await
         }
@@ -831,7 +919,10 @@ pub async fn browser_command(
             element,
             text,
             submit,
+            workflow,
+            document,
         } => {
+            if workflow == Some(true) && submit != Some(true) { return Ok(json!({"code":"needs_user"})); }
             if element.len() > 24 || text.chars().count() > 160 {
                 return Err("Некорректный элемент или слишком длинный текст".into());
             }
@@ -840,11 +931,11 @@ pub async fn browser_command(
                 &session,
                 &tab_id,
                 agent()?,
-                json!({"op":"fill", "element":element, "text":text, "submit":submit}),
+                json!({"op":"fill", "element":element, "text":text, "submit":submit, "workflow":workflow,"document":document}),
             )
             .await
         }
-        Command::Layout { .. } | Command::Cancel { .. } => unreachable!(),
+        Command::SearchSession | Command::Layout { .. } | Command::Cancel { .. } => unreachable!(),
     }
 }
 

@@ -79,21 +79,15 @@ function normalizeStoredNotes(parsed: unknown, strict = false): NoteEntry[] {
     }
 }
 
-function loadLegacyNotes(): NoteEntry[] {
-    try {
-        const raw = localStorage.getItem(NOTES_STORAGE_KEY);
-        return raw ? normalizeStoredNotes(JSON.parse(raw)) : [createBlankNote()];
-    } catch {
-        return [createBlankNote()];
-    }
-}
-
 // An invalid backup is not an authoritative snapshot. Keep it untouched and
 // prefer readable IndexedDB notes instead of replacing them with a blank note.
 function legacySnapshot(): NoteEntry[] | null {
     const raw = localStorage.getItem(NOTES_STORAGE_KEY);
     if (raw === null) return null;
-    try { return normalizeStoredNotes(JSON.parse(raw), true); }
+    try {
+        const parsed = JSON.parse(raw);
+        return parsed?.length ? normalizeStoredNotes(parsed, true) : null;
+    }
     catch { return null; }
 }
 
@@ -113,6 +107,7 @@ function formatNoteDate(timestamp: number): string {
 export default function NotesView() {
     const [notes, setNotes] = useState<NoteEntry[]>([]);
     const [notesReady, setNotesReady] = useState(false);
+    const [attempt, setAttempt] = useState(0);
     const [storageError, setStorageError] = useState('');
     const [activeNoteId, setActiveNoteId] = useState('');
     const [taskDraft, setTaskDraft] = useState('');
@@ -124,7 +119,7 @@ export default function NotesView() {
     const canvasStageRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const drawingCanvasRef = useRef<TiledDrawing | null>(null);
-    const drawingSavesRef = useRef(new Map<string, number>());
+    const drawingSavesRef = useRef(new Map<string, symbol>());
     const drawingRef = useRef(false);
     const lastPointRef = useRef<{ x: number; y: number } | null>(null);
     const notesSaveTimerRef = useRef<number | null>(null);
@@ -140,19 +135,25 @@ export default function NotesView() {
         let cancelled = false;
         const hydrate = async () => {
             let loaded: NoteEntry[];
+            let backup: NoteEntry[] | null = null;
             try {
-                const backup = legacySnapshot();
+                backup = legacySnapshot();
                 if (backup) {
                     loaded = backup;
                     await saveWorkspaceNotes(loaded);
                     try { localStorage.removeItem(NOTES_STORAGE_KEY); } catch { /* IndexedDB has the copy. */ }
                 } else {
                     const stored = await loadWorkspaceNotes();
-                    loaded = stored === null ? [createBlankNote()] : normalizeStoredNotes(stored);
+                    loaded = stored === null ? [createBlankNote()] : normalizeStoredNotes(stored, true);
                 }
             } catch {
+                if (cancelled) return;
+                if (!backup) {
+                    setStorageError(tr("Не удалось прочитать заметки"));
+                    return;
+                }
                 notesStorageRef.current = 'legacy';
-                loaded = loadLegacyNotes();
+                loaded = backup;
                 if (!cancelled) setStorageError(tr("Быстрое хранилище заметок недоступно. Используется резервное."));
             }
             if (!cancelled) {
@@ -164,9 +165,10 @@ export default function NotesView() {
         };
         void hydrate();
         return () => { cancelled = true; };
-    }, []);
+    }, [attempt]);
 
     const saveNotes = useCallback((value: NoteEntry[]) => {
+        if (!notesReadyRef.current) return;
         if (notesStorageRef.current === 'legacy') {
             try {
                 localStorage.setItem(NOTES_STORAGE_KEY, JSON.stringify(value));
@@ -225,7 +227,7 @@ export default function NotesView() {
         const drawing = drawingCanvasRef.current;
         if (!activeNote || !drawing || drawing.loading) return;
         const id = activeNote.id;
-        const version = (drawingSavesRef.current.get(id) || 0) + 1;
+        const version = Symbol('drawing-save');
         drawingSavesRef.current.set(id, version);
         void drawing.serialize().then(data => {
             if (drawingSavesRef.current.get(id) !== version) return;
@@ -236,7 +238,12 @@ export default function NotesView() {
             latestNotesRef.current = next;
             saveNotes(next);
             setNotes(next);
-        }).catch(() => setStorageError(tr("Не удалось сохранить рисунок. Проверьте свободное место.")));
+        }).catch(() => {
+            if (drawingSavesRef.current.get(id) === version)
+                setStorageError(tr("Не удалось сохранить рисунок. Проверьте свободное место."));
+        }).finally(() => {
+            if (drawingSavesRef.current.get(id) === version) drawingSavesRef.current.delete(id);
+        });
     }, [activeNote, saveNotes]);
 
     const paintCanvasBackground = useCallback((ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement) => {
@@ -383,6 +390,7 @@ export default function NotesView() {
     };
 
     const deleteNote = (noteId: string) => {
+        drawingSavesRef.current.delete(noteId);
         const next = notes.filter(note => note.id !== noteId);
         const replacement = next[0] || createBlankNote();
         setNotes(next.length ? next : [replacement]);
@@ -422,13 +430,22 @@ export default function NotesView() {
         if (!ctx) return;
         paintCanvasBackground(ctx, canvas);
         drawingCanvasRef.current?.clear();
-        if (activeNote) drawingSavesRef.current.set(activeNote.id, (drawingSavesRef.current.get(activeNote.id) || 0) + 1);
+        if (activeNote) drawingSavesRef.current.delete(activeNote.id);
         loadedDrawingSourceRef.current = null;
         updateActiveNote({ drawing: undefined });
     };
 
     const completedTasks = activeNote?.tasks.filter(task => task.done).length || 0;
 
+    if (!notesReady && storageError) {
+        return <section className="notes-view no-drag-region">
+            <p role="alert" className="p-4">{storageError}</p>
+            <button type="button" className="settings-footer-button secondary" onClick={() => {
+                setStorageError('');
+                setAttempt(value => value + 1);
+            }}>{tr("Повторить загрузку")}</button>
+        </section>;
+    }
     if (!notesReady) {
         return <section className="notes-view no-drag-region" aria-live="polite">{tr("Загружаю заметки…")}</section>;
     }

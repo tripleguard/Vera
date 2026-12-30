@@ -1,62 +1,82 @@
-import { memo, useState } from 'react';
-import { ChevronRight, Terminal, Wrench } from 'lucide-react';
+import { Fragment, memo, useRef, useState } from 'react';
+import { ChevronRight, Copy } from 'lucide-react';
 import { tr, useVeraLocale } from '../services/i18n';
 import type { ToolStep } from '../services/toolActivity';
+import { actionTitle, exitCode, inputLine, kind, outputText, summary } from './toolPresentation';
 import './toolActivity.css';
 
-function label(state: string) {
+function stateText(state: string) {
     switch (state) {
         case 'running': return tr('Выполняется', 'Running');
-        case 'ok': return tr('Готово', 'Done');
+        case 'ok': return '';
         case 'error': case 'failed': return tr('Ошибка', 'Failed');
         case 'cancelled': return tr('Остановлено', 'Stopped');
         case 'partial': return tr('Частично', 'Partial');
         case 'needs_input': return tr('Нужно уточнение', 'Needs input');
-        default: return tr('Результат не получен', 'No result received');
+        default: return tr('Без результата', 'No result');
     }
 }
 
-function Arguments({ text }: { text: string }) {
-    let args: unknown;
-    try { args = JSON.parse(text); } catch { /* diagnostic masking or clipping: keep the original safe excerpt */ }
-    if (args && typeof args === 'object' && !Array.isArray(args)) {
-        const { command, script, ...rest } = args as Record<string, unknown>;
-        if (typeof command === 'string' || typeof script === 'string') {
-            return <>{typeof command === 'string' && <><dt>{tr('Команда','Command')}</dt><dd><pre>{command}</pre></dd></>}
-                {typeof script === 'string' && <><dt>{tr('Скрипт','Script')}</dt><dd><pre>{script}</pre></dd></>}
-                {Object.keys(rest).length > 0 && <><dt>{tr('Аргументы','Arguments')}</dt><dd><pre>{JSON.stringify(rest, null, 2)}</pre></dd></>}</>;
-        }
-    }
-    return <><dt>{tr('Аргументы','Arguments')}</dt><dd><pre>{text}</pre></dd></>;
+function ToolText({ text, input }: { text: string; input?: boolean }) {
+    const ref=useRef<HTMLPreElement>(null);
+    const [feedback,setFeedback]=useState('');
+    const label=input?tr('Скопировать запрос','Copy request'):tr('Скопировать вывод','Copy output');
+    return <div className={'vera-tool-text '+(input?'is-input':'is-output')}>
+        <pre ref={ref} tabIndex={0} aria-label={input?tr('Запрос','Request'):tr('Вывод','Output')}>{text}</pre>
+        <button type="button" className="vera-tool-copy" title={feedback||label} aria-label={feedback||label}
+            onClick={async()=>{try{await navigator.clipboard.writeText(text);setFeedback(tr('Скопировано','Copied'));}
+            catch{if(ref.current){const r=document.createRange();r.selectNodeContents(ref.current);const s=window.getSelection();s?.removeAllRanges();s?.addRange(r);setFeedback(tr('Выделено: Ctrl+C','Selected: Ctrl+C'));}}}}
+            onBlur={()=>setFeedback('')}><Copy aria-hidden="true" size={13}/></button>
+        {feedback&&<span className="sr-only" role="status">{feedback}</span>}
+    </div>;
 }
 
-function ToolCard({ step, fallback }: { step: ToolStep; fallback: string }) {
-    const [open, setOpen] = useState(false);
-    const shell = ['shell','bash','powershell','project_terminal','run_code'].includes(step.name);
-    const state = step.outcome ?? fallback;
-    return <details className="vera-tool-step" data-outcome={state} onToggle={e => setOpen(e.currentTarget.open)}>
-        <summary><ChevronRight size={13} className="vera-tool-chevron" aria-hidden="true"/>
-            {shell ? <Terminal size={14} aria-hidden="true"/> : <Wrench size={13} aria-hidden="true"/>}
-            <code>{step.name}</code><span className="vera-tool-outcome">{label(state)}</span></summary>
-        {open && <dl>
-            {step.historical ? <dd>{tr('В истории сохранён итог. Команда и вывод не записываются на диск.',
-                'History keeps the outcome. The command and output are not saved to disk.')}</dd> :
-                <>{step.args && <Arguments text={step.args}/>}
-                    <dt>{tr('Вывод','Output')}</dt><dd>{step.result ? <pre>{step.result}</pre> :
-                        state === 'running' ? tr('Ожидаю результат…','Waiting for the result…') :
-                        tr('Вывод не получен.','No output received.')}</dd></>}
-            {step.clipped && <dd>{tr('Показана только часть вывода.','Only part of the output is shown.')}</dd>}
-            {step.errorCode && <><dt>{tr('Код ошибки','Error code')}</dt><dd><code>{step.errorCode}</code></dd></>}
-        </dl>}
+function ActionRow({step:s,fallback,en}:{step:ToolStep;fallback:string;en:boolean}){
+    const [open,setOpen]=useState(false);
+    const state=s.outcome??fallback, code=exitCode(s), request=inputLine(s,en);
+    const status=code!=null && code!==0 ? tr('Код выхода ','Exit code ')+code : stateText(state);
+    const output=outputText(s);
+    return <details className="vera-tool-step" data-outcome={state}
+        data-action={kind(s.name)==='browser' && request ? s.args?.split(':')[0] : undefined}
+        onToggle={e=>{if(e.target===e.currentTarget)setOpen(e.currentTarget.open)}}>
+        <summary><span className="vera-tool-kind">{actionTitle(s,en)}</span>
+            {request&&<code className="vera-tool-inline">{request.split('\n',1)[0]}</code>}
+            {status&&<span className="vera-tool-state">{status}</span>}
+            <ChevronRight className="vera-tool-chevron" size={12} aria-hidden="true"/></summary>
+        {open&&<div className="vera-tool-detail">
+            {s.historical ? <p>{tr('В истории сохранён итог. Команда и вывод не записываются на диск.','History keeps the outcome. The command and output are not saved to disk.')}</p> :
+                <>{(request||output)&&<div className="vera-tool-transcript">
+                    {request&&<ToolText input text={request}/>}
+                    {output&&<ToolText text={output}/>}
+                </div>}
+                {!output&&<p>{state==='running'?tr('Ожидаю результат…','Waiting for the result…'):tr('Нет вывода.','No output.')}</p>}
+                {s.clipped&&<p>{tr('Показана только часть вывода.','Only part of the output is shown.')}</p>}</>}
+            {s.errorCode&&<small>{s.errorCode}</small>}
+        </div>}
     </details>;
 }
 
-export const ToolActivity = memo(function ToolActivity({ steps, fallback = 'unknown' }:
-    { steps: ToolStep[]; fallback?: string }) {
-    useVeraLocale();
-    if (!steps.length) return null;
-    return <div className="vera-workspace-message-row vera-tool-activity" role="group"
-        aria-label={tr('Действия Веры','Vera’s actions')}>
-        {steps.map(s => <ToolCard key={s.key} step={s} fallback={fallback}/>)}
+export const ToolActivity=memo(function ToolActivity({steps,thoughts=[],fallback='unknown',continuing=false}:
+    {steps:ToolStep[];thoughts?:number[];fallback?:string;continuing?:boolean}){
+    const {locale}=useVeraLocale(), en=locale==='en';
+    const [open,setOpen]=useState(false);
+    if(!steps.length)return null;
+    const running=steps.find(s=>!s.outcome && fallback==='running');
+    const trouble=steps.find(s=>['failed','error'].includes(s.outcome??fallback))??steps.find(s=>!['ok','running'].includes(s.outcome??fallback));
+    return <div className="vera-workspace-message-row vera-tool-activity" role="group" aria-label={tr('Действия Веры','Vera’s actions')}>
+        <details className="vera-tool-group" onToggle={e=>{if(e.target===e.currentTarget)setOpen(e.currentTarget.open)}}>
+            <summary>{summary(steps,en).map(({verb,item},i)=><span className="vera-tool-count" key={i}>
+                {i>0&&<span aria-hidden="true" className="vera-tool-sep"> · </span>}{verb&&verb+' '}<strong>{item}</strong></span>)}
+                {trouble&&<span className="vera-tool-warning">{stateText(trouble.outcome??fallback)}</span>}
+                <ChevronRight className="vera-tool-chevron" size={12} aria-hidden="true"/></summary>
+            {open&&<div className="vera-tool-timeline">
+                {steps.map((s,i)=><Fragment key={s.key}>
+                    {thoughts.includes(i)&&<p className="vera-tool-thought">{tr('Мысль','Thought')}</p>}
+                    <ActionRow step={s} en={en} fallback={fallback}/></Fragment>)}
+                {thoughts.includes(steps.length)&&<p className="vera-tool-thought">{tr('Мысль','Thought')}</p>}</div>}
+        </details>
+        {(running||continuing)&&<span className="vera-tool-live" role="status" data-turn-status>
+            {running ? tr('Выполняется: ','Running: ')+(inputLine(running,en)&&kind(running.name)==='browser'?inputLine(running,en):actionTitle(running,en))
+                :tr('Продолжаю работу…','Continuing…')}</span>}
     </div>;
 });

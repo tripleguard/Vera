@@ -11,7 +11,7 @@ interface VeraDesktopApi {
     startTerminal(size: { cols: number; rows: number }, callback: (event: VeraTerminalEvent) => void): Promise<void>;
 }
 
-type VeraTerminalEvent = { type: 'output'; value: string } | { type: 'exit'; value: number };
+type VeraTerminalEvent = { type: 'cleared'; value: boolean } | { type: 'output'; value: string } | { type: 'exit'; value: number };
 
 interface Window {
     veraDesktop?: VeraDesktopApi;

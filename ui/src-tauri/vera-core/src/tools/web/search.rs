@@ -60,7 +60,7 @@ impl Settings {
     }
 
     pub(super) fn for_query(mut self, query: &str) -> Self {
-        if query.starts_with("дата выхода ") || query.ends_with(" release date") {
+        if crate::web_context::release::is_release_lookup(query) {
             self.page_bytes = self.report_bytes.min(192 * 1024);
             self.focus = Some(format!("{query} release released launch launched дата вышла начало продаж"));
         }
@@ -110,11 +110,38 @@ impl Settings {
 
 pub(super) async fn execute(http: &Http, settings: &Settings, query: &str) -> WebOutput {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    let mut candidates = match find(http, settings, query).await {
+    let candidates = match find(http, settings, query).await {
         Ok(candidates) => candidates,
         Err(error) => return WebOutput::network(error),
     };
 
+    from_candidates(http, settings, query, candidates, deadline).await
+}
+
+// Browser output is not evidence. Accept only bounded public links, apply the
+// same policy as HTTP search and read the actual pages through the guarded client.
+pub(super) async fn recover(http: &Http, settings: &Settings, query: &str, links: Vec<String>,
+    previous: &[Url], deadline: tokio::time::Instant) -> Option<WebOutput>
+{
+    let mut hits = Vec::new();
+    for raw in links.into_iter().take(6) {
+        if raw.len() > 2048 { continue; }
+        let Some(mut url) = super::public_url(&raw) else { continue };
+        url.set_fragment(None);
+        let host = url.host_str().unwrap_or_default();
+        if host == "google.com" || host.ends_with(".google.com") || !settings.domains.allows(&url)
+            || previous.contains(&url) || hits.iter().any(|h: &Hit| h.url == url) { continue; }
+        hits.push(Hit { title: String::new(), url });
+        if hits.len() == settings.candidates { break; }
+    }
+    if hits.is_empty() { return None; }
+    diversify(&mut hits);
+    let output = from_candidates(http, settings, query, hits, deadline).await;
+    output.evidence.is_some().then_some(output)
+}
+
+async fn from_candidates(http: &Http, settings: &Settings, query: &str,
+    mut candidates: Vec<Hit>, deadline: tokio::time::Instant) -> WebOutput {
     let pages = if settings.deep {
         // Overlap one public refinement with ordinary page reads. Never send
         // snippets, generated headings or conversation history to the engine.

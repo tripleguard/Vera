@@ -469,7 +469,13 @@ impl Snapshot {
     }
 }
 
+// Only one consecutive group of read-only tool calls in a single provider response.
+#[derive(Default)]
+pub(crate) struct SearchBatch(std::sync::Weak<Snapshot>);
+
 pub(crate) struct Memory {
+    #[cfg(test)]
+    read_count: std::sync::atomic::AtomicUsize,
     path: PathBuf,
     access: Mutex<()>,
     snapshot: Mutex<Option<Arc<Snapshot>>>,
@@ -488,6 +494,8 @@ pub(crate) struct Recall {
 impl Memory {
     pub fn new(profile: &Path) -> Self {
         Self {
+            #[cfg(test)]
+            read_count: Default::default(),
             path: profile.join("memory.json"),
             access: Mutex::new(()),
             snapshot: Mutex::new(None),
@@ -495,6 +503,8 @@ impl Memory {
     }
 
     fn read_bytes(&self) -> Result<Option<Vec<u8>>, String> {
+        #[cfg(test)]
+        self.read_count.fetch_add(1, Ordering::Relaxed);
         match read(&self.path, MAX_FILE) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -549,6 +559,22 @@ impl Memory {
         let current = Arc::new(Snapshot { bytes, data, index: OnceLock::new() });
         *cached = Some(current.clone());
         Ok(current)
+    }
+
+    pub(crate) fn search_batch(&self, query: &str, batch: &mut SearchBatch) -> Result<String, String> {
+        let snapshot = {
+            let _guard = self.access.lock().unwrap();
+            let current = self.snapshot.lock().unwrap().as_ref()
+                .filter(|s| batch.0.ptr_eq(&Arc::downgrade(s))).cloned();
+            if let Some(snapshot) = current {
+                snapshot
+            } else {
+                let fresh = self.read_snapshot()?;
+                batch.0 = Arc::downgrade(&fresh);
+                fresh
+            }
+        };
+        Ok(snapshot.data.recall(query, Some(&snapshot)))
     }
 
     fn read(&self) -> Result<Data, String> {
@@ -1325,6 +1351,30 @@ mod tests {
         assert!(!gone.failed && !gone.has_memory && gone.context.is_empty());
         std::fs::write(&m.path, b"").unwrap();
         assert!(m.turn("project lunar", false, &stop).failed);
+    }
+
+    #[test]
+    fn consecutive_searches_share_one_read_until_write_or_new_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = Memory::new(dir.path());
+        let original = br#"{"facts":[{"id":"f1","text":"project comet"}]}"#;
+        std::fs::write(&m.path, original).unwrap();
+        let mut batch = SearchBatch::default();
+        for _ in 0..4 {
+            assert!(m.search_batch("project comet", &mut batch).unwrap().contains("project comet"));
+        }
+        assert_eq!(m.read_count.load(Ordering::Relaxed), 1);
+        m.api(MemoryAction::UpdateFact {
+            id: "f1".into(), pinned: Some(true), category: None,
+            text: Some("project lunar".into()),
+        }).unwrap();
+        let after = m.search_batch("project lunar", &mut batch).unwrap();
+        assert!(after.contains("project lunar") && !after.contains("project comet"));
+        std::fs::write(&m.path, original).unwrap();
+        assert!(m.search_batch("project comet", &mut SearchBatch::default()).unwrap().contains("project comet"));
+        std::fs::write(&m.path, b"{").unwrap();
+        assert!(m.search_batch("project lunar", &mut SearchBatch::default()).is_err());
+        assert!(m.search_batch("project lunar", &mut batch).is_err());
     }
 
     #[test]

@@ -2661,14 +2661,16 @@ test('Inline tool activity for a real Rust shell read and restored receipt', {ti
         await until(()=>!!release,'first model request reached the local fixture',12000);
         await wait("!!document.querySelector('[data-turn-status]') && !document.querySelector('.vera-tool-step')",'no silent gap before the tool call');
         release();
-        await wait("document.querySelector('.vera-tool-step')?.dataset.outcome==='ok' && document.querySelector('.message-bubble.role-assistant')?.textContent.includes('Содержимое проверено.')",'real shell read completed');
+        await wait("document.querySelector('.vera-tool-group') && document.querySelector('.message-bubble.role-assistant')?.textContent.includes('Содержимое проверено.')",'real shell read completed');
+        await chat.evaluate("document.querySelector('.vera-tool-group > summary').click()");
+        await wait("document.querySelector('.vera-tool-step')?.dataset.outcome==='ok'",'group exposes tool in chronological order');
         assert.equal(await chat.evaluate("document.querySelectorAll('.vera-tool-step pre').length"),0);
         await chat.evaluate("document.querySelector('.vera-tool-step summary').click()");
         await wait(`document.querySelector('.vera-tool-step pre')?.textContent===${JSON.stringify(command)}`,'actual command');
         if (process.env.VERA_TOOL_ACTIVITY_SCREENSHOT) {
             await chat.command('Emulation.setDeviceMetricsOverride',{width:1200,height:840,deviceScaleFactor:1,mobile:false});
             const clip=await chat.evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
-                const e=document.querySelector('.vera-tool-step'), r=e.getBoundingClientRect();
+                const e=document.querySelector('.vera-tool-group'), r=e.getBoundingClientRect();
                 resolve({x:Math.max(0,Math.floor(r.x)-10),y:Math.max(0,Math.floor(r.y)-9),
                     width:Math.min(Math.ceil(r.width)+20,innerWidth-Math.floor(r.x)+10),
                     height:Math.ceil(r.height)+18,scale:1});
@@ -2677,13 +2679,15 @@ test('Inline tool activity for a real Rust shell read and restored receipt', {ti
             await fs.writeFile(process.env.VERA_TOOL_ACTIVITY_SCREENSHOT,Buffer.from(shot.data,'base64'));
         }
         const details=await chat.evaluate("document.querySelector('.vera-tool-step').textContent");
-        assert.match(details,/exit=0\s+# Sample project/); assert.match(details,/вывод сокращён|часть вывода/);
+        assert.doesNotMatch(details,/exit=0/);assert.match(details,/# Sample project/); assert.match(details,/вывод сокращён|часть вывода/);
         const id=await chat.evaluate("localStorage.getItem('vera_active_session_id')");
         const saved=savedMessages(app.directory,id).find(row=>row.role==='assistant');
         const receipt=JSON.parse(saved.metadata_json).tool_receipts[0];
         assert.equal(receipt.name,'shell');assert.equal(receipt.outcome,'ok');
         assert.doesNotMatch(saved.metadata_json,/PUBLIC-FIXTURE-LINE|TotalCount/);
         await chat.command('Page.reload',{ignoreCache:true});
+        await wait("!!document.querySelector('.vera-tool-group')",'restored group');
+        await chat.evaluate("document.querySelector('.vera-tool-group > summary').click()");
         await wait("document.querySelector('.vera-tool-step')?.dataset.outcome==='ok'",'restored receipt');
         await chat.evaluate("document.querySelector('.vera-tool-step summary').click()");
         await wait("document.querySelector('.vera-tool-step')?.textContent.includes('не записываются на диск')",'no fabricated historical output');
@@ -5536,6 +5540,61 @@ test('Real Qwen in WebView2 covers browser, scheduling, Windows routing, Office/
     }
 });
 
+test('Real Qwen in WebView2 cancels during history reads without restarting llama-server', { timeout: 130000, skip: !process.env.VERA_RUST_CHAT_REAL_GGUF }, async t => {
+    const reservation = net.createServer().listen(0, '127.0.0.1');
+    await once(reservation, 'listening');
+    const { port } = reservation.address();
+    await new Promise(resolve => reservation.close(resolve));
+    const weights = path.resolve(process.env.VERA_RUST_CHAT_REAL_GGUF);
+    const origin = `http://127.0.0.1:${port}`;
+    let app;
+    try {
+        app = await appFor(undefined, undefined, undefined, async directory => {
+            const data = dataPath(directory);
+            await fs.mkdir(data, { recursive: true });
+            await fs.writeFile(path.join(data, 'config.json'), JSON.stringify({
+                model: { path: weights, ctx_size: 8192, server_port: port, device: 'none', threads: 6, threads_batch: 6 },
+            }));
+        });
+        const chat = await app.view('chat');
+        await until(async () => {
+            try { return (await fetch(`${origin}/health`, { signal: AbortSignal.timeout(500) })).ok; }
+            catch { return false; }
+        }, 'Rust started its own llama-server', 45000).catch(async error => {
+            const log = await fs.readFile(path.join(dataPath(app.directory), 'logs/llama-server.rust.log'), 'utf8').catch(() => '');
+            throw new Error(`${error.message}\n${app.log()}\n${log.slice(-2500)}`);
+        });
+        const data = dataPath(app.directory);
+        const keyFiles = (await fs.readdir(data)).filter(name => name.startsWith('.runtime-key-'));
+        assert.equal(keyFiles.length, 1);
+        const key = (await fs.readFile(path.join(data, keyFiles[0]), 'utf8')).trim();
+
+        const slots = () => readSlots(origin, key);
+        const owned = () => JSON.parse(powershell(`
+            ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$env:VERA_FIXTURE_PID AND Name='llama-server.exe'" | ForEach-Object ProcessId)
+        `, { VERA_FIXTURE_PID: String(app.child.pid) }));
+        const before = owned();
+        assert.equal(before.length, 1);
+        await send(chat, `Объясни каждое слово подробно. ${'Слово '.repeat(280)}`);
+        await until(async () => (await slots())?.some(slot => slot.is_processing === true), 'One slot began processing');
+        const id = await chat.evaluate("localStorage.getItem('vera_active_session_id')");
+        const page = chat.evaluate(`window.__TAURI_INTERNALS__.invoke('agent_session', {action:{type:'messages',session_id:${JSON.stringify(id)}}})`);
+        await chat.evaluate(`document.querySelector('[aria-label="Остановить ответ"]').click()`);
+        await until(async () => {
+            const state = await slots();
+            return state?.length > 0 && state.every(slot => slot.is_processing === false);
+        }, 'Cancelled real request released the inference slot', 25000);
+        await until(() => chat.evaluate(`!document.querySelector('[aria-label="Остановить ответ"]')`), 'Cancelled real request reached the UI');
+        assert.deepEqual((await fs.readdir(data)).filter(name => name.startsWith('.runtime-key-')), keyFiles);
+
+        assert.equal((await page).session_id, id);
+        assert.deepEqual(owned(), before);
+        assert.deepEqual(savedMessages(app.directory, id).map(row => row.role), ['user']);
+    } finally {
+        await app?.stop();
+    }
+});
+
 test('Real Qwen in WebView2 uses Rust tools and recovers after a model crash', { timeout: 470000, skip: !process.env.VERA_RUST_CHAT_REAL_GGUF }, async t => {
     const reservation = net.createServer().listen(0, '127.0.0.1');
     await once(reservation, 'listening');
@@ -6743,4 +6802,33 @@ test('Public research feeds a verified workbook', {timeout:420000}, async t=>{
             assert.deepEqual(await fs.readdir(root),['Report.xlsx']);
         }
     }finally{await app?.stop();await provider?.close();await fixture.close()}
+});
+
+test('Consecutive memory searches use a single read-only batch', {timeout:60000},async()=>{
+    let app;
+    const fixture=await mockProvider(({payload,response})=>{
+        response.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8'});
+        if(!payload.messages.some(m=>m.role==='tool')){
+            const calls=['станции','позывной'].map((query,index)=>({
+                index,id:'memory-'+index,type:'function',function:{name:'memory_search',arguments:JSON.stringify({query})}
+            }));
+            response.write('data: '+JSON.stringify({choices:[{delta:{tool_calls:calls}}]})+'\n\n');
+            response.write('data: '+JSON.stringify({choices:[{delta:{},finish_reason:'tool_calls'}]})+'\n\n');
+        }else response.write(frame('БЕРЕГ-78'));
+        response.end('data: [DONE]\n\n');
+        return true;
+    });
+    try {
+        app=await appFor(fixture.endpoint,'fixture');
+        const chat=await app.view('chat');
+        const saved=await nextAnswer(app,chat,'Запомни: позывной станции БЕРЕГ-78.');
+        const pathToMemory=path.join(dataPath(app.directory),'memory.json');
+        const before=await fs.readFile(pathToMemory,'utf8');
+        const answer=await nextAnswer(app,chat,'Какие инструменты памяти доступны? Вспомни позывной.',saved.id);
+        const evidence=fixture.calls.at(-1).payload.messages.filter(m=>m.role==='tool');
+        assert.equal(evidence.length,2);
+        for(const item of evidence)assert.match(item.content,/БЕРЕГ-78/);
+        assert.equal(await fs.readFile(pathToMemory,'utf8'),before);
+        assert.deepEqual(JSON.parse(answer.metadata_json).tool_receipts.map(r=>r.name),['memory_search','memory_search']);
+    }finally{await app?.stop();await fixture.close();}
 });

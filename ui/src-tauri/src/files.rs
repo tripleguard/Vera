@@ -20,6 +20,7 @@ use std::{
 use tauri::{ipc::Response, AppHandle, Manager, Url, Webview, WebviewWindow};
 pub(crate) mod folder_browser;
 mod office_preview;
+mod directory;
 use tauri_plugin_opener::OpenerExt;
 
 const MAX_FILE: usize = 20 * 1024 * 1024;
@@ -32,6 +33,7 @@ pub enum Operation {
     WorkspaceParentFolder(PathBuf),
     WorkspaceConfirmFolder(PathBuf),
     WorkspaceListDirectory(PathBuf),
+    WorkspaceDirectoryPage(directory::Query),
     WorkspaceCreateFile {
         root: PathBuf,
         directory: PathBuf,
@@ -77,22 +79,6 @@ fn absolute(path: &Path) -> Result<&Path, String> {
     } else {
         Err("Ожидается абсолютный путь к файлу или папке".into())
     }
-}
-
-fn entries(path: &Path) -> Result<Vec<Entry>, String> {
-    Ok(fs::read_dir(absolute(path)?)
-        .map_err(error)?
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let meta = entry.metadata().ok()?;
-            Some(Entry {
-                name: entry.file_name().to_string_lossy().into_owned(),
-                path: entry.path(),
-                is_directory: meta.is_dir(),
-                size: if meta.is_file() { meta.len() } else { 0 },
-            })
-        })
-        .collect())
 }
 
 fn create_workspace_file(root: &Path, directory: &Path, name: &str) -> Result<Entry, String> {
@@ -305,7 +291,8 @@ pub async fn desktop_files(
         Operation::WorkspaceListDrives => Ok(json!(folder_browser::drive_list()?)),
         Operation::WorkspaceParentFolder(path) => Ok(json!(folder_browser::parent(&path)?)),
         Operation::WorkspaceConfirmFolder(path) => Ok(json!(folder_browser::confirm(path)?)),
-        Operation::WorkspaceListDirectory(path) => Ok(json!(entries(&path)?)),
+        Operation::WorkspaceListDirectory(path) => Ok(json!(directory::first(path)?.entries)),
+        Operation::WorkspaceDirectoryPage(query) => serde_json::to_value(directory::page(query)?).map_err(error),
         Operation::WorkspaceCreateFile {
             root,
             directory,

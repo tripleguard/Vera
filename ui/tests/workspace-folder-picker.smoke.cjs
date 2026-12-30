@@ -53,7 +53,7 @@ for (const locale of ['ru', 'en']) test('Workspace navigation: ' + locale + ' in
       summaries[path.dirname(target)] = [{name:path.basename(target), path:target, isDirectory:true, size:0}];
     }
     await wait('!!document.querySelector(".welcome-directory") && document.documentElement.lang === '+q(locale), 'Welcome with matching language');
-    await run('(()=>{const api=window.veraDesktop;const invoke=api.invoke.bind(api);const ancestors='+q(summaries)+';api.invoke=(action,value)=>action==="workspace-list-directory"&&Object.hasOwn(ancestors,value)?Promise.resolve(ancestors[value]):invoke(action,value);})()');
+    await run('(()=>{const api=window.veraDesktop;const invoke=api.invoke.bind(api);const ancestors='+q(summaries)+';api.invoke=(action,value)=>action==="workspace-directory-page"&&Object.hasOwn(ancestors,value.path)?Promise.resolve({entries:ancestors[value.path]}):invoke(action,value);})()');
     await chat.command('Emulation.setDeviceMetricsOverride',{width:locale==='ru'?1180:980,height:locale==='ru'?760:640,deviceScaleFactor:1,mobile:false});
     const theme=locale==='en'?'obsidian':'sakura';
     await widget.evaluate('window.veraDesktop.send("theme-updated",'+q(theme)+'); true');
@@ -83,7 +83,28 @@ for (const locale of ['ru', 'en']) test('Workspace navigation: ' + locale + ' in
     assert.equal(await selected(),project);
     await click(expand);
     await wait('!document.querySelector(".workspace-tree")?.textContent.includes("main.rs")','Chevron collapses without changing path');
+    if(locale==='ru'){
+      for(let i=0;i<204;i++)await fs.writeFile(path.join(source,'zz-'+String(i).padStart(3,'0')+'.txt'),'');
+      await click(expand);
+      await wait('!!document.querySelector(".workspace-page-next")','Nested page available');
+      await click('.workspace-page-next');
+      await wait('document.querySelector(".workspace-tree").textContent.includes("zz-203.txt")','Last child reachable');
+      await click(expand);
+      await wait('!document.querySelector(".workspace-page-prev")','Nested page disposed on collapse');
+      await run(`window.oldPageInvoke=window.veraDesktop.invoke;
+        window.veraDesktop.invoke=(type,v)=>type==='workspace-directory-page' && v.path===${q(source)}
+          ?new Promise(resolve=>window.finishChild=()=>resolve({entries:[{name:'STALE_ROW',path:'x'}]}))
+          :oldPageInvoke(type,v);true`);
+      await click(expand);
+      await wait('!!window.finishChild','Pending child');
+      await run('window.veraDesktop.invoke=oldPageInvoke;true');
+    }
     await enter(sourceSelector); await isPage(source);
+    if(locale==='ru'){
+      await run('finishChild();true');
+      await wait('!!document.querySelector(".workspace-page-next")','New root is paged');
+      assert.equal(await run('document.querySelector(".workspace-tree").textContent.includes("STALE_ROW")'),false);
+    }
     await wait('document.querySelector(".workspace-tree")?.textContent.includes("main.rs")','Native source directory');
     await enter('.workspace-parent-row'); await isPage(project);
     await wait('document.querySelector(".workspace-tree")?.textContent.includes("notes.txt")','Parent directory restored');

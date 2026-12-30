@@ -7,7 +7,7 @@ const windowActions = new Set(['toggle-chat', 'get-widget-visibility', 'set-widg
     'widget-state', 'widget-run', 'widget-roam', 'widget-stop', 'get-widget-autonomy', 'set-widget-autonomy',
     'get-widget-seated', 'set-widget-seated', 'widget-perch', 'widget-quick-action', 'widget-gaze', 'widget-music-playing', 'widget-cancel-roam', 'take-widget-actions']);
 const chatActions = new Set(['minimize-chat', 'toggle-chat-fullscreen', 'quit-app', 'stop-timer-alarm', 'restart-app', 'window-state', 'runtime-update-status', 'check-vera-release']);
-const fileActions = new Set(['workspace-list-drives', 'workspace-parent-folder', 'workspace-confirm-folder', 'workspace-list-directory', 'workspace-create-file', 'workspace-office-preview', 'workspace-open-file', 'workspace-reveal-item', 'projects-list', 'projects-trash', 'open-external-url', 'clipboard-write-image']);
+const fileActions = new Set(['workspace-list-drives', 'workspace-parent-folder', 'workspace-confirm-folder', 'workspace-list-directory', 'workspace-directory-page', 'workspace-create-file', 'workspace-office-preview', 'workspace-open-file', 'workspace-reveal-item', 'projects-list', 'projects-trash', 'open-external-url', 'clipboard-write-image']);
 const terminalActions = new Set(['terminal-input', 'terminal-resize', 'terminal-ack', 'terminal-clear', 'terminal-stop']);
 const events = new Set(['theme-changed', 'widget-visibility-changed', 'window-state-changed',
     'widget-motion', 'widget-drag-motion', 'widget-state', 'widget-reaction', 'widget-autonomy-changed', 'widget-seated-changed', 'mini-actions-ready', 'runtime-update']);
@@ -50,6 +50,9 @@ export async function initDesktop(): Promise<void> {
             void request.catch(error => console.error(type, error));
         },
         async invoke<T>(type: string, value?: unknown): Promise<T> {
+            if (type === 'terminal-input' || type === 'terminal-clear') {
+                return invoke<T>('terminal_control', { id: terminalId, action: { type: type.slice(9), value } });
+            }
             const result = await call<T>(type, value);
             if (type === 'workspace-list-directory' && Array.isArray(result)) {
                 result.sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory)

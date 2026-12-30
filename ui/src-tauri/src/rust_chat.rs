@@ -190,6 +190,10 @@ impl RustChat {
             ]
         };
         kernel.set_project_roots(roots);
+        if crate::smoke_dir().is_none() || crate::smoke_dir().as_deref() == root.parent() {
+            let search_app = app.clone();
+            kernel.set_search_view(move |session, query| crate::browser::search::lookup(search_app.clone(), session, query));
+        }
         if let Some(process) = &managed {
             kernel.set_projector(process.vision(), process.projector_warning.clone());
         }

@@ -55,13 +55,114 @@ pub(crate) fn selected<'a>(request: &'a str, query: &str) -> Option<&'a str> {
 // use the original short question, never extra tokens from its proposed query.
 pub(crate) fn question(text: &str) -> Option<&str> {
     static ASK: LazyLock<Regex> = LazyLock::new(|| Regex::new(
-        r"(?i)^(?:когда|где|кто|сколько|како[йе]|какая|какие|when|where|who|which|how many|what)\s+"
+        r"(?i)^(?:когда|где|кто|сколько|како[йе]|какая|какие|какова|почему|за что|(?:что|ч[её]|чо) такое|when|where|who|which|how many|how much|why|what)\s+"
     ).unwrap());
     let text = text.trim().trim_end_matches(['?', '!', '.']);
     static PERSONAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(
         r"(?i)\b(?:я|меня|мне|нас|мы|ты|тебе|тебя|его|ему|её|е[йе]|она|он|они|их|него|них|ней|i|me|us|you|him|her|it|they|them)\b"
     ).unwrap());
     (ASK.is_match(text) && !PERSONAL.is_match(text) && safe_phrase(text) && can_offer(text)).then_some(text)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FreshKind { Price, RoleChange }
+
+fn role_event(text:&str)->bool { role_events(text)!=0 }
+
+fn role_events(text:&str)->u8 {
+    // Separate event kinds, so dismissal cannot stand in for resignation.
+    static EVENT:LazyLock<Regex>=LazyLock::new(|| Regex::new(r"(?ix)\b(?:
+        (уволен[аыо]?|увольнен\w*|уволили|отстранил\w*|отстран[её]н\w*|сняли\s+с\s+должности|fired|dismissed|replaced\s+as)
+       |(отставк\w*|уш[её]л\s+с\s+поста|resign\w*|stepped\s+down|stepping\s+down)
+       |(назначен\w*|назначил\w*|переизбран\w*|appointed|reappointed)
+       |(восстанов(?:лен|ил)\w*|вернул\w*\s+к\s+должности|reinstat\w*)
+       |(retired|выш[её]л\s+на\s+пенсию)
+    )\b").unwrap());
+    EVENT.captures_iter(text).fold(0,|mask,c| {
+        mask | (1..=5).find(|&i|c.get(i).is_some()).map_or(0,|i|1<<(i-1))
+    })
+}
+
+// Normalize only explicit dates, not relative times or publication metadata.
+fn role_date(raw:&str)->Option<chrono::NaiveDate> {
+    let parts=raw.split(|c:char| !c.is_alphanumeric()).filter(|p|!p.is_empty()).collect::<Vec<_>>();
+    let [a,b,c]=parts.as_slice() else { return None };
+    let (year,month,day)=if a.len()==4 && a.bytes().all(|b|b.is_ascii_digit()) {
+        (*a,*b,*c)
+    } else if a.as_bytes().first().is_some_and(u8::is_ascii_digit) { (*c,*b,*a) } else { (*c,*a,*b) };
+    let month=month.to_lowercase();
+    let month=month.parse().ok().or_else(||[
+        ("jan","январ"),("feb","феврал"),("mar","март"),("apr","апрел"),("may","мая"),("jun","июн"),
+        ("jul","июл"),("aug","август"),("sep","сентябр"),("oct","октябр"),("nov","ноябр"),("dec","декабр")
+    ].iter().position(|(en,ru)|month.starts_with(*en)||month.starts_with(*ru)).map(|i|i as u32+1))?;
+    chrono::NaiveDate::from_ymd_opt(year.parse().ok()?,month,day.trim_end_matches(char::is_alphabetic).parse().ok()?)
+}
+
+/// A short public question that needs fresh evidence even if a small local
+/// model thinks it knows the answer. This does not turn general definitions,
+/// private questions, example commands or multi-action tasks into web requests.
+pub(crate) fn fresh_question(text: &str) -> Option<(&str, FreshKind)> {
+    static PRICE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?ix)^(?:(?:сколько\s+(?:сейчас\s+)?сто(?:ит|ят)|какова\s+(?:сейчас\s+)?цена|какая\s+(?:сейчас\s+)?цена|what\s+(?:is|are)\s+(?:the\s+)?(?:current\s+)?price(?:s)?)\s+|how\s+much\s+(?:does|do|is|are)\s+.+?\b(?:cost|costs|price|priced|worth)\b)"
+    ).unwrap());
+    static ROLE_ASK: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?i)^(?:когда|почему|за что|кто|when|why|who)\s+"
+    ).unwrap());
+    static ROLE_NOW: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?ix)^(?:кто\s+(?:сейчас|ныне|теперь)\b.*\b(?:директор\w*|руководител\w*|президент\w*|глава|ceo)|who\s+(?:is\s+currently|currently\s+is|is\s+now)\b.*\b(?:ceo|president|director|head))\b"
+    ).unwrap());
+    static EXCLUDED: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?ix)\b(?:во\s+встроенном\s+браузере|in\s+(?:the\s+)?(?:built-in|vera)\s+browser|в\s+google|(?:in|on)\s+google|в\s+(?:текущем\s+)?проекте|загугл\w*|мам[ауые]|пап[ауые]|сестр[ауые]|брат[ауе]?|доч(?:ка|ери|ь)|сын[ауе]?|mother|father|sister|brother|daughter|son|как\s+сказать|в\s+игре|перевод\w*|пример\w*|цитат\w*|вымышленн\w*|код\w*|скрипт\w*|напиши|создай|сделай|запусти|сохрани|купи|закажи|оплати|example|sample|fictional|write|create|run|execute|buy|order|pay)\b"
+    ).unwrap());
+    // Search only the literal first clause of "…? why?", not arbitrary follow-on text.
+    let clean=text.trim().trim_end_matches(['?', '!', '.']);
+    let first=clean.split_once('?').filter(|(_,tail)|matches!(tail.trim().to_ascii_lowercase().as_str(),"why"|"почему"|"за что"))
+        .map_or(text,|(head,_)|head);
+    let query=question(first)?;
+    if EXCLUDED.is_match(query) { return None; }
+    if PRICE.is_match(query) { return Some((query,FreshKind::Price)); }
+    if ROLE_ASK.is_match(query) && query.split_whitespace().count()>=4
+        && (role_event(query) || ROLE_NOW.is_match(query) || {
+            static ACTIVE:LazyLock<Regex>=LazyLock::new(||Regex::new(r"(?i)^(?:when|why)\s+did\s+.+?\s+(?:fire|dismiss)\s+\S+").unwrap());
+            ACTIVE.is_match(query)
+        }) {
+        return Some((query,FreshKind::RoleChange));
+    }
+    None
+}
+
+/// If a small model summarized a dated role change only by month/year,
+/// retain the source's exact dated sentence instead of inventing or assigning
+/// a date ourselves. Never synthesize a day from publication metadata.
+pub(crate) fn missing_role_dates(query:&str, answer:&str, evidence:&Value)->Vec<String> {
+    static WHEN:LazyLock<Regex>=LazyLock::new(||Regex::new(r"(?i)^(?:когда|when)\s+").unwrap());
+    static EXACT_DATE:LazyLock<Regex>=LazyLock::new(||Regex::new(r"(?ix)\b(?:
+        (?:19|20)\d{2}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}[./-](?:19|20)\d{2}
+        |\d{1,2}\s+(?:январ[ья]|феврал[ья]|марта|апрел[ья]|мая|июн[ья]|июл[ья]|августа|сентябр[ья]|октябр[ья]|ноябр[ья]|декабр[ья]|jan(?:uary)?\.?|feb(?:ruary)?\.?|mar(?:ch)?\.?|apr(?:il)?\.?|may|jun(?:e)?\.?|jul(?:y)?\.?|aug(?:ust)?\.?|sep(?:t(?:ember)?)?\.?|oct(?:ober)?\.?|nov(?:ember)?\.?|dec(?:ember)?\.?)\s+(?:19|20)\d{2}
+        |(?:jan(?:uary)?\.?|feb(?:ruary)?\.?|mar(?:ch)?\.?|apr(?:il)?\.?|may|jun(?:e)?\.?|jul(?:y)?\.?|aug(?:ust)?\.?|sep(?:t(?:ember)?)?\.?|oct(?:ober)?\.?|nov(?:ember)?\.?|dec(?:ember)?\.?)\s+\d{1,2}(?:st|nd|rd|th)?,?\s+(?:19|20)\d{2}
+    )\b").unwrap());
+    if !WHEN.is_match(query) {return vec![];}
+    let answer_events=role_events(answer);
+    let dates:std::collections::HashSet<_>=EXACT_DATE.find_iter(answer).filter_map(|m|role_date(m.as_str())).collect();
+    let mut found=Vec::new();
+    let mut seen=std::collections::HashSet::new();
+    static BOUNDARY:LazyLock<Regex>=LazyLock::new(|| Regex::new(r"(?:[!?;]|\.\s+|\n)").unwrap());
+    for item in evidence.as_array().into_iter().flatten() {
+        let Some(text)=item["text"].as_str() else {continue};
+        for date in EXACT_DATE.find_iter(text) {
+            let Some(day)=role_date(date.as_str()) else {continue};
+            let start=BOUNDARY.find_iter(&text[..date.start()]).last().map_or(0,|m|m.end());
+            let end=BOUNDARY.find(&text[date.end()..]).map_or(text.len(),|m|date.end()+m.start());
+            let fragment=text[start..end].trim();
+            let events=role_events(fragment);
+            if fragment.len()<=500 && events!=0 && (!dates.contains(&day) || events & !answer_events != 0) && seen.insert((day,events)) {
+                let quote=web::display_excerpt(fragment);
+                if !found.contains(&quote) {found.push(quote);}
+                if found.len()>=2 {return found;}
+            }
+        }
+    }
+    found
 }
 
 pub(crate) fn topic(text: &str) -> Option<&str> {
@@ -186,7 +287,9 @@ impl Kernel {
     ) -> Result<Brief, StreamError> {
         let request = WebRequest::Search(query.to_owned());
         let call = self.start_direct_tool(request.name(), &request.arguments())?;
-        let mut output = web::report_sources(&self.web_http, &self.profile_dir, query, false).await;
+        let started = tokio::time::Instant::now();
+        let output = web::report_sources(&self.web_http, &self.profile_dir, query, false).await;
+        let mut output = self.recover_search(query, input, output, started, true).await;
         self.tool_finish(&call, &output.result)?;
         let mut pages = Vec::new();
         if let Some(items) = output.evidence.as_ref().and_then(Value::as_array) {
@@ -215,9 +318,11 @@ impl Kernel {
             (
                 json!({"status":"unavailable","evidence":[]}),
                 if output.result.error_code == Some("search_limited") {
-                    format!("\n\n{}",output.result.message)
+                    format!("\n\n{}{}",output.result.message, output.browser_notice)
                 } else {
-                    "\n\nНе удалось прочитать веб-источники. Сведения не проверены.".into()
+                    format!("{}{}", input.language.pick(
+                        "\n\nНе удалось прочитать веб-источники. Сведения не проверены.",
+                        "\n\nCould not read web sources. The information is unverified."), output.browser_notice)
                 },
             )
         } else {
@@ -240,6 +345,51 @@ impl Kernel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_clear_public_fresh_questions_are_required() {
+        for text in ["сколько стоит мальборо красное", "Сколько сейчас стоит билет в музей?",
+            "Какая цена ноутбука?", "How much does a train ticket cost?", "What is the current price of silver?"] {
+            assert_eq!(fresh_question(text).map(|(_,kind)|kind),Some(FreshKind::Price),"{text}");
+        }
+        for text in ["когда был уволен ддженсен хуанг и за что", "Когда директор компании ушёл в отставку?",
+            "Why was the director of the company dismissed?", "Who is currently the CEO of Acme Corp?"] {
+            assert_eq!(fresh_question(text).map(|(_,kind)|kind),Some(FreshKind::RoleChange),"{text}");
+        }
+        for text in ["че такое камасутра", "Что такое Rust?", "When was Rome founded?",
+            "Сколько стоит моя квартира?", "Когда меня уволили?", "Когда уволили папу из компании?", "When did father resign from the company?", "Почему был уволен мой коллега?",
+            "Сколько стоит билет без интернета?", "Сколько стоит билет во встроенном браузере?",
+            "Объясни пример «сколько стоит билет»", "Сколько стоит билет и купи его",
+            "How much does my house cost?", "Who was fired?", "Why did they resign?",
+            "How much does a ticket cost and buy it", "How much is 2 plus 2?", "How much is a meter in feet?",
+            "How much is one dollar in cents?", "How much does a kilogram weigh?", "How much are 3 and 4?"] {
+            assert!(fresh_question(text).is_none(),"{text}");
+        }
+        assert_eq!(question("че такое камасутра"),Some("че такое камасутра"));
+    }
+    #[test]
+    fn exact_role_date_is_kept_as_source_quote_not_guessed() {
+        assert_eq!(fresh_question("when did Harbor Corp fire Jane Roe again? why?"), Some(("when did Harbor Corp fire Jane Roe again", FreshKind::RoleChange)));
+        assert!(fresh_question("when did Harbor Corp fire Jane Roe? send my notes").is_none());
+        assert!(fresh_question("when did Example Corp fire Jane Roe again? why?").is_none());
+        let evidence=json!([
+            {"text":"Publication: November 10, 2026. On November 12, 2026, the board announced that the director resigned."},
+            {"text":"On 23 November 2026, the board reinstated the director. No reason was stated."}
+        ]);
+        let quotes=missing_role_dates("когда директор ушел в отставку","В ноябре 2026 года.",&evidence);
+        assert_eq!(quotes.len(),2);
+        assert!(quotes.iter().any(|q|q.contains("November 12, 2026")));
+        assert!(quotes.iter().any(|q|q.contains("23 November 2026")));
+        assert_eq!(missing_role_dates("когда директор вернулся", "В ноябре.", &json!([{"text":"23 ноября 2026 года совет восстановил директора в должности."}])).len(),1);
+        assert!(!quotes.iter().any(|q|q.contains("November 10")));
+        assert_eq!(missing_role_dates("когда директор ушел в отставку","Ушёл в отставку 12 ноября 2026 года.",&evidence).len(),1);
+        assert_eq!(missing_role_dates("когда директор ушел в отставку","Событие было 12 ноября 2026 года. Восстановлен 23 ноября 2026 года.",&evidence).len(),1);
+        assert!(missing_role_dates("когда директор ушел в отставку","Отставка 12 ноября 2026 года. Восстановлен 23 ноября 2026 года.",&evidence).is_empty());
+        assert_eq!(role_date("Nov. 12, 2026"),role_date("12 ноября 2026"));
+        assert_eq!(role_date("2026-11-12"),role_date("12.11.2026"));
+        assert!(role_date("2026-11-32").is_none());
+        assert!(missing_role_dates("почему директор ушел в отставку","В ноябре.",&evidence).is_empty());
+        assert!(missing_role_dates("когда директор ушел в отставку","В ноябре.",&json!([{"text":"Publication: 12 November 2026."}])).is_empty());
+    }
     #[test]
     fn public_subject_is_not_the_action() {
         for text in [

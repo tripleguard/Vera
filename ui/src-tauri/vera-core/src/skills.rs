@@ -291,6 +291,8 @@ mod tests {
 }
 
 impl Skill {
+    pub(crate) fn is_browser(&self) -> bool { self.name == "browser" && self.allowed_tools.iter().any(|tool| tool == "browser") }
+
     pub(crate) fn allowed_tools(&self) -> impl Iterator<Item = &str> {
         self.allowed_tools.iter().map(String::as_str)
     }

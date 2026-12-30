@@ -1,3 +1,4 @@
+import { useDirectoryPages, type WorkspaceEntry } from './components/useDirectoryPages';
 import { AboutSettings } from './components/AboutSettings';
 import { PreferenceGroup, PreferenceRow } from './components/PreferenceRows';
 import { ScheduledTasks } from './components/ScheduledTasks';
@@ -18,7 +19,7 @@ import { workspaceFolderError } from './services/workspaceFolderErrors';
 import { WorkspaceLogPanel, type LogEntry } from './components/WorkspaceLogPanel';
 import { ToolActivity } from './components/ToolActivity';
 import { indexToolTurns, readToolReceipts, type ToolStep } from './services/toolActivity';
-import { addEntry, diagnosticText, TurnLogBuffer } from './services/modelJournal';
+import { addEntry, diagnosticText, TurnLogBuffer, toolSummary, chatCommand } from './services/modelJournal';
 import { WorkspaceFileMenu, WorkspaceFileNameDialog, type WorkspaceFileMenuPosition, type WorkspaceFileTarget } from './components/WorkspaceFileMenu';
 import { Fragment, Component, useSyncExternalStore, useEffect, useState, useRef, useCallback, useMemo, useLayoutEffect, useId, memo, lazy, Suspense, type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -26,6 +27,7 @@ import { HardDrive, Menu, X, ExternalLink, FolderOpen, FileText, FileStack, File
 import { AssistantMessageText } from './components/AssistantMessageText';
 import { version as appVersion } from '../package.json';
 import { attachmentImage, connectAgent, type AgentConnection, veraFetch, WORKSPACE_DIRECTORY_STORAGE_KEY, type AttachmentRef } from './services/agentTransport';
+import { invoke as invokeNative, isTauri as isNativeWindow } from '@tauri-apps/api/core';
 import type { BrowserRequest } from './services/browser';
 import { ColorSchemes } from './components/ColorSchemes';
 import { useVeraTheme, type VeraThemeId } from './services/theme';
@@ -65,6 +67,7 @@ const MemoryMap = lazy(() => import('./components/MemoryMap'));
 
 const RUNTIME_MODEL_STORAGE_KEY = 'vera_runtime_model_name';
 const WORKSPACE_PANEL_WIDTH_STORAGE_KEY = 'vera_workspace_panel_width';
+const MESSAGE_WINDOW_SIZE = 120;
 const WORKSPACE_MIN_PANEL_WIDTH = 300;
 const WORKSPACE_MIN_CHAT_WIDTH = 300;
 const WORKSPACE_PANEL_WIDTH_PROPERTY = '--vera-workspace-panel-width';
@@ -89,12 +92,7 @@ const VISION_SUPPORT_OPTIONS = [
 
 type WorkspacePanelMode = 'files' | 'terminal' | 'browser' | 'context';
 
-type WorkspaceEntry = {
-    name: string;
-    path: string;
-    isDirectory: boolean;
-    size: number;
-};
+
 
 type ProjectEntry = {
     name: string;
@@ -2159,8 +2157,7 @@ function WorkspaceTreeRow({
     entry,
     parentPath,
     depth,
-    expandedPaths,
-    directoryChildren,
+    pages, pager,
     loadingPaths,
     onToggleDirectory,
     onEnterDirectory,
@@ -2170,15 +2167,15 @@ function WorkspaceTreeRow({
     entry: WorkspaceEntry;
     parentPath: string;
     depth: number;
-    expandedPaths: Set<string>;
-    directoryChildren: Record<string, WorkspaceEntry[]>;
+    pages: ReturnType<typeof useDirectoryPages>['pages'];
+    pager: ReturnType<typeof useDirectoryPages>['pager'];
     loadingPaths: Set<string>;
     onToggleDirectory: (entry: WorkspaceEntry) => void;
     onEnterDirectory: (path: string) => void;
     onOpenFile: (entry: WorkspaceEntry) => void;
     onFileMenu: (event: FileMenuEvent, directory: string) => void;
 }) {
-    const isExpanded = entry.isDirectory && expandedPaths.has(entry.path);
+    const isExpanded = entry.isDirectory && !!pages[entry.path];
     const isLoading = loadingPaths.has(entry.path);
 
     const handleDragStart = (event: React.DragEvent<HTMLButtonElement>) => {
@@ -2225,14 +2222,13 @@ function WorkspaceTreeRow({
                     <span className="workspace-tree-name">{entry.name}</span>
                 </button>
             )}
-            {isExpanded && (directoryChildren[entry.path] || []).map(child => (
+            {isExpanded && pages[entry.path].entries.map(child => (
                 <WorkspaceTreeRow
                     key={child.path}
                     entry={child}
                     parentPath={entry.path}
                     depth={depth + 1}
-                    expandedPaths={expandedPaths}
-                    directoryChildren={directoryChildren}
+                    pages={pages} pager={pager}
                     loadingPaths={loadingPaths}
                     onToggleDirectory={onToggleDirectory}
                     onEnterDirectory={onEnterDirectory}
@@ -2240,6 +2236,7 @@ function WorkspaceTreeRow({
                     onFileMenu={onFileMenu}
                 />
             ))}
+            {isExpanded && pager(entry.path)}
         </>
     );
 }
@@ -2312,11 +2309,10 @@ function WorkspacePanel({
     const navigation = useRef(0);
     const focusNavigation = useRef(false);
     const browsingDrives = showDrives || !rootPath;
-    const [rootEntries, setRootEntries] = useState<WorkspaceEntry[]>([]);
-    const [directoryChildren, setDirectoryChildren] = useState<Record<string, WorkspaceEntry[]>>({});
-    const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
-    const [loadingPaths, setLoadingPaths] = useState<Set<string>>(new Set());
     const [fileError, setFileError] = useState('');
+    const { pages, loadingPaths, toggleDirectory, pager, load } = useDirectoryPages(browsingDrives ? '' : rootPath, setFileError);
+    const rootEntries = pages[rootPath]?.entries ?? [];
+    const refreshRoot = () => void load(rootPath);
     const [fileMenu, setFileMenu] = useState<WorkspaceFileMenuPosition | null>(null);
     const [createTarget, setCreateTarget] = useState<WorkspaceFileTarget | null>(null);
     const closeFileMenu = useCallback(() => setFileMenu(null), []);
@@ -2383,9 +2379,6 @@ function WorkspacePanel({
             focusNavigation.current = true;
             setShowDrives(false);
             if (before !== confirmed) {
-                setRootEntries([]);
-                setDirectoryChildren({});
-                setExpandedPaths(new Set());
                 commitWorkspaceDirectory(confirmed);
             }
         } catch (reason) {
@@ -2394,83 +2387,6 @@ function WorkspacePanel({
             if (id === navigation.current) setNavigating(false);
         }
     }
-
-    const loadDirectory = useCallback(async (directoryPath: string) => {
-        if (!ipcRenderer || !directoryPath) return [];
-        return await ipcRenderer.invoke('workspace-list-directory', directoryPath) as WorkspaceEntry[];
-    }, []);
-
-    const refreshRoot = useCallback(async () => {
-        if (!rootPath || browsingDrives) return;
-        setFileError('');
-        setLoadingPaths(previous => new Set(previous).add(rootPath));
-        try {
-            const entries = await loadDirectory(rootPath);
-            if (currentDirectory() !== rootPath) return;
-            setRootEntries(entries);
-            setDirectoryChildren({});
-            setExpandedPaths(new Set());
-        } catch (error) {
-            if (currentDirectory() !== rootPath) return;
-            setFileError(error instanceof Error ? error.message : tr("Не удалось прочитать папку"));
-        } finally {
-            setLoadingPaths(previous => {
-                const next = new Set(previous);
-                next.delete(rootPath);
-                return next;
-            });
-        }
-    }, [loadDirectory, rootPath, browsingDrives]);
-
-    useEffect(() => {
-        setRootEntries([]);
-        setExpandedPaths(new Set());
-        setDirectoryChildren({});
-        if (rootPath && !browsingDrives) void refreshRoot();
-    }, [refreshRoot, rootPath, browsingDrives]);
-
-    useEffect(() => {
-        let current = true;
-        const refreshFiles = () => {
-            if (rootPath && !browsingDrives) void loadDirectory(rootPath).then(entries => {
-                if (current) setRootEntries(entries);
-            }).catch(() => { /* Keep the last listing until manual refresh. */ });
-        };
-        window.addEventListener('vera-workspace-files-changed', refreshFiles);
-        return () => {
-            current = false;
-            window.removeEventListener('vera-workspace-files-changed', refreshFiles);
-        };
-    }, [loadDirectory, rootPath, browsingDrives]);
-
-    const toggleDirectory = async (entry: WorkspaceEntry) => {
-        if (expandedPaths.has(entry.path)) {
-            setExpandedPaths(previous => {
-                const next = new Set(previous);
-                next.delete(entry.path);
-                return next;
-            });
-            return;
-        }
-        if (!directoryChildren[entry.path]) {
-            setLoadingPaths(previous => new Set(previous).add(entry.path));
-            try {
-                const entries = await loadDirectory(entry.path);
-                if (currentDirectory() !== rootPath) return;
-                setDirectoryChildren(previous => ({ ...previous, [entry.path]: entries }));
-            } catch (error) {
-                if (currentDirectory() === rootPath) setFileError(error instanceof Error ? error.message : tr("Не удалось прочитать папку"));
-                return;
-            } finally {
-                setLoadingPaths(previous => {
-                    const next = new Set(previous);
-                    next.delete(entry.path);
-                    return next;
-                });
-            }
-        }
-        setExpandedPaths(previous => new Set(previous).add(entry.path));
-    };
 
     const openFile = async (entry: WorkspaceEntry) => {
         if (!ipcRenderer) return;
@@ -2500,22 +2416,7 @@ function WorkspacePanel({
         const created = await ipcRenderer.invoke<WorkspaceEntry>('workspace-create-file', { ...target, name });
         if (currentDirectory() !== target.root) return;
         setFileError('');
-        let entries: WorkspaceEntry[];
-        try {
-            entries = await loadDirectory(target.directory);
-        } catch {
-            // Creation succeeded. Display the returned file even if the directory cannot be refreshed.
-            const previous = target.directory === target.root ? rootEntries : directoryChildren[target.directory] || [];
-            entries = [...previous.filter(entry => entry.path !== created.path), created];
-            setFileError(tr("Файл создан. Не удалось обновить содержимое папки."));
-        }
-        if (currentDirectory() !== target.root) return;
-        if (target.directory === target.root) {
-            setRootEntries(entries);
-        } else {
-            setDirectoryChildren(previous => ({ ...previous, [target.directory]: entries }));
-            setExpandedPaths(previous => new Set(previous).add(target.directory));
-        }
+        await load(target.directory, created, 'created');
     };
 
     const rootName = rootPath.split(/[\\/]/).filter(Boolean).pop() || rootPath;
@@ -2644,8 +2545,7 @@ function WorkspacePanel({
                                 entry={entry}
                                 parentPath={rootPath}
                                 depth={0}
-                                expandedPaths={expandedPaths}
-                                directoryChildren={directoryChildren}
+                                pages={pages} pager={pager}
                                 loadingPaths={loadingPaths}
                                 onToggleDirectory={toggleDirectory}
                                 onEnterDirectory={navigateFolder}
@@ -2653,6 +2553,7 @@ function WorkspacePanel({
                                 onFileMenu={showFileMenu}
                             />
                         ))}
+                        {!browsingDrives && pager(rootPath)}
                     </div>
                     {fileMenu && <WorkspaceFileMenu position={fileMenu} onClose={closeFileMenu}
                         onCreate={() => {
@@ -3098,7 +2999,7 @@ function ChatView({
     }, []);
     const [miniMicRequest, setMiniMicRequest] = useState<number | null>(null);
     const voiceStartRef = useRef(false);
-    const [renderWindow, setRenderWindow] = useState(120);
+    const [renderWindow, setRenderWindow] = useState(MESSAGE_WINDOW_SIZE);
     const streamDraftsRef = useRef(new Map<string, { sessionId: string | null; message: Message }>());
     const closedStreamsRef = useRef(new Set<string>());
     const chunkFlushRafRef = useRef<number | null>(null);
@@ -3165,6 +3066,9 @@ function ChatView({
     useEffect(() => {
         activeSessionIdRef.current = activeSessionId;
         writeActiveSessionId(activeSessionId);
+        if (isNativeWindow()) void invokeNative('browser_command', {
+            session: activeSessionId || '', command: { type: 'search-session' },
+        }).catch(() => { /* Without an attached chat, browser search stays disabled. */ });
     }, [activeSessionId]);
 
     const handleMinimize = useCallback(() => {
@@ -3299,7 +3203,7 @@ function ChatView({
         setInput('');
         setComposerExpanded(false);
         setAttachedFile(null);
-        setRenderWindow(120);
+        setRenderWindow(MESSAGE_WINDOW_SIZE);
         setHistoryCursor(null);
         setHasMoreHistory(false);
         setLoadingOlder(false);
@@ -3364,7 +3268,7 @@ function ChatView({
                 setMessages(history);
                 setHistoryCursor(page.next_before_id);
                 setHasMoreHistory(page.has_more);
-                setRenderWindow(120);
+                setRenderWindow(MESSAGE_WINDOW_SIZE);
                 hydratedSessionIdRef.current = sessionId;
                 sessionHydratedRef.current = true;
                 setIsSessionHydrated(true);
@@ -3415,7 +3319,7 @@ function ChatView({
             setComposerExpanded(false);
             setAttachedFile(null);
         }
-        setRenderWindow(120);
+        setRenderWindow(MESSAGE_WINDOW_SIZE);
         setHistoryCursor(null);
         setHasMoreHistory(false);
         setLoadingOlder(false);
@@ -3883,7 +3787,7 @@ function ChatView({
                             } else if (data.type === 'tool_call' || (data.type === 'chat' && data.role === 'assistant')
                                 || (data.type === 'task_status' && ['completed','cancelled','failed'].includes(data.state))) {
                                 const thought = journal.take(eventSession, taskId);
-                                if (thought) appendLog(tr('Мысли модели', 'Model reasoning'), 'info', thought, eventSession, taskId);
+                                if (thought) appendLog(tr('Мысли модели', 'Model reasoning'), 'info', thought, eventSession, taskId, {phase:'thought'});
                             }
                         }
                         if (data.type === 'chat_chunk' || data.type === 'thought_chunk') {
@@ -3929,11 +3833,9 @@ function ChatView({
                         }
                         // Project the same bounded tool event into the journal and the chat, even if a different session is open.
                         if (data.type === 'tool_call') {
-                            const args = data.args && Object.keys(data.args).length
-                                ? JSON.stringify(data.args, null, 2)
-                                : undefined;
+                            const args = toolSummary(data.args);
                             appendLog(fmt("Запуск инструмента: {0}", [data.name]), 'info', args, sessionId, taskId,
-                                {phase:'call', name:data.name, step:data.step});
+                                {phase:'call', name:data.name, step:data.step, preview:chatCommand(data.name,data.chat_args ?? data.args)});
                         } else if (data.type === 'tool_result') {
                             const outcome = data.outcome || data.status;
                             const labels: Record<string, string> = {
@@ -3943,8 +3845,8 @@ function ChatView({
                             appendLog(
                                 `${data.name}: ${labels[outcome] || tr("ошибка")}`,
                                 outcome === 'ok' ? 'success' : outcome === 'error' ? 'error' : 'info',
-                                data.result ? String(data.result) : undefined, sessionId, taskId,
-                                {phase:'result', name:data.name, step:data.step, outcome, errorCode:data.error_code, clipped:data.output_truncated === true},
+                                JSON.stringify({output_chars: String(data.result ?? '').length, error_code: data.error_code}), sessionId, taskId,
+                                {phase:'result', name:data.name, step:data.step, outcome, preview:diagnosticText(data.result && String(data.result)), errorCode:data.error_code, clipped:data.output_truncated === true},
                             );
                         } else if (data.type === 'task_status') {
                             const taskLabels: Record<string, string> = {
@@ -4156,10 +4058,6 @@ function ChatView({
         }
         messagesEndRef.current?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth' });
     }, [messages, reduceMotion]);
-
-    useEffect(() => {
-        setRenderWindow(120);
-    }, []);
 
     useEffect(() => {
         return () => {
@@ -4677,7 +4575,7 @@ function ChatView({
                         <button
                             onClick={() => {
                                 if (messages.length > visibleMessages.length) {
-                                    setRenderWindow(prev => Math.min(messages.length, prev + 120));
+                                    setRenderWindow(prev => Math.min(messages.length, prev + MESSAGE_WINDOW_SIZE));
                                 } else {
                                     void loadOlderMessages();
                                 }
@@ -4708,7 +4606,8 @@ function ChatView({
                                 onImageContextMenu={openImageContextMenu}
                                 onRewind={rewindEnabled ? chooseRewind : undefined}
                             />
-                            {msg.role === 'user' && trace && <ToolActivity steps={trace.steps} fallback={
+                            {msg.role === 'user' && trace && <ToolActivity steps={trace.steps} thoughts={trace.thoughts}
+                                continuing={Boolean(pending && !trace.terminal && !hasActiveStreamingMessage && !isStopping)} fallback={
                                 trace.terminal === 'cancelled' ? 'cancelled' : trace.terminal === 'failed' ? 'failed' :
                                 pending ? 'running' : 'unknown'}/>}
                             {timelineScope&&msg.storedId&&compactMarkers?.get(msg.storedId)?.map(marker=><CompactMarker
@@ -4719,7 +4618,7 @@ function ChatView({
                         <div className="vera-workspace-message-row thinking-status" role="status">{tr("Останавливаю ответ…")}</div>
                     )}
                     {!isStopping && (activeTaskId
-                        ? !hasActiveStreamingMessage && !toolTurns.get(activeTaskId)?.steps.some(step => !step.outcome)
+                        ? !hasActiveStreamingMessage && !toolTurns.get(activeTaskId)?.steps.length
                         : status === 'thinking' && !hasActiveStreamingMessage) && (
                         <motion.div initial={reduceMotion ? false : { opacity: 0 }} animate={{ opacity: 1 }} className="vera-workspace-message-row flex justify-start">
                             <div className={`thinking-status ${reduceMotion ? '' : 'is-animated'}`} role="status" data-turn-status>

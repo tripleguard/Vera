@@ -46,6 +46,7 @@ pub enum Control {
 #[serde(tag = "type", content = "value", rename_all = "kebab-case")]
 pub enum Event {
     Output(String),
+    Cleared(bool),
     Exit(u32),
 }
 
@@ -82,6 +83,32 @@ impl Flow {
         let _guard = self.pending.lock().unwrap();
         self.stopped.store(true, Ordering::Release);
         self.available.notify_all();
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum InputEnd {
+    Stopped,
+    Disconnected,
+}
+
+fn forward_input(
+    input: &mpsc::SyncSender<String>,
+    mut data: String,
+    stopped: impl Fn() -> bool,
+) -> Result<(), InputEnd> {
+    loop {
+        if stopped() {
+            return Err(InputEnd::Stopped);
+        }
+        match input.try_send(data) {
+            Ok(()) => return Ok(()),
+            Err(mpsc::TrySendError::Disconnected(_)) => return Err(InputEnd::Disconnected),
+            Err(mpsc::TrySendError::Full(pending)) => {
+                data = pending;
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 }
 
@@ -173,16 +200,23 @@ impl Session {
                 }
                 match requests.recv_timeout(Duration::from_millis(50)) {
                     Ok(Control::Input(data)) => {
-                        if input.try_send(data).is_err() {
-                            active_flow.stop();
-                            break Some(1);
+                        match forward_input(&input, data, || {
+                            active_flow.stopped.load(Ordering::Acquire)
+                                || shell.exit_code().is_some()
+                        }) {
+                            Ok(()) => {}
+                            Err(InputEnd::Stopped) => continue,
+                            Err(InputEnd::Disconnected) => {
+                                active_flow.stop();
+                                break Some(1);
+                            }
                         }
                     }
                     Ok(Control::Resize(size)) => {
                         let _ = console.resize(size.coord());
                     }
                     Ok(Control::Clear) => {
-                        let _ = console.clear();
+                        emit(Event::Cleared(console.clear().is_ok()));
                     }
                     Ok(Control::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break None,
                     _ => {}
@@ -216,7 +250,10 @@ impl Session {
             Control::Input(ref data) if data.len() > INPUT_LIMIT => {
                 return Err("Слишком большой ввод в CMD".into())
             }
-            other => self.control.try_send(other).map_err(|e| e.to_string())?,
+            other => self.control.try_send(other).map_err(|e| match e {
+                mpsc::TrySendError::Full(_) => "terminal_busy",
+                mpsc::TrySendError::Disconnected(_) => "terminal_closed",
+            })?,
         }
         Ok(())
     }
@@ -308,7 +345,14 @@ pub fn terminal_control(
         .as_ref()
         .filter(|term| term.id == id)
     {
+        if session.ended.load(Ordering::Acquire)
+            && matches!(action, Control::Clear | Control::Input(_))
+        {
+            return Err("terminal_closed".into());
+        }
         session.control(action)?;
+    } else if matches!(action, Control::Clear | Control::Input(_)) {
+        return Err("terminal_closed".into());
     }
     Ok(())
 }
@@ -317,6 +361,44 @@ pub fn terminal_control(
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn backpressure_preserves_order_and_can_stop() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let flow = Flow::default();
+        let data: Vec<_> = (0..128)
+            .map(|i| format!("Привет🌐-{i}"))
+            .chain(["я".repeat(INPUT_LIMIT / 2)])
+            .collect();
+        let expected = data.concat();
+        let reader = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            rx.into_iter().collect::<Vec<String>>().concat()
+        });
+        for part in data {
+            assert!(forward_input(&tx, part, || false).is_ok());
+        }
+        drop(tx);
+        assert_eq!(reader.join().unwrap(), expected);
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.send("queued".into()).unwrap();
+        let start = Instant::now();
+        assert_eq!(
+            forward_input(&tx, "blocked".into(), || {
+                if start.elapsed() > Duration::from_millis(30) {
+                    flow.stop();
+                }
+                flow.stopped.load(Ordering::Acquire)
+            }),
+            Err(InputEnd::Stopped)
+        );
+        assert!(start.elapsed() < Duration::from_secs(2));
+        drop(rx);
+        assert_eq!(
+            forward_input(&tx, "gone".into(), || false),
+            Err(InputEnd::Disconnected)
+        );
+    }
 
     fn read_until(session: &Session, rx: &mpsc::Receiver<Event>, target: &str) -> String {
         let deadline = Instant::now() + Duration::from_secs(12);
@@ -371,7 +453,18 @@ mod tests {
         session
             .control(Control::Resize(Size { cols: 80, rows: 20 }))
             .unwrap();
-        session.control(Control::Clear).unwrap();
+        for _ in 0..2 {
+            session.control(Control::Clear).unwrap();
+            loop {
+                match rx.recv_timeout(Duration::from_secs(3)).unwrap() {
+                    Event::Output(data) => session
+                        .control(Control::Ack(data.encode_utf16().count()))
+                        .unwrap(),
+                    Event::Cleared(true) => break,
+                    _ => panic!("ConPTY did not confirm clear"),
+                }
+            }
+        }
         type_line(&session, "echo AFTER_CLEAR");
         read_until(&session, &rx, "AFTER_CLEAR\r\n");
         type_line(&session, "ping -t 127.0.0.1");
@@ -384,6 +477,7 @@ mod tests {
         type_line(&session, "exit 7");
         loop {
             match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                Event::Cleared(_) => panic!("unexpected clear"),
                 Event::Exit(code) => {
                     assert_eq!(code, 7);
                     break;

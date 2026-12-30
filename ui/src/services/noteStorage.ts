@@ -10,7 +10,7 @@ let databasePromise: Promise<IDBDatabase> | null = null;
 
 function openDatabase(): Promise<IDBDatabase> {
     if (!databasePromise) {
-        databasePromise = new Promise<IDBDatabase>((resolve, reject) => {
+        const opening: Promise<IDBDatabase> = new Promise<IDBDatabase>((resolve, reject) => {
             const request = indexedDB.open(DATABASE_NAME, 2);
             request.onupgradeneeded = () => {
                 if (!request.result.objectStoreNames.contains(STORE_NAME)) {
@@ -20,34 +20,55 @@ function openDatabase(): Promise<IDBDatabase> {
                     request.result.createObjectStore(NOTE_STORE);
                 }
             };
-            request.onsuccess = () => resolve(request.result);
+            request.onsuccess = () => {
+                const db = request.result;
+                if (databasePromise !== opening) {
+                    db.close();
+                    return;
+                }
+                const invalidate = () => {
+                    if (databasePromise !== opening) return;
+                    persisted = null;
+                    databasePromise = null;
+                };
+                db.onclose = invalidate;
+                db.onversionchange = () => {
+                    invalidate();
+                    db.close();
+                };
+                resolve(db);
+            };
             request.onerror = () => reject(request.error || new Error(tr("IndexedDB недоступен")));
             request.onblocked = () => reject(new Error(tr("Хранилище заметок занято")));
         }).catch(error => {
-            databasePromise = null;
+            if (databasePromise === opening) databasePromise = null;
             throw error;
         });
+        databasePromise = opening;
     }
     return databasePromise!;
 }
 
 export async function loadWorkspaceNotes(): Promise<unknown | null> {
-    const database = await openDatabase();
+    const connection = openDatabase();
+    const database = await connection;
     return new Promise((resolve, reject) => {
-        const request = database.transaction(NOTE_STORE, 'readonly').objectStore(NOTE_STORE).getAll();
+        const tx = database.transaction([NOTE_STORE, STORE_NAME], 'readonly');
+        const request = tx.objectStore(NOTE_STORE).getAll();
+        let legacy: IDBRequest | undefined;
         request.onsuccess = () => {
-            if (request.result.length) {
+            if (!request.result.length) legacy = tx.objectStore(STORE_NAME).get(NOTES_KEY);
+        };
+        tx.onabort = () => reject(tx.error || new Error(tr("Не удалось прочитать заметки")));
+        tx.oncomplete = () => {
+            try {
                 const rows = request.result.sort((a, b) => a.order - b.order);
-                persisted = new Map(rows.map(item => [item.note.id, { value: item.note, order: item.order }]));
-                resolve(rows.map(item => item.note));
-            } else {
-                persisted = new Map();
-                const legacy = database.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(NOTES_KEY);
-                legacy.onsuccess = () => resolve(legacy.result ?? null);
-                legacy.onerror = () => reject(legacy.error);
+                if (databasePromise === connection) persisted = new Map(rows.map(item => [item.note.id, { value: item.note, order: item.order }]));
+                resolve(legacy ? legacy.result ?? null : rows.map(item => item.note));
+            } catch (error) {
+                reject(error);
             }
         };
-        request.onerror = () => reject(request.error || new Error(tr("Не удалось прочитать заметки")));
     });
 }
 
@@ -56,7 +77,8 @@ export function saveWorkspaceNotes(notes: unknown): Promise<void> {
         return Promise.reject(new Error(tr("Некорректные заметки")));
     const snapshot = notes.slice();
     const operation = writes.catch(() => {}).then(async () => {
-        const database = await openDatabase();
+        const connection = openDatabase();
+        const database = await connection;
         await new Promise<void>((resolve, reject) => {
             const transaction = database.transaction([NOTE_STORE, STORE_NAME], 'readwrite');
             const store = transaction.objectStore(NOTE_STORE);
@@ -78,7 +100,7 @@ export function saveWorkspaceNotes(notes: unknown): Promise<void> {
                     reject(error);
                 }
             };
-            transaction.oncomplete = () => { persisted = next; resolve(); };
+            transaction.oncomplete = () => { if (databasePromise === connection) persisted = next; resolve(); };
             transaction.onerror = () => reject(transaction.error || new Error(tr("Не удалось сохранить заметки")));
             transaction.onabort = () => reject(transaction.error || new Error(tr("Сохранение заметок прервано")));
             if (previous) write(previous.keys());

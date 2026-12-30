@@ -121,3 +121,5 @@ Scheduled tasks are available separately in the left sidebar.
 See [model setup](rust-model-storage.md), [voice setup](rust-voice.md),
 and the [README](../README.md#english) for the distinction between current
 source and the published Windows release.
+
+Панель файлов показывает до 200 записей в каждом раскрытом каталоге. При переходе между страницами Rust снова перечисляет папку, отбирает глобально отсортированную порцию с папками впереди и передаёт только её. Сортировка использует системную локаль Windows и точное имя при равенстве. Недоступные записи отмечены счётчиком. Свернутые ветви освобождаются. Для созданного файла вне первой страницы панель открывает порцию с его имени.

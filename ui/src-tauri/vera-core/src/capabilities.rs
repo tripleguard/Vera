@@ -7,6 +7,7 @@ impl Kernel {
         tool: Tool,
         args: &Value,
         input: &TurnInput,
+        batch: &mut crate::memory::SearchBatch,
     ) -> Result<ToolResult, StreamError> {
         let Some(query) = args
             .get("query")
@@ -44,16 +45,17 @@ impl Kernel {
         let profile = self.profile_dir.clone();
         let session = input.session_id.clone();
         let stop = input.stop.clone();
-        let language = input.language;
-        let text = tokio::task::spawn_blocking(move || match tool {
+        let mut reads = std::mem::take(batch);
+        let (text, reads) = tokio::task::spawn_blocking(move || (match tool {
             Tool::Sessions => {
                 crate::episodes::search(&profile, &session, &query, stop).map_err(|_| ())
             }
-            Tool::Memory => Ok(memory.turn_in(&query, false, &stop, language).context),
+            Tool::Memory => Ok(memory.search_batch(&query, &mut reads).unwrap_or_default()),
             _ => Err(()),
-        })
+        }, reads))
         .await
         .map_err(|_| StreamError::ToolWorker)?;
+        *batch = reads;
         Ok(match text {
             Err(()) => ToolResult::error("lookup_failed", "Не удалось прочитать историю."),
             Ok(text) if text.is_empty() => ToolResult::ok("Совпадений нет.".into()),

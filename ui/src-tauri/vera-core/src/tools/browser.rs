@@ -179,6 +179,27 @@ fn valid_element(element: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ElementRef {
+    pub element: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Snapshot {
+    pub code: String,
+    pub tab_id: Option<String>,
+    pub document: Option<u64>,
+    pub url: Option<String>,
+    pub title: String,
+    pub text: String,
+    pub facts: String,
+    pub refs: Vec<ElementRef>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub scroll: Option<[u32;2]>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Reply {
@@ -193,13 +214,49 @@ pub struct Reply {
     text: Option<String>,
     #[serde(default)]
     error: Option<String>,
+    #[serde(default)]
+    refs: Vec<ElementRef>,
+    scroll: Option<[u32;2]>,
+    #[serde(default)]
+    document: Option<u64>,
+    #[serde(default)]
+    facts: String,
 }
 
 impl Reply {
     pub(crate) fn terminal_ready(&self) -> bool { self.code == "terminal_ready" }
+
+    pub(crate) fn workflow_result(self) -> ToolResult {
+        // "Navigation started" and an HTTP/load failure are not verified reads.
+        match self.code.as_str() {
+            "load_failed" => return ToolResult::error("browser_load_failed","Не удалось загрузить страницу."),
+            "loading" | "navigated" | "opened" => return ToolResult::partial("browser_loading","Читаемый документ пока не подтверждён.".into()),
+            _ => {}
+        }
+        let snapshot = Snapshot {
+            code: clipped(&self.code, 32),
+            tab_id: self.tab_id.as_ref().filter(|id| id.starts_with("browser-") && id.len()==24).cloned(),
+            document: self.document,
+            url: self.url.as_ref().filter(|url| url.len()<=2048).cloned(),
+            title: clipped(self.title.as_deref().unwrap_or_default(), 100),
+            text: clipped(self.text.as_deref().unwrap_or_default(), 1200),
+            facts: clipped(&self.facts, 1050),
+            scroll: self.scroll.filter(|s| s[0] <= s[1] && s[1] > 0),
+            refs: self.refs.iter().take(22).filter(|r| valid_element(&r.element)
+                && matches!(r.kind.as_str(),"link"|"search"|"disclosure"|"tab")).cloned().collect(),
+        };
+        let mut result = self.result();
+        // Raw snapshots are transient model evidence, not audit previews.
+        result.message = if result.outcome == "ok" { "Состояние вкладки подтверждено.".into() }
+            else { "Операция браузера не подтверждена.".into() };
+        result.detail = serde_json::to_string(&snapshot).ok();
+        result
+    }
     pub(crate) fn result(self) -> ToolResult {
         let label = match self.code.as_str() {
             "ok" => "Снимок страницы",
+            "no_progress" => return ToolResult::needs_input("browser_no_progress", "Вкладка уже выбрана или достигнут край страницы.".into()),
+            "tab_limit" => return ToolResult::needs_input("browser_tab_limit", "Все вкладки заняты.".into()),
             "opened" => "Вкладка открыта",
             "navigated" => "Переход начат",
             "changed" => "Элемент изменён",
@@ -347,6 +404,10 @@ impl Bridge {
         Ok(receive)
     }
 
+    pub fn pending(&self, request_id: &str) -> bool {
+        self.0.lock().unwrap().pending.as_ref().is_some_and(|(active, _)| active == request_id)
+    }
+
     pub fn cancel(&self, request_id: &str) {
         let mut state = self.0.lock().unwrap();
         if state
@@ -419,6 +480,8 @@ mod tests {
         let bridge = Bridge::default();
         bridge.attach(10);
         let mut reply = bridge.start("active").ok().unwrap();
+        assert!(bridge.pending("active"));
+        assert!(!bridge.pending("old"));
         bridge.receive(
             11,
             "active",

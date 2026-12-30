@@ -14,6 +14,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+mod search;
+
 const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PILOT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ATTACHMENT_BYTES: i64 = 512 * 1024 * 1024;
@@ -79,6 +81,7 @@ pub enum SessionAction {
     List {
         archived: bool,
         query: String,
+        cursor: Option<(bool, String, String)>,
     },
     Create,
     ProjectRules { workspace:std::path::PathBuf, accept:Option<String> },
@@ -507,7 +510,11 @@ impl History {
     }
 
     pub fn load_plan(&self, session: &str) -> Result<Option<(crate::plan::Plan, bool)>, String> {
-        let row:Option<(String,bool)>=self.db.query_row("SELECT state,completed FROM vera_plans WHERE session_id=?1 AND length(state)<=65536",[session],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(disk_error)?;
+        Self::load_plan_on(&self.db, session)
+    }
+
+    fn load_plan_on(db: &Connection, session: &str) -> Result<Option<(crate::plan::Plan, bool)>, String> {
+        let row:Option<(String,bool)>=db.query_row("SELECT state,completed FROM vera_plans WHERE session_id=?1 AND length(state)<=65536",[session],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(disk_error)?;
         row.map(|(state, done)| {
             serde_json::from_str(&state)
                 .map(|p| (p, done))
@@ -642,14 +649,37 @@ impl History {
             .map_err(disk_error)
     }
 
-    fn page(&self, id: &str, before: Option<u64>) -> Result<Value, String> {
-        self.get(id, &|_| None)?.ok_or("Сессия не найдена")?;
+    pub(crate) fn browse(
+        db: &mut Connection,
+        action: SessionAction,
+        active: impl Fn(&str) -> Option<String>,
+    ) -> Result<Value, String> {
+        match action {
+            SessionAction::List { archived, query, cursor } => {
+                let key = cursor.map(|(pin, stamp, id)| {
+                    stamp.parse::<f64>().ok().filter(|t| t.is_finite())
+                        .map(|t| (pin,t,id)).ok_or_else(|| disk_error("Invalid session cursor"))
+                }).transpose()?;
+                Self::list_sessions(db, archived, query.trim(), key, &active).map_err(disk_error)
+            }
+            SessionAction::Messages { session_id, before_id } => {
+                let tx = db.transaction().map_err(disk_error)?;
+                let page = Self::page(&tx, &session_id, before_id)?;
+                tx.commit().map_err(disk_error)?;
+                Ok(page)
+            }
+            _ => Err("Invalid history read".into()),
+        }
+    }
+
+    fn page(db: &Connection, id: &str, before: Option<u64>) -> Result<Value, String> {
+        db.query_row("SELECT 1 FROM sessions WHERE id=?", [id], |_| Ok(())).optional().map_err(disk_error)?.ok_or("Сессия не найдена")?;
         let before = before
             .and_then(|id| i64::try_from(id).ok())
             .unwrap_or(i64::MAX);
         // Read row sizes first so rows with many saved image previews don't have
         // to be materialized just to respect the page budget.
-        let mut query = self.db.prepare_cached(
+        let mut query = db.prepare_cached(
             "SELECT id,length(CAST(content AS BLOB))+coalesce(length(CAST(metadata_json AS BLOB)),0)
              FROM messages WHERE session_id=? AND id<? ORDER BY id DESC LIMIT 121").map_err(disk_error)?;
         let mut rows = query.query(params![id, before]).map_err(disk_error)?;
@@ -668,8 +698,7 @@ impl History {
         }
         let mut messages = Vec::with_capacity(count);
         if let Some(oldest) = oldest {
-            let mut query = self
-                .db
+            let mut query = db
                 .prepare_cached(
                     "SELECT * FROM messages WHERE session_id=? AND id>=? AND id<? ORDER BY id ASC",
                 )
@@ -680,7 +709,7 @@ impl History {
             messages = rows.collect::<Result<_, _>>().map_err(disk_error)?;
         }
         let plan = if before == i64::MAX {
-            self.load_plan(id)
+            Self::load_plan_on(db, id)
                 .ok()
                 .flatten()
                 .filter(|(_, done)| !*done)
@@ -704,16 +733,7 @@ impl History {
         active: impl Fn(&str) -> Option<String>,
     ) -> Result<Value, String> {
         match action {
-            SessionAction::List { archived, query } => {
-                let pattern = format!("%{}%", query.trim().to_lowercase());
-                let mut statement = self.db.prepare_cached("SELECT * FROM sessions WHERE archived=? AND (lower(title) LIKE ? OR lower(preview) LIKE ?) ORDER BY pinned DESC,updated_at DESC LIMIT 200").map_err(disk_error)?;
-                let rows = statement
-                    .query_map(params![archived, pattern, pattern], |row| {
-                        session(row, &active)
-                    })
-                    .map_err(disk_error)?;
-                Ok(json!({"sessions":rows.collect::<Result<Vec<_>, _>>().map_err(disk_error)?}))
-            }
+            action @ (SessionAction::List {..} | SessionAction::Messages {..}) => Self::browse(&mut self.db, action, active),
             SessionAction::Create => {
                 let id = uuid::Uuid::new_v4().to_string();
                 let timestamp = now();
@@ -729,10 +749,6 @@ impl History {
             SessionAction::Get { session_id } => {
                 Ok(json!({"session":self.get(&session_id,&active)?}))
             }
-            SessionAction::Messages {
-                session_id,
-                before_id,
-            } => self.page(&session_id, before_id),
             SessionAction::Update { session_id, patch } => {
                 if active(&session_id).is_some() && patch.archived == Some(true) {
                     return Err("Сначала завершите задачу в этой сессии".into());
@@ -825,6 +841,9 @@ pub(crate) fn model_messages<'a>(
     );
     messages
 }
+
+#[cfg(test)]
+mod search_tests;
 
 #[cfg(test)]
 mod tests {

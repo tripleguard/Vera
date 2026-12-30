@@ -1,9 +1,9 @@
 import { tr } from "../services/i18n";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { SessionSidebar } from './SessionSidebar';
 import {
   deleteSession,
-  listSessions,
+  listSessions, listSessionPage, type SessionCursor,
   updateSession,
   type SessionRecord,
 } from '../services/sessionService';
@@ -48,41 +48,61 @@ export function SessionPanelWindow({
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => readActiveSessionId());
   const [archiveMode, setArchiveMode] = useState(false);
+  const [query, setQuery] = useState('');
+  const [pages, setPages] = useState<SessionCursor[]>([]);
+  const [nextPage, setNextPage] = useState<SessionCursor>();
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const cursor = pages[pages.length - 1];
   const [deleteCandidate, setDeleteCandidate] = useState<SessionRecord | null>(null);
   const [deletePending, setDeletePending] = useState(false);
   const shell = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => { if (shell.current) shell.current.inert = !visible; }, [visible]);
-  const mountedRef = useRef(true);
-  const refreshTimerRef = useRef<number | null>(null);
-
-  const refresh = useCallback(async () => {
-    try {
-      const next = await listSessions(veraFetch, archiveMode);
-      if (!mountedRef.current) return;
-      setSessions(next);
-    } catch (error) {
-      console.error('Failed to refresh sessions panel', error);
-    }
-  }, [archiveMode, veraFetch]);
-
-  const scheduleRefresh = useCallback(() => {
-    if (refreshTimerRef.current != null) return;
-    refreshTimerRef.current = window.setTimeout(() => {
-      refreshTimerRef.current = null;
-      void refresh();
-    }, 120);
-  }, [refresh]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!visible) return;
-    mountedRef.current = true;
-    setActiveSessionId(readActiveSessionId());
-    void refresh();
-    const intervalId = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') {
-        void refresh();
+    let disposed = false;
+    let running = false;
+    let dirty = false;
+    let timer: number | undefined;
+    const schedule = (delay: number) => {
+      window.clearTimeout(timer);
+      if (!disposed && !running && document.visibilityState !== 'hidden')
+        timer = window.setTimeout(refresh, delay);
+    };
+    const refresh = async () => {
+      if (disposed || running || document.visibilityState === 'hidden') return;
+      running = true;
+      dirty = false;
+      try {
+        const next = await listSessionPage(veraFetch, archiveMode, query, cursor);
+        if (!disposed && !dirty) {
+          if (cursor && !next.sessions.length) {
+            setPages(current => current.slice(0, -1));
+            return;
+          }
+          setSessions(next.sessions);
+          setNextPage(next.next);
+          setStatus('ready');
+        }
+      } catch (error) {
+        if (!disposed && !dirty) setStatus('error');
+      } finally {
+        running = false;
+        if (!disposed) schedule(dirty ? 120 : 60000);
       }
-    }, 10000);
+    };
+    const scheduleRefresh = () => {
+      dirty = true;
+      schedule(120);
+    };
+
+    setSessions([]);
+    setNextPage(undefined);
+    setStatus('loading');
+    setActiveSessionId(readActiveSessionId());
+    if (query.trim() && !cursor) schedule(180);
+    else void refresh();
+    window.addEventListener('focus', scheduleRefresh);
+    document.addEventListener('visibilitychange', scheduleRefresh);
 
     const onStorage = (event: StorageEvent) => {
       if (event.key === 'vera_active_session_id') {
@@ -98,28 +118,25 @@ export function SessionPanelWindow({
     window.addEventListener(ACTIVE_SESSION_EVENT, onActiveSession);
     window.addEventListener(SESSIONS_REV_EVENT, scheduleRefresh);
     return () => {
-      mountedRef.current = false;
-      window.clearInterval(intervalId);
-      if (refreshTimerRef.current != null) {
-        window.clearTimeout(refreshTimerRef.current);
-        refreshTimerRef.current = null;
-      }
+      disposed = true;
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', scheduleRefresh);
+      document.removeEventListener('visibilitychange', scheduleRefresh);
       window.removeEventListener('storage', onStorage);
       window.removeEventListener(ACTIVE_SESSION_EVENT, onActiveSession);
       window.removeEventListener(SESSIONS_REV_EVENT, scheduleRefresh);
     };
-  }, [visible, refresh, scheduleRefresh]);
+  }, [visible, veraFetch, archiveMode, query, cursor]);
 
   useEffect(() => {
     const current = sessions.find(item => item.id === activeSessionId);
     if (!archiveMode && current) onTitle({ id: current.id, title: current.title });
   }, [activeSessionId, archiveMode, sessions, onTitle]);
 
-  const syncSessions = async () => {
-    const next = await listSessions(veraFetch, archiveMode);
-    setSessions(next);
-    bumpSessionsRevision();
-    return next;
+  const replaceActive = async (id: string) => {
+    if (readActiveSessionId() !== id) return;
+    const remaining = await listSessions(veraFetch, false);
+    if (readActiveSessionId() === id) writeActiveSessionId(remaining[0]?.id || null);
   };
 
   const handleSelect = async (sessionId: string) => {
@@ -134,6 +151,8 @@ export function SessionPanelWindow({
   const handleNew = () => {
     onSessionOpen();
     setArchiveMode(false);
+    setQuery('');
+    setPages([]);
     setActiveSessionId(null);
     writeActiveSessionId(null);
   };
@@ -143,18 +162,12 @@ export function SessionPanelWindow({
     patch: Partial<Pick<SessionRecord, 'title' | 'archived' | 'pinned'>>,
   ) => {
     await updateSession(veraFetch, session.id, patch);
-    await syncSessions();
+    bumpSessionsRevision();
   };
 
   const handleArchive = async (session: SessionRecord) => {
     await handlePatch(session, { archived: !archiveMode });
-    if (!archiveMode && activeSessionId === session.id) {
-      const remaining = (await listSessions(veraFetch, false))[0];
-      const nextId = remaining?.id || null;
-      setActiveSessionId(nextId);
-      writeActiveSessionId(nextId);
-      bumpSessionsRevision();
-    }
+    if (!archiveMode) await replaceActive(session.id);
   };
 
   const handleDelete = async (session: SessionRecord) => {
@@ -162,14 +175,9 @@ export function SessionPanelWindow({
     try {
       await deleteSession(veraFetch, session.id);
       window.dispatchEvent(new CustomEvent(SESSION_DELETED_EVENT, { detail: session.id }));
-      const next = await syncSessions();
-      if (activeSessionId === session.id) {
-        const nextId = next[0]?.id || null;
-        setActiveSessionId(nextId);
-        writeActiveSessionId(nextId);
-        bumpSessionsRevision();
-      }
+      bumpSessionsRevision();
       setDeleteCandidate(null);
+      await replaceActive(session.id);
     } finally {
       setDeletePending(false);
     }
@@ -196,7 +204,12 @@ export function SessionPanelWindow({
         onArchive={session => { void handleArchive(session); }}
         onDelete={setDeleteCandidate}
         archiveMode={archiveMode}
-        onArchiveModeChange={setArchiveMode}
+        onArchiveModeChange={mode => { setPages([]); setArchiveMode(mode); }}
+        query={query}
+        setQuery={text => { setPages([]); setQuery(text); }}
+        status={status}
+        previous={cursor && (() => setPages(current => current.slice(0,-1)))}
+        next={nextPage && (() => setPages(current => [...current, nextPage]))}
         onSkills={onSkills && (() => navigate(onSkills))}
         onProjects={() => navigate(onProjects)}
         onNotes={() => navigate(onNotes)}

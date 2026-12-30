@@ -170,6 +170,18 @@ export async function veraFetch(input: RequestInfo, init: RequestInit = {}): Pro
     let action: Record<string, unknown>;
     if (method === 'GET' && !id) {
         action = { type: 'list', archived: url.searchParams.get('archived') === 'true', query: url.searchParams.get('q') ?? '' };
+        const cursor = url.searchParams.get('cursor');
+        if (cursor) {
+            try {
+                const key = JSON.parse(cursor);
+                if (!Array.isArray(key) || key.length !== 3 || typeof key[0] !== 'boolean'
+                    || typeof key[1] !== 'string' || !Number.isFinite(Number(key[1])) || typeof key[2] !== 'string')
+                    throw new Error();
+                action.cursor = key;
+            } catch {
+                return Response.json({ error: tr("Некорректный курсор истории") }, { status: 400 });
+            }
+        }
     } else if (method === 'POST' && !id) {
         action = { type: 'create' };
     } else if (method === 'GET' && id && parts[2]) {
@@ -246,9 +258,21 @@ export function connectAgent(handlers: AgentHandlers, reconnectMs: number): () =
                 }
                 if (message.type === 'browser_reply') {
                     const { request_id, reply } = message;
+                    const refs: unknown[] | undefined = Array.isArray(reply.refs) ? reply.refs.slice(0,22) : undefined;
                     void invoke('agent_task', { action: { type: 'browser_reply', owner: id, request_id, reply: {
                         code: reply.code, tabId: reply.tabId, title: reply.title, url: reply.url,
                         text: reply.text, error: reply.error,
+                        document: Number.isSafeInteger(reply.document) && reply.document >= 0 ? reply.document : undefined,
+                        refs: refs?.filter((value): value is {element:string;kind:string} => {
+                            if (typeof value !== "object" || value === null) return false;
+                            const ref = value as {element?:unknown;kind?:unknown};
+                            return typeof ref.element === "string" && ref.element.length <= 24
+                                && typeof ref.kind === "string" && ["link","search","disclosure","tab"].includes(ref.kind);
+                        }).map(r => ({element: r.element, kind: r.kind})),
+                        scroll: Array.isArray(reply.scroll) && reply.scroll.length === 2
+                            && reply.scroll.every((n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= 0xffffffff)
+                            ? reply.scroll : undefined,
+                        facts: typeof reply.facts === "string" ? reply.facts.slice(0,1050) : undefined,
                     } } }).catch(error => console.warn(tr("Ответ встроенного браузера не принят."), error));
                     return;
                 }
