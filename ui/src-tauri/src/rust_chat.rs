@@ -200,13 +200,14 @@ impl RustChat {
             let sound = Launch::detect()
                 .ok()
                 .map(|install| install.root.join("timer.mp3"));
-            let app_id = if cfg!(feature = "tinyasr-package") {
-                "ru.agentvera.desktop.tinyasrprivate"
-            } else if cfg!(feature = "rust-distribution") && !cfg!(feature = "rust-primary") {
-                "ru.agentvera.desktop.rustpilot"
-            } else {
-                "ru.agentvera.desktop"
-            };
+            let app_id = crate::notification_identity::app_id(
+                cfg!(feature = "tinyasr-package"),
+                cfg!(feature = "rust-distribution") && !cfg!(feature = "rust-primary"),
+                cfg!(debug_assertions),
+            );
+            if let Err(error) = crate::notification_identity::register(&runtime_profile, app_id) {
+                eprintln!("Vera notification identity: {error}");
+            }
             kernel.enable_desktop_notifications(sound, app_id);
         }
         #[cfg(feature = "desktop-smoke")]

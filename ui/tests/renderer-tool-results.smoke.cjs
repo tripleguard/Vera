@@ -37,6 +37,75 @@ test('tool results in the desktop chat', { timeout: 75000 }, () => renderer(`
   }
 }));
 
+// The command goes through the actual submit form and native channel. Delay and failures are deterministic.
+for (const locale of ['ru', 'en']) test('Inline tool activity follows the submitted turn: ' + locale, {timeout: 75000}, () => renderer(`
+    localStorage.setItem('vera.interface.language', '${locale}');
+    agent.profile.language = () => '${locale}';
+    const session={id:'tools-fixture',title:'Fixture',source:'chat',created_at:1,updated_at:1};
+    const other={...session,id:'elsewhere',title:'Other'}; window.qaToolHistory=[];
+    let created=false; agent.session=a=>{if(a.type==='create')created=true;
+        return {session:a.session_id===other.id?other:session,sessions:created?[session,other]:[],
+            messages:a.type==='messages'&&a.session_id===session.id?window.qaToolHistory:[],has_more:false}};
+    window.qaSelectToolSession=id=>{localStorage.setItem('vera_active_session_id',id);
+        window.dispatchEvent(new CustomEvent('vera-active-session-change',{detail:id}));};
+`, async chat => {
+    const run=chat.evaluate;
+    const wait=(probe,label)=>require('./webview2.cjs').until(()=>run(probe),label,12000);
+    const q=JSON.stringify, sel='.vera-tool-step', ru=locale==='ru';
+    const submit=async text=>{
+        await wait('!!document.querySelector(".vera-workspace-composer-input:enabled")','composer ready');
+        await run(`(()=>{const e=document.querySelector('.vera-workspace-composer-input');
+            Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value').set.call(e,${q(text)});
+            e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+        await wait(`document.querySelector('.vera-workspace-composer-input').value===${q(text)}`,'draft ready');
+        await run("document.querySelector('.vera-workspace-composer-input').form.requestSubmit()");
+        await wait(`window.testAgent.actions.some(a=>a.type==='submit' && a.text===${q(text)})`,'submitted');
+        return run(`window.testAgent.actions.find(a=>a.type==='submit'&&a.text===${q(text)}).task_id`);
+    };
+    const emit=(task,data)=>run(`window.testAgent.emit(${q({...data,task_id:task,session_id:'tools-fixture'})});true`);
+    const id=await submit('что вообще написано в этом файле?');
+    await wait("!!document.querySelector('[data-turn-status]')", 'early status without tool events or model tokens');
+    await emit(id,{type:'task_status',state:'queued'});
+    await wait(`document.querySelector('[data-turn-status]')?.textContent===${q(ru?'В очереди':'Queued')}`,'queued');
+    await emit(id,{type:'task_status',state:'running'});
+    await emit(id,{type:'chat',role:'user',text:'что вообще написано в этом файле?',message_id:1});
+    const command='Get-Content -LiteralPath "AGENTS.md" -TotalCount 50';
+    await emit(id,{type:'tool_call',name:'shell',args:{command},step:1});
+    await wait(`document.querySelector('${sel}')?.dataset.outcome==='running'`, 'running before result');
+    assert.equal(await run(`document.querySelectorAll('${sel} pre').length`),0);
+    const point=await require('./webview2.cjs').clickPoint(chat,sel+' summary');
+    for (const type of ['mousePressed','mouseReleased']) {
+        await chat.command('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...point});
+    }
+    await wait(`document.querySelector('${sel} pre')?.textContent===${q(command)}`,'verbatim command');
+    await emit(id,{type:'tool_result',name:'shell',step:1,outcome:'ok',result:'exit=0\n<sample>\n  padded line', output_truncated:true});
+    await wait(`document.querySelector('${sel}')?.textContent.includes('  padded line')`,'expanded card updates');
+    assert.equal(await run(`document.querySelector('${sel} sample')`),null);
+    assert.ok(await run(`document.querySelector('${sel}').textContent.includes(${q(ru?'часть вывода':'part of the output')})`));
+    await emit(id,{type:'tool_call',name:'shell',step:2,args:{command:'Get-Content missing.txt'}});
+    await emit(id,{type:'tool_result',name:'shell',step:2,outcome:'error',error_code:'file_missing',result:'No such file'});
+    await emit(id,{type:'chat_chunk',text:'A partial answer'});
+    await emit(id,{type:'chat',role:'assistant',message_id:2,text:'Final answer.'});
+    await emit(id,{type:'task_status',state:'completed'});
+    await wait(`document.querySelectorAll('${sel}').length===2 && !document.querySelector('[data-turn-status]')`, 'completed; cards remain');
+    await run(`document.querySelectorAll('${sel} summary')[1].click()`);
+    await wait(`document.querySelectorAll('${sel}')[1].textContent.includes('file_missing')`,'open error after final');
+    const id2=await submit('Проверь другой файл');
+    await emit(id2,{type:'task_status',state:'running'});
+    await emit(id2,{type:'tool_call',name:'sample',args:{script:'first();\nsecond();'}});
+    await run(`window.qaToolHistory=${q([id,id2].map((task,i)=>({id:i?3:1,session_id:'tools-fixture', role:'user',
+        content:i?'Проверь другой файл':'что вообще написано в этом файле?',kind:'text',created_at:i+1,metadata:{task_id:task}})))};window.qaSelectToolSession('elsewhere')`);
+    await wait(`!document.querySelector('${sel}') && !document.querySelector('.vera-workspace-composer-input').disabled`,'other session hides previous tools');
+    await emit(id2,{type:'task_status',state:'cancelled'});
+    await run("window.qaSelectToolSession('tools-fixture')");
+    await wait(`document.querySelectorAll('${sel}')[2]?.dataset.outcome==='cancelled'`,'cancelled while tool was pending');
+    assert.deepEqual(await run(`Array.from(document.querySelectorAll('${sel}'),s=>s.dataset.outcome)`), ['ok','error','cancelled']);
+    await run("document.querySelector('.vera-workspace-log-toggle').click()");
+    await wait("!!document.querySelector('.vera-workspace-log-actions button:last-child')",'log clear available');
+    await run("document.querySelector('.vera-workspace-log-actions button:last-child').click()");
+    await wait(`!document.querySelector('${sel}')`,'clearing volatile log also clears its in-chat details');
+}));
+
 // Exercise user input in the actual desktop WebView2, not just a programmatic DOM Range.
 // The clipboard boundary is stubbed so running this test never reads or replaces a user's clipboard.
 test('logs support mouse selection, scoped shortcuts and copying all entries', { timeout: 75000 }, () =>

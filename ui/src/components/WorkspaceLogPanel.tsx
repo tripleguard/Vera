@@ -2,7 +2,10 @@ import { tr } from "../services/i18n";
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 
+import type { ToolEventTag } from '../services/toolActivity';
+
 export interface LogEntry {
+    tool?: ToolEventTag;
     id: number;
     time: string;
     level: 'info' | 'success' | 'error';

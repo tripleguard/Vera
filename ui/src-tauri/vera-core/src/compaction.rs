@@ -3,7 +3,7 @@
 use crate::{
     context::{self, View},
     history::History,
-    ModelSettings, Role,
+    Role,
 };
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -494,7 +494,6 @@ impl History {
         &self,
         session: &str,
         scope: Scope,
-        s: &ModelSettings,
         window: usize,
     ) -> Result<Option<Cut>, String> {
         let old = self.checkpoint_for(session, &scope)?;
@@ -589,7 +588,6 @@ impl History {
             rows.push(p);
             true
         })?;
-        let _ = s;
         if rows.is_empty() {
             if partial {
                 return Err("The oldest complete turn alone exceeds this window; checkpoint was not changed.".into());
@@ -963,7 +961,7 @@ mod hot_path_tests {
             h.db.execute("UPDATE messages SET content=? WHERE id=?",params![text,2*i as i64+1]).unwrap();
         }
         let check = || {
-            let cut=h.cut(&session,scope.clone(),&ModelSettings::default(),8192).unwrap().unwrap();
+            let cut=h.cut(&session,scope.clone(),8192).unwrap().unwrap();
             assert_eq!(cut.source.matches(&line).count(),1);
             assert_eq!(cut.rows[6].0.text,line);
             validated(&cut,r#"{"sources":[1]}"#).unwrap()
@@ -986,7 +984,7 @@ mod hot_path_tests {
             let (mut h,session,scope)=fixture(dir.path(),turns,0);
             let mut scope=scope;
             for round in 0..2 {
-                let cut=h.cut(&session,scope.clone(),&ModelSettings::default(),w).unwrap().unwrap();
+                let cut=h.cut(&session,scope.clone(),w).unwrap().unwrap();
                 let id=cut.rows[0].0.id;
                 let output=json!({"sources":[id],"summary":"Preserve synthetic request information."}).to_string();
                 let parts=handoff(&cut,&output);
@@ -1022,7 +1020,7 @@ mod hot_path_tests {
     fn missing_details_are_restored_and_checked_before_publication() {
         let dir = tempfile::tempdir().unwrap();
         let (history, session, scope) = fixture(dir.path(), 48, 0);
-        let mut cut = history.cut(&session, scope, &ModelSettings::default(), 8192).unwrap().unwrap();
+        let mut cut = history.cut(&session, scope, 8192).unwrap().unwrap();
         let goal = "Prepare the final dispatch. Do not change the originals.";
         cut.rows[0].0.text = goal.into();
         cut.rows[4].0.text = "Location id QZ-512. Use inputs/archive.csv.".into();
@@ -1063,7 +1061,7 @@ mod hot_path_tests {
     fn marker_reads_only_its_current_session_chain_and_supports_legacy_rows() {
         let dir=tempfile::tempdir().unwrap();
         let (mut h,session,scope)=fixture(dir.path(),48,0);
-        let cut=h.cut(&session,scope.clone(),&ModelSettings::default(),8192).unwrap().unwrap();
+        let cut=h.cut(&session,scope.clone(),8192).unwrap().unwrap();
         let item=Item{id:cut.rows[0].0.id,kind:"fact".into(),quote:cut.rows[0].0.text.clone()};
         let cp=h.publish_cut(&session,"snapshot-v1",&cut,&[item],json!({})).unwrap();
         let rows=h.context_markers(&session,&scope.epoch).unwrap();
@@ -1100,7 +1098,7 @@ mod hot_path_tests {
         let (raw,view)=history.raw_context(&session,&scope,i64::MAX,"Next synthetic request",8192).unwrap();
         assert_eq!(raw.len(),97);
         assert!(view.prior&&!view.omitted);
-        let cut=history.cut(&session,scope,&ModelSettings::default(),8192).unwrap().unwrap();
+        let cut=history.cut(&session,scope,8192).unwrap().unwrap();
         assert!(cut.rows.iter().all(|p|p.1.receipts.len()==5));
         let id=cut.rows[0].0.id;
         let quote=cut.rows[0].0.text.clone();

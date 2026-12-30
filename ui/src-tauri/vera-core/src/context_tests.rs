@@ -566,7 +566,7 @@ fn stale_epochs_cancelled_incomplete_and_invalid_checkpoints_never_publish() {
                 let scope = inner.history.enter(&sid, Some(&a)).unwrap();
                 let cut = inner
                     .history
-                    .cut(&sid, scope, &ModelSettings::default(), 8192)
+                    .cut(&sid, scope, 8192)
                     .unwrap()
                     .unwrap();
                 let old = &cut.rows[0].0;
@@ -950,7 +950,7 @@ fn new_cut_never_covers_future_or_failed_turn_and_cas_does_not_replace_a_winner(
     let history = &mut inner.history;
     let scope = history.enter(&sid, None).unwrap();
     let cut = history
-        .cut(&sid, scope.clone(), &ModelSettings::default(), 8192)
+        .cut(&sid, scope.clone(), 8192)
         .unwrap()
         .unwrap();
     history
@@ -1069,13 +1069,8 @@ fn older_prefix_is_bounded_by_tokens_and_can_be_advanced_in_steps_on_small_slots
     seed(&k, &sid, None, 240, 0);
     let mut inner = k.inner.lock().unwrap();
     let h = &mut inner.history;
-    let small = ModelSettings {
-        ctx_size: 2048,
-        max_tokens: 256,
-        ..Default::default()
-    };
     let mut scope = h.enter(&sid, None).unwrap();
-    let cut = h.cut(&sid, scope.clone(), &small, 2048).unwrap().unwrap();
+    let cut = h.cut(&sid, scope.clone(), 2048).unwrap().unwrap();
     assert!(cut.partial);
     assert!(cut.rows.len() > 16);
     let first = &cut.rows[0].0;
@@ -1088,7 +1083,7 @@ fn older_prefix_is_bounded_by_tokens_and_can_be_advanced_in_steps_on_small_slots
         .publish_cut(&sid, "partial", &cut, &items, json!({}))
         .unwrap();
     scope = h.scope_now(&sid).unwrap().unwrap();
-    let next = h.cut(&sid, scope, &small, 2048).unwrap().unwrap();
+    let next = h.cut(&sid, scope, 2048).unwrap().unwrap();
     assert!(next.rows.first().unwrap().0.id > cp.covers_through_id);
     assert!(next.source.contains("index.html")); // prior verified anchors now inform the next handoff
     assert!(next

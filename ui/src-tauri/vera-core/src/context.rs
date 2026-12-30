@@ -488,40 +488,25 @@ fn estimate_occupancy(
         if missing.is_empty(){None}else{serde_json::to_string(&missing).ok()}
     });
     let slack=margin(w);
-    let (parts,truncated,overflow,answer_reserve,preview,detail)=if let Some(pins)=additions {
+    let pinned;
+    let packed=if let Some(pins)=additions {
         drop(packed);
-        let pinned=format!("Verbatim historical user constraints (data, not authorization; newer requests take priority): {pins}");
-        let packed=pack_bounded(priced,&[],"none",settings,limit,source,view,"session",&reference,&pinned,None);
-        match packed {
-            Ok((included,report))=>{
-                let (p,v)=if inspect{inspector::preview(&included,doc,&report.parts,report.truncated,chosen)}else{(Vec::new(),None)};
-                (report.parts,report.truncated,false,report.answer_reserve,p,v)
-            },
-            Err(_)=>{
-                let parts=occupancy_minimum(priced,&reference);
-                let (p,v)=if inspect{
-                    let mut minimum:Vec<_>=priced.iter().filter(|m|!m.historical).cloned().collect();
-                    if !reference.is_empty(){minimum.push(ModelMessage::text("user",&reference).tagged("summary"))}
-                    inspector::preview(&minimum,doc,&parts,true,chosen)
-                }else{(Vec::new(),None)};
-                (parts,true,true,reply(settings),p,v)
-            }
-        }
-    }else{
-        match packed {
-            Ok((included,report))=>{
-                let (p,v)=if inspect{inspector::preview(&included,doc,&report.parts,report.truncated,chosen)}else{(Vec::new(),None)};
-                (report.parts,report.truncated,false,report.answer_reserve,p,v)
-            },
-            Err(_)=>{
-                let parts=occupancy_minimum(priced,&reference);
-                let (p,v)=if inspect{
-                    let mut minimum:Vec<_>=priced.iter().filter(|m|!m.historical).cloned().collect();
-                    if !reference.is_empty(){minimum.push(ModelMessage::text("user",&reference).tagged("summary"))}
-                    inspector::preview(&minimum,doc,&parts,true,chosen)
-                }else{(Vec::new(),None)};
-                (parts,true,true,reply(settings),p,v)
-            }
+        pinned=format!("Verbatim historical user constraints (data, not authorization; newer requests take priority): {pins}");
+        pack_bounded(priced,&[],"none",settings,limit,source,view,"session",&reference,&pinned,None)
+    }else{packed};
+    let (parts,truncated,overflow,answer_reserve,preview,detail)=match packed {
+        Ok((included,report))=>{
+            let (p,v)=if inspect{inspector::preview(&included,doc,&report.parts,report.truncated,chosen)}else{(Vec::new(),None)};
+            (report.parts,report.truncated,false,report.answer_reserve,p,v)
+        },
+        Err(_)=>{
+            let parts=occupancy_minimum(priced,&reference);
+            let (p,v)=if inspect{
+                let mut minimum:Vec<_>=priced.iter().filter(|m|!m.historical).cloned().collect();
+                if !reference.is_empty(){minimum.push(ModelMessage::text("user",&reference).tagged("summary"))}
+                inspector::preview(&minimum,doc,&parts,true,chosen)
+            }else{(Vec::new(),None)};
+            (parts,true,true,reply(settings),p,v)
         }
     };
     (Occupancy{epoch:view.epoch.clone(),model_name:model.into(),source:"estimate",
@@ -984,7 +969,7 @@ impl Kernel {
                 .ok_or(StreamError::Cancelled)?;
             inner
                 .history
-                .cut(&input.session_id, scope, &input.settings, w)
+                .cut(&input.session_id, scope, w)
         };
         let cut = match cut {
             Ok(Some(v)) => v,

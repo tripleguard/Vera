@@ -2632,6 +2632,65 @@ test('Harness verifies two documents before a single synthesis request', {timeou
     }finally{await app?.stop();await provider.close()}
 });
 
+test('Inline tool activity for a real Rust shell read and restored receipt', {timeout: 75000}, async () => {
+    const command='Get-Content -LiteralPath "AGENTS.md" -TotalCount 50';
+    let app,workspace,release;
+    const provider=await mockProvider(({payload,response})=>{
+        if (!release) {
+            assert.ok(payload.tools?.some(t=>t.function.name==='shell'));
+            release=()=>toolStream(response,'read-project-rules','shell',{command});
+        } else {
+            response.writeHead(200,{'Content-Type':'text/event-stream'});
+            response.end(Buffer.concat([frame('Содержимое проверено.'),Buffer.from('data: [DONE]\n\n')]));
+        }
+        return true;
+    });
+    try {
+        app=await appFor(provider.endpoint,'fixture',undefined,async dir=>{
+            workspace=path.join(dir,'sample');await fs.mkdir(workspace);
+            const intro=['# Sample project', '', '## Как устроен проект',
+                'src/ — исходный код приложения.', 'tests/ — проверки поведения.', 'docs/ — документация.',
+                '', '## Проверки', 'Перед изменениями проверь зависимости.', 'После изменений запусти тесты.', ''];
+            await fs.writeFile(path.join(workspace,'AGENTS.md'),intro.join('\n')+'\n'+
+                Array.from({length:60},(_,i)=>'PUBLIC-FIXTURE-LINE '+String(i+1).padStart(2,'0')+': synthetic sample').join('\n'));
+        });
+        const chat=await app.view('chat');
+        const wait=(probe,label)=>until(()=>chat.evaluate(probe),label,15000);
+        await chat.evaluate('localStorage.setItem("vera_workspace_directory",'+JSON.stringify(workspace)+')');
+        await send(chat,'Проанализируй проект и подготовь отчёт о зависимостях');
+        await until(()=>!!release,'first model request reached the local fixture',12000);
+        await wait("!!document.querySelector('[data-turn-status]') && !document.querySelector('.vera-tool-step')",'no silent gap before the tool call');
+        release();
+        await wait("document.querySelector('.vera-tool-step')?.dataset.outcome==='ok' && document.querySelector('.message-bubble.role-assistant')?.textContent.includes('Содержимое проверено.')",'real shell read completed');
+        assert.equal(await chat.evaluate("document.querySelectorAll('.vera-tool-step pre').length"),0);
+        await chat.evaluate("document.querySelector('.vera-tool-step summary').click()");
+        await wait(`document.querySelector('.vera-tool-step pre')?.textContent===${JSON.stringify(command)}`,'actual command');
+        if (process.env.VERA_TOOL_ACTIVITY_SCREENSHOT) {
+            await chat.command('Emulation.setDeviceMetricsOverride',{width:1200,height:840,deviceScaleFactor:1,mobile:false});
+            const clip=await chat.evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+                const e=document.querySelector('.vera-tool-step'), r=e.getBoundingClientRect();
+                resolve({x:Math.max(0,Math.floor(r.x)-10),y:Math.max(0,Math.floor(r.y)-9),
+                    width:Math.min(Math.ceil(r.width)+20,innerWidth-Math.floor(r.x)+10),
+                    height:Math.ceil(r.height)+18,scale:1});
+            })))`);
+            const shot=await chat.command('Page.captureScreenshot',{format:'png',clip,captureBeyondViewport:false});
+            await fs.writeFile(process.env.VERA_TOOL_ACTIVITY_SCREENSHOT,Buffer.from(shot.data,'base64'));
+        }
+        const details=await chat.evaluate("document.querySelector('.vera-tool-step').textContent");
+        assert.match(details,/exit=0\s+# Sample project/); assert.match(details,/вывод сокращён|часть вывода/);
+        const id=await chat.evaluate("localStorage.getItem('vera_active_session_id')");
+        const saved=savedMessages(app.directory,id).find(row=>row.role==='assistant');
+        const receipt=JSON.parse(saved.metadata_json).tool_receipts[0];
+        assert.equal(receipt.name,'shell');assert.equal(receipt.outcome,'ok');
+        assert.doesNotMatch(saved.metadata_json,/PUBLIC-FIXTURE-LINE|TotalCount/);
+        await chat.command('Page.reload',{ignoreCache:true});
+        await wait("document.querySelector('.vera-tool-step')?.dataset.outcome==='ok'",'restored receipt');
+        await chat.evaluate("document.querySelector('.vera-tool-step summary').click()");
+        await wait("document.querySelector('.vera-tool-step')?.textContent.includes('не записываются на диск')",'no fabricated historical output');
+        assert.equal(await chat.evaluate("document.querySelectorAll('.vera-tool-step').length"),1);
+    } finally {await app?.stop();await provider.close();}
+});
+
 test('Harness compacts long tool exchanges, recovers from missing file and stops loops', {timeout: 110000},async t=>{
     let app,workspace,step=0,loop=false;
     const fixture=await mockProvider(({payload,response})=>{

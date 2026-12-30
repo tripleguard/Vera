@@ -282,6 +282,7 @@ pub enum Event {
         outcome: &'static str,
         error_code: Option<&'static str>,
         result: String,
+        output_truncated: bool,
     },
     CancelRejected {
         task_id: String,
@@ -1751,13 +1752,18 @@ impl Kernel {
             error_code: result.error_code,
             artifact: result.verified_artifact(&call.function.name),
         });
+        // The chat and diagnostic log share a bounded transient preview; raw process output is not persisted.
+        let output = native_text::tool_text(language, &call.function.name, result);
+        let end = output.floor_char_boundary(output.len().min(8 * 1024));
+        let output_truncated = end < output.len() || result.source_clipped || output.ends_with("[вывод сокращён]");
         self.emit(Event::ToolResult {
             name: call.function.name.clone(),
             step: tools::shell::is_read_tool(&call.function.name).then_some(active.tools.len()),
             status: if failed { "error" } else { "ok" },
             outcome: result.outcome,
             error_code: result.error_code,
-            result: native_text::tool_text(language, &call.function.name, result).chars().take(1000).collect(),
+            result: output[..end].to_owned(),
+            output_truncated,
             task_id: active.request.task_id.clone(),
             session_id: active.request.session_id.clone(),
         });

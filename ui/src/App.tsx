@@ -16,6 +16,8 @@ import './components/ChatComposer.css';
 import { tr, fmt, intlLocale, useVeraLocale, setVeraLocale, type VeraLocale } from './services/i18n';
 import { workspaceFolderError } from './services/workspaceFolderErrors';
 import { WorkspaceLogPanel, type LogEntry } from './components/WorkspaceLogPanel';
+import { ToolActivity } from './components/ToolActivity';
+import { indexToolTurns, readToolReceipts, type ToolStep } from './services/toolActivity';
 import { addEntry, diagnosticText, TurnLogBuffer } from './services/modelJournal';
 import { WorkspaceFileMenu, WorkspaceFileNameDialog, type WorkspaceFileMenuPosition, type WorkspaceFileTarget } from './components/WorkspaceFileMenu';
 import { Fragment, Component, useSyncExternalStore, useEffect, useState, useRef, useCallback, useMemo, useLayoutEffect, useId, memo, lazy, Suspense, type ReactNode } from 'react';
@@ -1755,6 +1757,8 @@ interface Message {
     text: string;
     storedId?: number;
     pendingTaskId?: string;
+    toolTaskId?: string;
+    toolReceipts?: ToolStep[];
     streamKey?: string;
     thoughts?: string;
     processingDurationMs?: number;
@@ -1783,6 +1787,8 @@ function readAssistantMetadata(metadata: unknown): Pick<Message, 'thoughts' | 'p
 function storedMessageToUi(item: StoredMessage): Message {
     return {
         storedId: item.id,
+        toolTaskId: typeof item.metadata?.task_id === 'string' ? item.metadata.task_id : undefined,
+        toolReceipts: item.role === 'assistant' ? readToolReceipts(item.metadata?.tool_receipts) : undefined,
         role: item.role,
         text: item.metadata?.has_user_text === false ? '' : item.content,
         ...(item.role === 'assistant' ? readAssistantMetadata(item.metadata) : {}),
@@ -2897,6 +2903,7 @@ function ChatView({
     useEffect(() => setLogsOpen(chatPreferences.logsOnStart), [chatPreferences.logsOnStart]);
     const [logs, setLogs] = useState<LogEntry[]>([]);
     const visibleLogs = useMemo(() => logs.filter(row => !row.sessionId || row.sessionId === activeSessionId), [logs, activeSessionId]);
+    const toolTurns = useMemo(() => indexToolTurns(visibleLogs), [visibleLogs]);
     const journalRef = useRef(new TurnLogBuffer());
     const [settingsInitialSection, setSettingsInitialSection] = useState('appearance');
     const [runtimeInfo, setRuntimeInfo] = useState<RuntimeInfo>(() => ({
@@ -2906,7 +2913,7 @@ function ChatView({
     const [llamaUpdate, setLlamaUpdate] = useState<LlamaUpdateInfo | null>(null);
     const [llamaUpdating, setLlamaUpdating] = useState(false);
     const [isDraggingFile, setIsDraggingFile] = useState(false);
-    const [chatTasks, setChatTasks] = useState<Record<string, { sessionId: string; stopping?: boolean }>>({});
+    const [chatTasks, setChatTasks] = useState<Record<string, { sessionId: string; stopping?: boolean; phase?: 'queued' | 'running' }>>({});
     const stoppingTasksRef = useRef(new Set<string>());
     const runningTaskRef = useRef<string | null>(null);
     const activeTaskId = activeSessionId
@@ -3124,6 +3131,7 @@ function ChatView({
         detail?: string,
         sessionId: string | null = activeSessionIdRef.current,
         taskId?: string,
+        tool?: LogEntry['tool'],
     ) => {
         const entry: LogEntry = {
             id: ++logSequenceRef.current,
@@ -3132,7 +3140,7 @@ function ChatView({
                 minute: '2-digit',
                 second: '2-digit',
             }),
-            level, text: diagnosticText(text) ?? text, detail: diagnosticText(detail), sessionId, taskId,
+            level, text: diagnosticText(text) ?? text, detail: diagnosticText(detail), sessionId, taskId, tool,
         };
         setLogs(prev => addEntry(prev, entry));
     }, []);
@@ -3572,7 +3580,7 @@ function ChatView({
         }
     }, [activeSessionId, appendLog, hasMoreHistory, historyCursor, loadingOlder]);
     const hasActiveStreamingMessage = useMemo(
-        () => visibleMessages.some(message => message.role === 'assistant' && message.streaming),
+        () => visibleMessages.some(message => message.role === 'assistant' && message.streaming && message.text.length > 0),
         [visibleMessages],
     );
     const updateDialog = useRef<HTMLDialogElement>(null);
@@ -3862,8 +3870,8 @@ function ChatView({
                                 });
                                 if (!cancellationRejected) bumpSessionsRevision();
                             } else if (data.state === 'queued' || data.state === 'running') {
-                                setChatTasks(prev => prev[taskId] ? prev : {
-                                    ...prev, [taskId]: { sessionId: data.session_id },
+                                setChatTasks(prev => prev[taskId]?.phase === data.state ? prev : {
+                                    ...prev, [taskId]: { ...prev[taskId], sessionId: data.session_id, phase: data.state },
                                 });
                             }
                         }
@@ -3918,6 +3926,40 @@ function ChatView({
                                 setMessages(previous => previous.map(message => message.streaming && message.streamKey === streamKey
                                     ? { ...message, streaming: false } : message));
                             }
+                        }
+                        // Project the same bounded tool event into the journal and the chat, even if a different session is open.
+                        if (data.type === 'tool_call') {
+                            const args = data.args && Object.keys(data.args).length
+                                ? JSON.stringify(data.args, null, 2)
+                                : undefined;
+                            appendLog(fmt("Запуск инструмента: {0}", [data.name]), 'info', args, sessionId, taskId,
+                                {phase:'call', name:data.name, step:data.step});
+                        } else if (data.type === 'tool_result') {
+                            const outcome = data.outcome || data.status;
+                            const labels: Record<string, string> = {
+                                ok: tr("готово"), error: tr("ошибка"), partial: tr("выполнено частично"),
+                                needs_input: tr("нужно уточнение"), cancelled: tr("отменено"),
+                            };
+                            appendLog(
+                                `${data.name}: ${labels[outcome] || tr("ошибка")}`,
+                                outcome === 'ok' ? 'success' : outcome === 'error' ? 'error' : 'info',
+                                data.result ? String(data.result) : undefined, sessionId, taskId,
+                                {phase:'result', name:data.name, step:data.step, outcome, errorCode:data.error_code, clipped:data.output_truncated === true},
+                            );
+                        } else if (data.type === 'task_status') {
+                            const taskLabels: Record<string, string> = {
+                                queued: tr("Задача добавлена в очередь"),
+                                running: tr("Задача запущена"),
+                                completed: tr("Задача завершена"),
+                                failed: tr("Задача завершилась с ошибкой"),
+                                cancelled: tr("Задача остановлена"),
+                            };
+                            appendLog(
+                                taskLabels[data.state] || fmt("Задача: {0}", [data.state]),
+                                data.state === 'failed' ? 'error' : data.state === 'completed' ? 'success' : 'info',
+                                data.reason ? String(data.reason) : undefined, sessionId, taskId,
+                                ['completed','cancelled','failed'].includes(data.state) ? {phase:'terminal', outcome:data.state} : undefined,
+                            );
                         }
                         if (cancellationRejected || (data.session_id && data.session_id !== activeSessionIdRef.current)) return;
                         if (data.type !== 'task_status' && stoppingTasksRef.current.has(taskId)
@@ -4006,18 +4048,6 @@ function ChatView({
                                 runningTaskRef.current = taskId || null;
                                 if (!stoppingTasksRef.current.has(taskId)) ignoreLateChunksRef.current = false;
                             }
-                            const taskLabels: Record<string, string> = {
-                                queued: tr("Задача добавлена в очередь"),
-                                running: tr("Задача запущена"),
-                                completed: tr("Задача завершена"),
-                                failed: tr("Задача завершилась с ошибкой"),
-                                cancelled: tr("Задача остановлена"),
-                            };
-                            appendLog(
-                                taskLabels[data.state] || fmt("Задача: {0}", [data.state]),
-                                data.state === 'failed' ? 'error' : data.state === 'completed' ? 'success' : 'info',
-                                data.reason ? String(data.reason) : undefined,
-                            );
                             if (['completed', 'failed', 'cancelled'].includes(data.state)
                                 && (!runningTaskRef.current || runningTaskRef.current === taskId)) {
                                 if (data.state === 'cancelled') clearStreamingResponse();
@@ -4058,21 +4088,12 @@ function ChatView({
                             if (outcome === 'ok' && ['project_write', 'project_mkdir'].includes(data.name)) {
                                 window.dispatchEvent(new Event('vera-workspace-files-changed'));
                             }
-                            const labels: Record<string, string> = {
-                                ok: tr("готово"), error: tr("ошибка"), partial: tr("выполнено частично"),
-                                needs_input: tr("нужно уточнение"), cancelled: tr("отменено"),
-                            };
-                            appendLog(
-                                `${data.name}: ${labels[outcome] || tr("ошибка")}`,
-                                outcome === 'ok' ? 'success' : outcome === 'error' ? 'error' : 'info',
-                                data.result ? String(data.result) : undefined,
-                            );
                             return;
                         }
 
                         if (data.type === 'chat') {
                             const received: Message = {
-                                role: data.role, text: data.metadata?.has_user_text === false ? '' : data.text,
+                                role: data.role, toolTaskId: taskId || undefined, text: data.metadata?.has_user_text === false ? '' : data.text,
                                 storedId: Number.isSafeInteger(data.message_id) ? data.message_id : undefined,
                                 file: typeof data.metadata?.file_name === 'string' ? data.metadata.file_name : undefined,
                                 fileSize: typeof data.metadata?.file_size === 'number' ? data.metadata.file_size : undefined,
@@ -4101,10 +4122,6 @@ function ChatView({
                                 ? fmt("Оболочка · шаг {0}", [data.step])
                                 : getToolActivityLabel(String(data.name || 'tool'));
                             setActivityLabel(label);
-                            const args = data.args && Object.keys(data.args).length
-                                ? JSON.stringify(data.args, null, 2)
-                                : undefined;
-                            appendLog(fmt("Запуск инструмента: {0}", [data.name]), 'info', args);
                         }
                     } catch (e) { }
                 },
@@ -4246,6 +4263,7 @@ function ChatView({
             const userMsg: Message = {
                 role: 'user',
                 pendingTaskId,
+                toolTaskId: pendingTaskId,
                 text: fullText,
                 file: selectedFile?.name ?? activeRewindAttachment?.name,
                 fileSize: selectedFile?.size ?? activeRewindAttachment?.size,
@@ -4679,7 +4697,10 @@ function ChatView({
                     {visibleMessages.map((msg, idx) => {
                         const absoluteIdx = messages.length - visibleMessages.length + idx;
                         const rowId = `${absoluteIdx}-${msg.role}`;
+                        const trace = msg.toolTaskId ? toolTurns.get(msg.toolTaskId) : undefined;
+                        const pending = msg.toolTaskId && chatTasks[msg.toolTaskId];
                         return (<Fragment key={rowId}>
+                            {msg.toolReceipts && !trace?.steps.length && <ToolActivity steps={msg.toolReceipts}/>}
                             <MessageRow
                                 msg={msg}
                                 isLightMode={isLightMode}
@@ -4687,6 +4708,9 @@ function ChatView({
                                 onImageContextMenu={openImageContextMenu}
                                 onRewind={rewindEnabled ? chooseRewind : undefined}
                             />
+                            {msg.role === 'user' && trace && <ToolActivity steps={trace.steps} fallback={
+                                trace.terminal === 'cancelled' ? 'cancelled' : trace.terminal === 'failed' ? 'failed' :
+                                pending ? 'running' : 'unknown'}/>}
                             {timelineScope&&msg.storedId&&compactMarkers?.get(msg.storedId)?.map(marker=><CompactMarker
                                 key={timelineScope.epoch+marker.id} scope={timelineScope} marker={marker}/>)}
                         </Fragment>);
@@ -4694,10 +4718,14 @@ function ChatView({
                     {isStopping && (
                         <div className="vera-workspace-message-row thinking-status" role="status">{tr("Останавливаю ответ…")}</div>
                     )}
-                    {!isStopping && (status === 'thinking' || (activeTaskId && activityLabel)) && (!hasActiveStreamingMessage || activityLabel) && (
+                    {!isStopping && (activeTaskId
+                        ? !hasActiveStreamingMessage && !toolTurns.get(activeTaskId)?.steps.some(step => !step.outcome)
+                        : status === 'thinking' && !hasActiveStreamingMessage) && (
                         <motion.div initial={reduceMotion ? false : { opacity: 0 }} animate={{ opacity: 1 }} className="vera-workspace-message-row flex justify-start">
-                            <div className={`thinking-status ${reduceMotion ? '' : 'is-animated'}`}>
-                                {activityLabel || tr("Думает")}
+                            <div className={`thinking-status ${reduceMotion ? '' : 'is-animated'}`} role="status" data-turn-status>
+                                {activeTaskId ? (chatTasks[activeTaskId]?.phase === 'queued' ? tr('В очереди', 'Queued')
+                                    : chatTasks[activeTaskId]?.phase === 'running' ? activityLabel || tr('Обрабатываю запрос', 'Processing request')
+                                    : tr('Отправляю запрос', 'Submitting request')) : activityLabel || tr("Думает")}
                             </div>
                         </motion.div>
                     )}

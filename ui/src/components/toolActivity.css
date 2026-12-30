@@ -1,0 +1,17 @@
+.vera-tool-activity { width: 100%; color: var(--vera-workspace-text); font-size: 13px; }
+.vera-tool-step { min-width: 0; max-width: 100%; color: var(--vera-workspace-subtle); }
+.vera-tool-step summary { display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%;
+    padding: 5px 7px; margin-left: -7px; border-radius: 6px; cursor: pointer; list-style: none; }
+.vera-tool-step summary::-webkit-details-marker { display: none; }
+.vera-tool-step summary:hover, .vera-tool-step summary:focus-visible { background: var(--vera-workspace-input-bg); color: var(--vera-workspace-title); }
+.vera-tool-step summary code { overflow: hidden; text-overflow: ellipsis; }
+.vera-tool-step[open] .vera-tool-chevron { transform: rotate(90deg); }
+.vera-tool-outcome { font-size: 12px; }
+.vera-tool-outcome::before { content: '· '; }
+.vera-tool-step[data-outcome="error"] .vera-tool-outcome { font-weight: 650; color: var(--vera-workspace-title); }
+.vera-tool-step dl { margin: 3px 0 8px 6px; padding: 3px 12px 5px; border-left: 1px solid var(--vera-workspace-input-line); min-width: 0; }
+.vera-tool-step dt { margin-top: 6px; font-size: 12px; }
+.vera-tool-step dd { margin: 2px 0 5px; }
+.vera-tool-step pre { margin: 0; padding: 7px 9px; max-height: 16rem; overflow: auto; white-space: pre-wrap;
+    overflow-wrap: anywhere; background: var(--vera-workspace-input-bg); border-radius: 5px; color: var(--vera-workspace-title);
+    font-size: 12px; user-select: text; }

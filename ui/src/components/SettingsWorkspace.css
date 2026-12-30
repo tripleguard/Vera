@@ -12,12 +12,10 @@
     min-height:44px; padding:5px 16px; background:var(--vera-bg);
     border-bottom:0; flex:none; position:relative; z-index:20;
 }
-.settings-breadcrumb,.settings-top-title,.settings-top-actions {
+.settings-breadcrumb,.settings-top-actions {
     display:flex; align-items:center; gap:10px; min-width:0;
 }
-.settings-top-title { font-size:14px; white-space:nowrap; }
-.settings-top-title strong { font-weight:650; }
-.settings-top-title > svg,.settings-breadcrumb-separator { color:var(--vera-muted); flex:none; }
+.settings-breadcrumb-separator { color:var(--vera-muted); flex:none; }
 .settings-home-button {
     display:inline-flex; gap:8px; align-items:center; height:36px; border-radius:8px;
     color:var(--vera-muted); flex:none; font-size:13px; padding:0 10px 0 7px;

@@ -1,5 +1,9 @@
 # Чат Vera на Rust
 
+**Действия в чате.** После отправки виден статус запроса. Для вызова инструмента раскройте строку под своим сообщением: там команда или аргументы, затем фактический вывод или ошибка. Длинный вывод ограничен. После перезапуска у завершённых ответов остаются квитанции с названием инструмента и результатом выполнения; команды и вывод для этих карточек не сохраняются на диск.
+
+**Tool activity.** The chat shows the request status immediately. Expand a tool row under your message for the command or arguments and the resulting output or error. Long output is bounded. After restart, completed replies retain tool names and outcomes, not the command or output from these cards.
+
 [Контекст сессии, счётчик и сжатие / Session context and compaction](session-context.md)
 
 Библиотека `vera-core` управляет чатом, обращается к локальной модели и сохраняет историю в SQLite. Tauri связывает ядро с окном чата, панелью истории, рабочей панелью и ConPTY. С версии 1.1.3 это штатный режим Vera. [Установщик и откат](rust-distribution.md) · [Модель и профиль](rust-model-storage.md)

@@ -21,6 +21,8 @@ mod runtime_install;
 #[cfg(feature = "rust-chat")]
 mod runtime_release;
 #[cfg(feature = "rust-chat")]
+mod notification_identity;
+#[cfg(feature = "rust-chat")]
 mod app_release;
 
 use serde::{Deserialize, Serialize};

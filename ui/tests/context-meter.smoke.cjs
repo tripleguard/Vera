@@ -33,9 +33,15 @@ async function type(tab, message) {
     await tab.evaluate('(()=>{const e=document.querySelector('+q(input)+');e.focus();Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),"value").set.call(e,'+q(message)+');e.setSelectionRange(e.value.length,e.value.length);e.dispatchEvent(new Event("input",{bubbles:true}));})()');
     await wait(tab,'document.querySelector('+q(input)+')?.value === '+q(message),'Draft set');
 }
+// The desktop drawers slide on margin transitions. A mounted context panel
+// may still be entirely offscreen, including during responsive resizing.
+async function settledPanels(tab) {
+    await wait(tab, "[...document.querySelectorAll('.vera-workspace-layout > .session-window-shell, .vera-workspace-layout > .workspace-panel')].every(p => { p.getBoundingClientRect(); return !p.getAnimations().some(a => a.transitionProperty?.startsWith('margin-') && a.playState !== 'finished'); })", 'Workspace drawers have finished moving');
+}
 async function open(tab) {
     if (!await tab.evaluate('!!document.querySelector(".ctx-panel")')) await click(tab,trigger);
     await exists(tab,panel);
+    await settledPanels(tab);
 }
 async function collapse(tab) {
     if(await tab.evaluate('!!document.querySelector(".ctx-panel")')) {
@@ -62,13 +68,14 @@ async function noClutter(tab){
 
 test('File lists keep compact names while fenced snippets retain copy controls', {timeout:60000},()=>renderer(`
     localStorage.setItem('vera_active_session_id','files');
+    agent.profile.language=()=>'ru';
     const sess={id:'files',title:'Файлы',source:'chat',created_at:1,updated_at:1};
     agent.session=()=>({session:sess,sessions:[sess],has_more:false,messages:[
         {id:1,role:'assistant',content:${q('Записаны и проверены файлы\n- `north.txt`\n- `south.txt`')}},
         {id:2,role:'assistant',content:${q('• `old.txt`\n\n```js\nlet a = 1;\n```\n\n```\nplain\n```')}}
     ]});
 `,async chat=>{
-    await exists(chat,'.vera-inline-code');
+    await wait(chat,'document.documentElement.lang==="ru" && !!document.querySelector(".vera-inline-code")','Russian rich Markdown rendered');
     const result=await chat.evaluate(`(() => {
         const area=document.querySelector('.vera-workspace-messages');
         const files=[...area.querySelectorAll('li > code')];
@@ -76,12 +83,12 @@ test('File lists keep compact names while fenced snippets retain copy controls',
         return {
             names:files.map(el=>el.textContent),
             inline:[...area.querySelectorAll('.vera-inline-code')].map(el=>getComputedStyle(el).display),
-            snippets:blocks.map(pre=>[pre.textContent,pre.parentElement.querySelector('span')?.textContent,
-                !!pre.parentElement.querySelector('button')])
+            snippets:blocks.map(pre=>[pre.textContent,pre.closest('.rich-code')?.querySelector('.rich-code-head > span:first-child')?.textContent,
+                !!pre.closest('.rich-code')?.querySelector('.rich-code-head button.rich-copy')])
         };
     })()`);
     assert.deepEqual(result,{names:['north.txt','south.txt'],inline:['inline','inline','inline'],
-        snippets:[['let a = 1;','js',true],['plain','text',true]]});
+        snippets:[['let a = 1;','js',true],['plain','Текст',true]]});
 }));
 
 test('Unified context inspector: known slot estimate, unknown capacity, model/workspace isolation and short slash commands', {timeout:80000},()=>renderer(`
@@ -621,6 +628,7 @@ test('Native context inspector exposes real request fragments, project rules, ke
         await chat.command('Emulation.setDeviceMetricsOverride',{width:320,height:700,deviceScaleFactor:1,mobile:false});
         await checkDialogBounds();await capture(chat,'inspector-raw-en-320');
         await key(chat,'Escape',27);await wait(chat,'!document.querySelector("dialog.ctx-dialog[open]")','Escape on narrow window closes dialog');
+        await settledPanels(chat);
         const narrow=await chat.evaluate('(()=>{const p=document.querySelector(".workspace-panel .ctx-panel"),r=p.getBoundingClientRect();return {x:r.x,right:r.right,top:r.top,bottom:r.bottom,w:innerWidth,h:innerHeight,scroll:p.scrollWidth,client:p.clientWidth};})()');
         assert.ok(narrow.x>=-1&&narrow.right<=narrow.w+1&&narrow.top>=-1&&narrow.bottom<=narrow.h+1&&narrow.scroll<=narrow.client+1,JSON.stringify(narrow));
         await capture(chat,'inspector-panel-en-320');
