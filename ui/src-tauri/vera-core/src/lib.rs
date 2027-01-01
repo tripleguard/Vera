@@ -27,6 +27,8 @@ pub mod perf;
 mod profile_import;
 mod router;
 mod skills;
+mod skill_runtime;
+pub use skill_runtime::SkillAction;
 mod tools;
 mod windows_name;
 pub use windows_name::valid_file_name;
@@ -191,6 +193,8 @@ impl VoiceStatus {
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
+    SkillReview{session_id:String,task_id:String,action:Value},
+    SkillSession{session_id:String,state:Value},
     ContextReport{session_id:String,task_id:String,step:usize,report:context::Report},
     ContextNotice{session_id:String,task_id:String,epoch:String,status:&'static str,message:String,checkpoint:Option<compaction::Checkpoint>},
     WorkspaceCreated {
@@ -474,6 +478,7 @@ pub struct Kernel {
     notifications: Arc<tools::notifications::Notifications>,
     system_fixture: AtomicBool,
     skill_index: Mutex<Option<Arc<skills::Index>>>,
+    skill_manager: skills::manager::Manager,
     project_roots: std::sync::OnceLock<[Option<PathBuf>; 3]>,
     code_runtime: std::sync::OnceLock<CodeRuntime>,
     preparing_attachment: Arc<Semaphore>,
@@ -588,6 +593,7 @@ impl Kernel {
             terminal: Default::default(),
             changes: Default::default(),
             skill_index: Mutex::new(None),
+            skill_manager: Default::default(),
             project_roots: std::sync::OnceLock::new(),
             code_runtime: std::sync::OnceLock::new(),
             preparing_attachment: Arc::new(Semaphore::new(1)),
@@ -754,13 +760,8 @@ impl Kernel {
         match action {
             ProfileAction::Memory { operation } => return self.memory.api(operation),
             ProfileAction::Skills => {
-                let catalog = skills::catalog(&self.profile_dir);
-                *self.skill_index.lock().unwrap() =
-                    Some(Arc::new(skills::Index::from_catalog(&catalog)));
                 let language = self.inner.lock().unwrap().language;
-                return Ok(
-                    serde_json::json!({"skills": catalog.into_values().map(|s| s.display(language)).collect::<Vec<_>>()}),
-                );
+                return self.skill_list(language);
             }
             ProfileAction::Heartbeat => return self.heartbeat.list(),
             ProfileAction::AutomationNotices => return self.heartbeat.notices(),
@@ -1115,6 +1116,7 @@ impl Kernel {
                 || tools::project_memory::action(&request.text).is_none()
                     && !request.text.trim().starts_with("/откат ") && !request.text.trim().starts_with("/undo ")
                     && !compaction::command(&request.text)
+                    && !self.skill_slash(&request.text)
                     && !matches!(
                         request.text.trim().to_lowercase().as_str(),
                         "/план"
@@ -1134,13 +1136,14 @@ impl Kernel {
         let window = self.provider.window(self.launch_settings.ctx_size).0.unwrap_or(inner.settings.ctx_size);
         let mut admission = (*inner.settings).clone();
         admission.thinking_level = request.thinking_level;
-        if !context::fits_input(&inner.system,&request.text,&admission,window) {
+        let native_skill=self.skill_native_request(&request);
+        if !native_skill && !context::fits_input(&inner.system,&request.text,&admission,window) {
             return Err(inner.language.pick("Запрос не помещается в доступное окно контекста. Сократите текст, разделите задачу или измените размер контекста/резерв ответа.", "The request does not fit the available context window. Split the task, shorten the text, or adjust the context/response reserve.").into());
         }
         let early_text = matches!(inner.ready, Readiness::Starting)
             && !request.voice_input
             && !request.background_voice;
-        if !matches!(inner.ready, Readiness::Ready) && !early_text {
+        if !matches!(inner.ready, Readiness::Ready) && !early_text && !native_skill {
             return Err("Модель ещё не готова".into());
         }
         if let Some(target)=inner.history.pending_rewind(&request.session_id)?{return Err(rewind::localized(inner.language,format!("rewind_recovery:{target}")))}
@@ -1333,10 +1336,13 @@ impl Kernel {
 
     fn begin(&self) -> Option<Turn> {
         let mut inner = self.inner.lock().unwrap();
-        if !matches!(inner.ready, Readiness::Ready) {
-            return None;
-        }
-        while let Some((request, evidence)) = inner.next_request(&self.background) {
+        loop {
+            let (request,evidence)=if matches!(inner.ready,Readiness::Ready){inner.next_request(&self.background)?}
+            else{
+                // Local reviews can run even if a pending model turn cannot.
+                let i=inner.queue.iter().position(|r|self.skill_native_request(r))?;
+                (inner.queue.remove(i)?,None)
+            };
             inner.speech_reply = None;
             let expected=inner.request_epochs.remove(&request.task_id);
             let scope=match inner.history.scope_now(&request.session_id){
@@ -1428,7 +1434,7 @@ impl Kernel {
             } else {
                 None
             };
-            let (mut context,view) = if evidence.is_some() || compact {
+            let (mut context,view) = if evidence.is_some() || compact || self.skill_native_request(&request) {
                 (vec![(Role::User, request.text.clone())],context::View{epoch:scope.epoch.clone(),..Default::default()})
             } else {
                 let w=self.provider.window(self.launch_settings.ctx_size).0.unwrap_or(inner.settings.ctx_size);
@@ -1440,29 +1446,71 @@ impl Kernel {
             let mut layers=context::Layers{core:context::tokens(&system),..Default::default()};
             layers.spans[0]=(0,system.len());
             let mut active_skill = None;
-            let mut skill_notice = None;
-            if let Some((name, command)) = selected_skill {
-                if let Some(skill) = skills::catalog(&self.profile_dir).remove(&name.to_lowercase())
+            // No capabilities are derived from attachments, persisted assistant text, scheduling or tool output.
+            let interactive=evidence.is_none()&&!compact&&!request.task_id.starts_with("scheduled-");
+            let mut skill_notice = interactive.then(||self.skill_control(&inner,&request,attachment.as_ref())).flatten();
+            // Review text can contain unapproved instructions. Keep the original in the visible
+            // chat, but never replay these control turns as prompt data or compaction constraints.
+            if skill_notice.is_some() {
+                if inner.history.db.execute("UPDATE messages SET kind='skill_control' WHERE id=? AND session_id=? AND role='user'",
+                    rusqlite::params![i64::try_from(message_id).unwrap_or(i64::MAX),request.session_id]).is_err(){
+                    self.emit(request.event(TaskState::Failed,Some(("history_write","Could not isolate this skill review.".into()))));continue
+                }
+            }
+            let session_skill=if interactive && skill_notice.is_none() && selected_skill.is_none() {
+                match skill_runtime::binding(&inner.history,&request.session_id){Ok(b)=>b,Err(e)=>{skill_notice=Some(e);None}}
+            }else{None};
+            let selection=selected_skill.or_else(||session_skill.as_ref().map(|b|(b.name.as_str(),request.text.as_str())));
+            let mut invalid_binding=false;
+            if let Some((name, command)) = selection.filter(|_|interactive&&skill_notice.is_none()) {
+                if let Some(mut skill) = skills::catalog(&self.profile_dir).remove(&name.to_lowercase())
                 {
                     if let Some((_, text)) = context.last_mut() {
                         *text = if command.is_empty() {
                             if attachment.is_some() {
                                 "Опиши содержимое вложения.".into()
                             } else {
-                                skill_notice = Some("После имени навыка укажите задачу.".into());
+                                skill_notice = Some(inner.language.pick("После имени навыка укажите задачу.","Enter a task after the skill name.").into());
                                 String::new()
                             }
                         } else {
                             command.into()
                         };
                     }
-                    let start=system.len();
-                    system = Arc::from(skill.prompt(&system));
-                    layers.spans[1]=(start,system.len());
-                    layers.skill=context::tokens(&system).saturating_sub(layers.core);
-                    active_skill = Some(Arc::new(skill));
+                    if session_skill.as_ref().is_some_and(|b|b.revision!=skill.revision){
+                        invalid_binding=true;
+                        skill_notice=Some(inner.language.pick("Версия навыка изменилась. Выберите его заново.","The skill version has changed. Select it again.").into());
+                    }else if let Err(e)=skill.hydrate(){invalid_binding=true;skill_notice=Some(e)}else{
+                        let scope=session_skill.as_ref().map_or("task",|b|if b.global{"global"}else{"session"});
+                        let selected_mode=session_skill.as_ref().and_then(|b|b.mode.as_deref());
+                        let label=format!("\nVera skill: @{} · scope={scope} · mode={}",skill.name,selected_mode.unwrap_or("default"));
+                        let mut prompt=skill.prompt(&format!("{system}{label}"));
+                        if let Some(mode)=selected_mode{prompt.push_str(&format!("\nSelected mode: {mode}."));}
+                        let window=self.provider.window(self.launch_settings.ctx_size).0.unwrap_or(inner.settings.ctx_size);
+                        if context::tokens(&prompt)+context::tokens(command)+context::reply(&inner.settings)+context::margin(window)+32>window{
+                            skill_notice=Some(inner.language.pick("Полные инструкции навыка не помещаются в контекст этой модели. Увеличьте контекст или сократите навык.","The complete skill instructions do not fit this model's context. Increase the window or shorten the skill.").into());
+                        }else{
+                            let start=system.len();system=Arc::from(prompt);
+                            layers.spans[1]=(start,system.len());
+                            layers.skill=context::tokens(&system).saturating_sub(layers.core);
+                            active_skill=Some(Arc::new(skill));
+                        }
+                    }
                 } else {
-                    skill_notice = Some(format!("Навык @{name} не найден."));
+                    invalid_binding=true;
+                    skill_notice = Some(format!("{} @{name}.",inner.language.pick("Не найден доступный навык","Unavailable skill")));
+                }
+            }
+            if let Some(binding)=session_skill.as_ref().filter(|_|invalid_binding) {
+                // Revoke the scope of a missing/corrupt active version, not an unrelated
+                // override. Oversized requests retain their individually selected mode.
+                if let Some(notice)=skill_notice.as_mut(){
+                    let result=if binding.global{self.set_skill_global(&inner,None,None)}
+                    else{self.set_skill_session(&inner,&request.session_id,None,None)};
+                    match result{
+                        Ok(_)=>notice.push_str(inner.language.pick(" Режим выключен. Повторите запрос без навыка."," Skill mode was cleared. Retry the request without it.")),
+                        Err(e)=>{notice.push(' ');notice.push_str(&e);}
+                    }
                 }
             }
             let (cancel, cancelled) = oneshot::channel();
@@ -1530,7 +1578,6 @@ impl Kernel {
                 cancelled,
             });
         }
-        None
     }
 
     fn thought(&self, text: String) {
@@ -1875,6 +1922,7 @@ impl Kernel {
     }
     async fn complete_turn(&self, input: &mut TurnInput) -> Result<(), StreamError> {
         if input.compact {return self.compact_session(input).await;}
+        if let Some(notice)=&input.skill_notice{return self.delta(notice)}
         let now = self.automation_now().naive_local();
         let direct = input.evidence.is_none() && input.resume.is_none() && input.skill.is_none()
             && input.skill_notice.is_none() && input.attachment.is_none();
@@ -1959,9 +2007,6 @@ impl Kernel {
             };
             return self.complete_plan(input, plan, false, Some(saved)).await;
         }
-        if let Some(notice) = &input.skill_notice {
-            return self.delta(notice);
-        }
         if let Some(reply) = self.plan_command(input)? {
             return self.delta(&reply);
         }
@@ -1971,7 +2016,7 @@ impl Kernel {
             }
             return self.run_plan(input, saved).await;
         }
-        if input.skill.is_none() && input.attachment.is_none() && input.resume.is_none() {
+        if input.skill.as_ref().is_none_or(|s|s.is_unrestricted()) && input.attachment.is_none() && input.resume.is_none() {
             if let Some(job) = input
                 .context
                 .last()
@@ -2030,13 +2075,13 @@ impl Kernel {
         if input.attachment.is_none() && input.evidence.is_none() && input.resume.is_none() && !input.background_command
             && !self.scheduled_turns.lock().unwrap().contains_key(&input.task_id) {
             let selected_browser = input.skill.as_ref().is_some_and(|skill| skill.is_browser());
-            if input.skill.is_none() || selected_browser {
+            if input.skill.as_ref().is_none_or(|s|s.is_unrestricted()) || selected_browser {
                 if let Some(work) = browser_work::Workflow::parse(user_text, selected_browser) {
                     return self.complete_browser_work(work, input).await;
                 }
             }
         }
-        if input.skill.is_none() && input.attachment.is_none() {
+        if input.skill.as_ref().is_none_or(|s|s.is_unrestricted()) && input.attachment.is_none() {
             if tools::terminal_panel::requested(user_text) {
                 let call = self.start_direct_tool(tools::terminal_panel::NAME, &serde_json::json!({}))?;
                 let result = self.renderer_result(RendererAction::OpenTerminalPanel(input.language)).await?;
@@ -2205,7 +2250,7 @@ impl Kernel {
             }
             return self.delta(&reply);
         }
-        if input.skill.is_none() && input.attachment.is_none() {
+        if input.skill.as_ref().is_none_or(|s|s.is_unrestricted()) && input.attachment.is_none() {
             if episodes::requested(user_text) {
                 let args =
                     serde_json::json!({"query":user_text.chars().take(160).collect::<String>()});
@@ -2265,7 +2310,7 @@ impl Kernel {
         let shell_allowed = input
             .skill
             .as_ref()
-            .is_none_or(|s| s.allowed_tools().any(|name| matches!(name, "shell" | "bash" | "powershell")));
+            .is_none_or(|s| s.is_unrestricted() || s.allowed_tools().any(|name| matches!(name, "shell" | "bash" | "powershell")));
         if matches!(route, Goal::Workspace | Goal::Execute) && shell_allowed {
             if input.workspace.is_some() {
                 return self
@@ -2480,7 +2525,7 @@ impl Kernel {
                 single.then(|| requirements::Format::table(user_text)).flatten()
             }).map(Arc::new)
         } else { None };
-        if let Some(skill) = &input.skill {
+        if let Some(skill) = input.skill.as_ref().filter(|s| !s.is_unrestricted()) {
             plan.restrict(skill.allowed_tools());
         }
         if plan.permits(Tool::BrowserRead) && !self.browser.attached() {
@@ -2838,7 +2883,10 @@ impl Kernel {
                 b.reserve_project(effective_window);
             }
         }
-        let mut named_reads = if input.skill.is_none() { plan.named_read_calls(user_text) } else { vec![] }.into_iter();
+        let mut named_reads = skill_runtime::named_reads(&plan,input.skill.as_deref(),user_text).into_iter();
+        // Inactive skills never add a tool or its schema. Only a pinned active package can read its own resources.
+        let resource = input.skill.as_ref().and_then(|s| skill_runtime::resources::definition(s));
+        let mut resource_reads=std::collections::BTreeSet::<String>::new();
         let limit = budget.as_ref().map_or(plan.named_path_budget(), |b| b.steps);
         // Preserve the original snapshot and transaction identity for at most
         // one schema repair. This never retries a write that might have succeeded.
@@ -3168,6 +3216,15 @@ impl Kernel {
             if saving {
                 offered.to_mut().push(memory::save_definition());
             }
+            let resource_offered=!exhausted&&!ready&&!outputs_verified&&!gathered&&resource_reads.len()<4
+                &&resource.is_some()&&!memory_rejected&&!lookup_rejected;
+            if let Some(def)=resource.as_ref().filter(|_|resource_offered){offered.to_mut().push(def.clone())}
+            if let Some(s)=input.skill.as_ref().filter(|s|!s.is_unrestricted()){
+                offered.to_mut().retain(|d|{
+                    let name=d["function"]["name"].as_str().unwrap_or("");
+                    s.permits(name,&Value::Null) || name=="shell" && s.allowed_tools().any(|a|matches!(a,"bash"|"powershell"))
+                });
+            }
             if memory_rejected||lookup_rejected{offered.to_mut().clear();}
             let choice = if offered.is_empty() {
                 "none"
@@ -3363,6 +3420,22 @@ impl Kernel {
                 && !scoped.as_ref().unwrap_or(&plan).permits_large_read_batch(&calls)
             {
                 return Err(StreamError::UnsupportedTool);
+            }
+            if calls.iter().any(|c|c.function.name==skill_runtime::resources::READ){
+                if !resource_offered||calls.len()!=1||input.stop.load(Ordering::Acquire){return Err(StreamError::UnsupportedTool)}
+                let skill=input.skill.clone().ok_or(StreamError::UnsupportedTool)?;
+                let call=calls.into_iter().next().unwrap();
+                let args:Value=serde_json::from_str(&call.function.arguments).map_err(|_|StreamError::InvalidFrame)?;
+                if !resource_reads.insert(args.to_string()){return self.delta(input.language.pick("Эта часть ресурса уже прочитана. Повтор остановлен.","This part of the resource was already read; stopped the repeated call."))}
+                self.tool_start(skill_runtime::resources::READ,&args)?;
+                let profile=self.profile_dir.clone();
+                let room=effective_window.saturating_sub(context::tokens(&system)+context::tokens(user_text)+context::reply(settings)+context::margin(effective_window)+256);
+                let result=if room<64{ToolResult::error("skill_resource_budget","No space for the skill resource in the current window.")}
+                else{tokio::task::spawn_blocking(move||skill_runtime::resources::read(&profile,&skill,&args,(room/4).max(64))).await.map_err(|_|StreamError::ToolWorker)?};
+                if input.stop.load(Ordering::Acquire){return Err(StreamError::Cancelled)}
+                self.tool_finish(&call,&result)?;
+                used+=1;
+                groups.push(ToolGroup{calls:vec![call],results:vec![result.protocol()]});continue;
             }
             if calls.iter().any(|call| call.function.name == memory::SAVE) {
                 if !saving || calls.len()!=1 {
@@ -4442,8 +4515,13 @@ impl Kernel {
                     "Подготовь только содержимое файла в формате {format} на заданную тему. \
                     Не добавляй вводную реплику, подтверждение создания файла или внешнее ограждение из обратных кавычек."
                 );
-                if let Some(skill) = &input.skill {
-                    system = skill.prompt(&system);
+                if input.skill.is_some() {
+                    // The artifact generator replaces the base prompt. Reuse the proven
+                    // selected fragment verbatim so global/session mode is not lost.
+                    let (a,b)=input.layers.spans[1];
+                    if let Some(fragment)=input.system.get(a..b).filter(|s|!s.is_empty()){
+                        system.push_str(fragment);
+                    }else{return Ok(ToolResult::error("skill_context_missing","Selected skill instructions unavailable."))}
                 } else if let Some(ext) = target.extension().and_then(|x| x.to_str()) {
                     let name = match ext.to_ascii_lowercase().as_str() {
                         "pptx" => Some("presentations"),
@@ -4859,9 +4937,12 @@ impl Kernel {
         };
         self.emit(inner.ready.event(&inner.voice, inner.language));
         let message = native_text::model_setup_text(inner.language, &message);
+        let mut native=VecDeque::new();
         for request in inner.queue.drain(..) {
-            self.emit(request.event(TaskState::Failed, Some(("model_offline", message.to_owned()))));
+            if self.skill_native_request(&request){native.push_back(request)}
+            else{self.emit(request.event(TaskState::Failed, Some(("model_offline", message.to_owned()))));}
         }
+        inner.queue=native;if !inner.queue.is_empty(){self.background.wake.notify_one()}
     }
 }
 
@@ -5043,6 +5124,114 @@ mod tests {
             voice_input: false,
             background_voice: false,
         }
+    }
+
+    #[test]
+    fn skill_chat_review_session_pin_off_and_restart() {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let tmp=tempfile::tempdir().unwrap();
+            let profile=tmp.path().join("Vera").join("data");
+            let k=ready(&profile); let a=session(&k); let b=session(&k);
+            let request=|id:&str,session:&str,text:&str| Request{task_id:id.into(),session_id:session.into(),text:text.into(),
+                workspace:None,attachment_id:None,thinking_level:ThinkingLevel::Auto,voice_input:false,background_voice:false};
+            let mut events=k.subscribe().1;
+            k.managed_model_offline("offline fixture".into(),false);
+            k.submit(request("review",&a,"установи пж скилл в себя https://github.com/DietrichGebert/ponytail")).unwrap();
+            let mut t=k.begin().unwrap();assert!(t.input.skill.is_none());assert!(t.input.skill_notice.is_some());
+            let finished=k.complete_turn(&mut t.input).await;k.finish(finished);
+            let action=std::iter::from_fn(||events.try_recv().ok()).find_map(|e|if let Event::SkillReview{action,..}=e{Some(action)}else{None}).unwrap();
+            assert_eq!(action,serde_json::json!({"type":"discover","url":"https://github.com/DietrichGebert/ponytail"}));
+            k.submit(request("draft",&a,"Создай навык forbid: Never replay DRAFT-CANARY")).unwrap();
+            let mut draft=k.begin().unwrap();let finished=k.complete_turn(&mut draft.input).await;k.finish(finished);
+            k.inner.lock().unwrap().ready=Readiness::Ready;
+            let src="---\nname: teststyle\ndescription: concise\nargument-hint: '[lite|full|off]'\n---\nAlways write COMPACT-MARKER.";
+            let preview=k.skill_action(SkillAction::Preview{operation:"install".into(),name:None,repository:None,revision:None,path:None,reference:None,
+                content:Some(src.into()),attachment_id:None,session_id:None}).await.unwrap();
+            assert!(!skills::catalog(&k.profile_dir).contains_key("teststyle"));
+            k.skill_action(SkillAction::Commit{token:preview["previewToken"].as_str().unwrap().into()}).await.unwrap();
+            k.submit(request("activate",&a,"Включи teststyle в режиме full до конца этого диалога")).unwrap();
+            let mut t=k.begin().unwrap();assert!(t.input.skill_notice.as_ref().unwrap().contains("@teststyle"));
+            let finished=k.complete_turn(&mut t.input).await;k.finish(finished);
+            for (id,sid,task,active) in [("active",&a,"hello",true),("other",&b,"hello",false),("once",&b,"@teststyle hello",true),("ordinary",&b,"hello",false)]{
+                k.submit(request(id,sid,task)).unwrap();let t=k.begin().unwrap();
+                assert_eq!(t.input.system.matches("COMPACT-MARKER").count(),usize::from(active));
+                assert_eq!(t.input.layers.skill>0,active);
+                assert!(t.input.context.iter().all(|(_,text)|!text.contains("DRAFT-CANARY")));
+                k.delta("fixture answer").unwrap();k.finish(Ok(()));
+            }
+            drop(k);let k=ready(&profile);
+            assert_eq!(k.skill_action(SkillAction::Session{session_id:a.clone()}).await.unwrap()["mode"],"full");
+            assert!(k.skill_action(SkillAction::Session{session_id:b}).await.unwrap().is_null());
+            k.submit(request("off",&a,"/teststyle off")).unwrap();let mut t=k.begin().unwrap();
+            assert!(t.input.skill_notice.is_some());
+            let finished=k.complete_turn(&mut t.input).await;k.finish(finished);
+            k.submit(request("after_off",&a,"hello")).unwrap();let t=k.begin().unwrap();
+            assert!(t.input.skill.is_none()&&!t.input.system.contains("COMPACT-MARKER"));
+            assert!(skills::catalog(&k.profile_dir).contains_key("teststyle"));
+        });
+    }
+
+    #[test]
+    fn global_skill_uses_one_pinned_body_with_local_override_and_restart() {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let tmp=tempfile::tempdir().unwrap();
+            let profile=tmp.path().join("Vera").join("data");
+            let mut k=ready(&profile);
+            let request=|id:&str,session:&str,text:&str| Request{task_id:id.into(),session_id:session.into(),text:text.into(),
+                workspace:None,attachment_id:None,thinking_level:ThinkingLevel::Auto,voice_input:false,background_voice:false};
+            let a=session(&k);let b=session(&k);
+            for (name,body) in [("ponytail","GLOBAL-CANARY"),("otherstyle","LOCAL-CANARY")]{
+                let src=format!("---\nname: {name}\ndescription: behavior test\nargument-hint: '[lite|full|off]'\n---\n{body}");
+                let p=k.skill_action(SkillAction::Preview{operation:"install".into(),name:None,repository:None,revision:None,path:None,reference:None,
+                    content:Some(src),attachment_id:None,session_id:None}).await.unwrap();
+                k.skill_action(SkillAction::Commit{token:p["previewToken"].as_str().unwrap().into()}).await.unwrap();
+            }
+            k.submit(request("global_on",&a,"включи Ponytail full во всех чатах")).unwrap();
+            let mut t=k.begin().unwrap();assert!(t.input.skill_notice.is_some()&&t.input.skill.is_none());
+            let finished=k.complete_turn(&mut t.input).await;k.finish(finished);
+            let c=session(&k);
+            let global=k.skill_action(SkillAction::Global).await.unwrap();
+            assert_eq!(global["name"],"ponytail");assert_eq!(global["mode"],"full");assert_eq!(global["scope"],"global");
+            for (i,sid) in [&a,&b,&c].into_iter().enumerate(){
+                assert_eq!(k.skill_action(SkillAction::Session{session_id:sid.clone()}).await.unwrap(),global);
+                k.submit(request(&format!("global_{i}"),sid,"hello")).unwrap();let t=k.begin().unwrap();
+                assert_eq!(t.input.system.matches("GLOBAL-CANARY").count(),1);
+                assert!(t.input.system.contains("Selected mode: full.")&&t.input.layers.skill>0);
+                assert_eq!(t.input.skill.as_ref().unwrap().revision,global["revision"].as_str().unwrap());
+                k.delta("fixture answer").unwrap();k.finish(Ok(()));
+            }
+            k.skill_action(SkillAction::SetSession{session_id:a.clone(),name:Some("otherstyle".into()),mode:Some("lite".into())}).await.unwrap();
+            k.skill_action(SkillAction::SetSession{session_id:b.clone(),name:None,mode:None}).await.unwrap();
+            for (id,sid,task,global,local) in [("local",&a,"hello",false,true),("temporary",&c,"@otherstyle hello",false,true),("masked",&b,"hello",false,false),("again",&c,"hello",true,false)]{
+                k.submit(request(id,sid,task)).unwrap();let t=k.begin().unwrap();
+                assert_eq!(t.input.system.matches("GLOBAL-CANARY").count(),usize::from(global));
+                assert_eq!(t.input.system.matches("LOCAL-CANARY").count(),usize::from(local));
+                k.delta("fixture answer").unwrap();k.finish(Ok(()));
+            }
+            k.skill_action(SkillAction::InheritSession{session_id:b.clone()}).await.unwrap();
+            let inherited=k.skill_action(SkillAction::Session{session_id:b.clone()}).await.unwrap();
+            assert_eq!(inherited["scope"],"global");
+            k.submit(request("compact",&b,"/compact")).unwrap();let t=k.begin().unwrap();
+            assert!(t.input.compact&&t.input.skill.is_none()&&!t.input.system.contains("GLOBAL-CANARY"));
+            k.finish(Ok(()));drop(t);drop(k);
+            k=ready(&profile);assert_eq!(k.skill_action(SkillAction::Global).await.unwrap(),global);
+            k.submit(request("global_off",&b,"Disable Ponytail across all chats")).unwrap();
+            let mut t=k.begin().unwrap();assert!(t.input.skill_notice.is_some());
+            let finished=k.complete_turn(&mut t.input).await;k.finish(finished);
+            assert!(k.skill_action(SkillAction::Global).await.unwrap().is_null());
+            assert_eq!(k.skill_action(SkillAction::Session{session_id:a}).await.unwrap()["scope"],"session");
+            for (id,sid) in [("off_old",&b),("off_new",&c)]{
+                k.submit(request(id,sid,"hello")).unwrap();let t=k.begin().unwrap();
+                assert_eq!(t.input.layers.skill,0);assert!(!t.input.system.contains("GLOBAL-CANARY"));
+                k.delta("fixture answer").unwrap();k.finish(Ok(()));
+            }
+            k.skill_action(SkillAction::SetGlobal{name:Some("ponytail".into()),mode:Some("full".into())}).await.unwrap();
+            let p=k.skill_action(SkillAction::Preview{operation:"disable".into(),name:Some("ponytail".into()),repository:None,revision:None,path:None,reference:None,
+                content:None,attachment_id:None,session_id:None}).await.unwrap();
+            k.skill_action(SkillAction::Commit{token:p["previewToken"].as_str().unwrap().into()}).await.unwrap();
+            assert!(k.skill_action(SkillAction::Global).await.unwrap().is_null());
+            assert!(k.skill_action(SkillAction::Session{session_id:b}).await.unwrap().is_null());
+        });
     }
 
     #[test]

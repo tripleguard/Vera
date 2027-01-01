@@ -115,7 +115,17 @@ pub(super) fn capture(messages:&[ModelMessage<'_>],tools:&[Value],input:&TurnInp
         if m.role=="system"{
             let spans=if body.starts_with(&*input.system) {
                 m.layers.unwrap_or(&input.layers).spans
-            } else {Layers::default().spans};
+            } else {
+                // Specialized generation (for instance an artifact draft) may replace the
+                // base system prompt. Label the skill only if the exact selected fragment
+                // is actually present in this wire message.
+                let mut spans=Layers::default().spans;
+                let (a,b)=input.layers.spans[1];
+                if let Some(fragment)=input.system.get(a..b).filter(|s|!s.is_empty()){
+                    if let Some(at)=body.find(fragment){spans[1]=(at,at+fragment.len());}
+                }
+                spans
+            };
             let names=["core","skills","runtime","profile","skills"];
             let mut spans:Vec<_>=spans.into_iter().zip(names).filter(|((a,b),_)|a<b&&body.get(*a..*b).is_some()).collect();
             spans.sort_by_key(|s|s.0.0);
@@ -124,7 +134,11 @@ pub(super) fn capture(messages:&[ModelMessage<'_>],tools:&[Value],input:&TurnInp
                 if a<at{continue}
                 if a>at {let s=&body[at..a];snap.add(&mut parts,"system","system","system",src.clone(),tokens(s),Some(s),false);}
                 let s=&body[a..b];
-                snap.add(&mut parts,"system",kind,"system",src.clone(),tokens(s),Some(s),false);
+                let source=if kind=="skills" {
+                    s.trim_start().lines().next().filter(|line|line.starts_with("Vera skill: @"))
+                        .map_or_else(||src.clone(),|line|format!("{src} · {line}"))
+                }else{src.clone()};
+                snap.add(&mut parts,"system",kind,"system",source,tokens(s),Some(s),false);
                 at=b;
             }
             if at<body.len(){let s=&body[at..];snap.add(&mut parts,"system","system","system",src,tokens(s),Some(s),false);}

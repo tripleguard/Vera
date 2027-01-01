@@ -207,7 +207,7 @@ impl Http {
         self.research.as_ref().and_then(ResearchBudget::pause_error)
     }
 
-    fn client(&self) -> Result<&Client, Error> {
+    pub(super) fn client(&self) -> Result<&Client, Error> {
         self.client
             .get_or_init(|| {
                 Client::builder()

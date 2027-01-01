@@ -1,0 +1,57 @@
+.skills-manager { color:var(--vera-workspace-text);height:auto; }
+.sm-inline {position:relative;inset:auto;z-index:auto;display:block;margin:10px auto;max-width:min(100%,760px);border:1px solid var(--vera-workspace-line);border-radius:10px;overflow:hidden;}
+.skills-manager .sm-scroll {overflow:auto;min-height:0;overscroll-behavior:contain}
+.skills-manager .sm-body {width:min(100%,780px);margin:0 auto;padding:24px clamp(12px,4vw,36px) 40px;line-height:1.55;box-sizing:border-box}
+.skills-manager h3 {font-size:clamp(17px,2vw,22px);font-weight:600;line-height:1.25;color:var(--vera-workspace-title);margin:0 0 7px}
+.skills-manager p {margin:0 0 14px;overflow-wrap:anywhere}
+.skills-manager .sm-title,.skills-manager .sm-actions,.skills-manager .sm-tabs,.skills-manager .sm-session,.skills-manager .sm-intro {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.skills-manager .sm-intro {justify-content:space-between;margin-bottom:24px;align-items:flex-start}
+.skills-manager .sm-intro>div {flex:1;min-width:min(200px,100%);max-width:540px}
+.skills-manager .sm-kicker {font-size:12px;color:var(--vera-workspace-subtle);font-weight:600;margin:0 0 7px}
+.skills-manager button:not(.sm-entry-head,.sm-path) {display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:6px}
+.skills-manager .sm-body button {padding:5px 10px;border:1px solid var(--vera-workspace-line);background:transparent;color:var(--vera-workspace-title);font:inherit;font-size:12px;text-align:start}
+.skills-manager .sm-body button:hover:not(:disabled),.skills-manager .sm-tabs [aria-pressed=true] {background:var(--vera-workspace-hover)}
+.skills-manager .sm-body button.sm-primary {background:var(--vera-workspace-title);color:var(--vera-workspace-main-bg);font-weight:600;border-color:transparent}
+.skills-manager .sm-body button.sm-primary:hover {background:color-mix(in srgb,var(--vera-workspace-title) 85%,var(--vera-workspace-main-bg))}
+.skills-manager :is(button,input,textarea,select,summary,pre):focus-visible,.skill-session-chip button:focus-visible {outline:2px solid var(--vera-workspace-accent);outline-offset:2px}
+.skills-manager button:disabled {opacity:.55}
+.skills-manager .sm-list {border:1px solid var(--vera-workspace-line);border-radius:9px;overflow:hidden}
+.skills-manager .sm-entry+.sm-entry,.skills-manager .sm-path+.sm-path {border-top:1px solid var(--vera-workspace-line)}
+.skills-manager .sm-entry-head,.skills-manager .sm-path {display:flex;align-items:center;gap:12px;padding:12px 14px;border:0;width:100%;border-radius:0;text-align:start}
+.skills-manager .sm-entry-head span,.skills-manager .sm-path code {flex:1;min-width:0;overflow-wrap:anywhere}
+.skills-manager small,.skills-manager .sm-files small {display:block;font-size:11px;color:var(--vera-workspace-subtle);overflow-wrap:anywhere}
+.skills-manager .sm-entry-head strong {font-size:14px}
+.skills-manager .sm-entry-head .open {transform:rotate(90deg)}
+.skills-manager .sm-detail {padding:0 14px 14px clamp(14px,4vw,45px);font-size:13px}
+.skills-manager .sm-session {border-top:1px solid var(--vera-workspace-line);margin-top:12px;padding-top:10px}
+.skills-manager .sm-session select {margin-right:auto;max-width:100%;padding:6px;border:1px solid var(--vera-workspace-line);border-radius:6px;background:var(--vera-workspace-main-bg);color:var(--vera-workspace-title);font-size:12px;}
+.skills-manager .sm-session label {display:flex;align-items:center;gap:6px}
+.skills-manager .sm-session input {width:112px}
+.skills-manager .sm-tabs {gap:3px;margin:0 0 22px}
+.skills-manager .sm-tabs button {border-color:transparent}
+.skills-manager .sm-form {display:grid;gap:12px;justify-items:start;min-width:0}
+.skills-manager .sm-form label {width:100%;display:grid;gap:5px;font-weight:600}
+.skills-manager input:not([hidden]),.skills-manager textarea {background:var(--vera-workspace-main-bg);color:var(--vera-workspace-title);border:1px solid var(--vera-workspace-line);border-radius:6px;padding:8px;max-width:100%;font-size:13px}
+.skills-manager textarea {resize:vertical;font-family:var(--font-mono,Consolas,monospace);white-space:pre}
+.skills-manager .sm-foot,.skills-manager .sm-form p {color:var(--vera-workspace-subtle);font-size:12px;margin:0}
+.skills-manager .sm-foot {margin:14px 0}
+.skills-manager .sm-notice,.skills-manager .sm-error,.skills-manager .sm-discard {padding:9px 12px;border-left:2px solid var(--vera-workspace-accent);background:var(--vera-workspace-hover);margin:0 0 14px;font-size:13px}
+.skills-manager .sm-meta {border-block:1px solid var(--vera-workspace-line);margin:12px 0;padding:7px 0}
+.skills-manager .sm-meta div {display:grid;grid-template-columns:minmax(80px,28%) minmax(0,1fr);gap:10px;padding:4px 0;font-size:12px}
+.skills-manager .sm-meta dt {color:var(--vera-workspace-subtle)}
+.skills-manager .sm-meta dd {overflow-wrap:anywhere;margin:0;user-select:text}
+.skills-manager .skill-review pre {overflow:auto;max-height:min(46vh,400px);background:var(--vera-workspace-sidebar-bg);padding:12px;border:1px solid var(--vera-workspace-line);border-radius:7px;font:12px/1.55 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.skills-manager details {margin:10px 0}
+.skills-manager summary {cursor:pointer;font-size:13px;color:var(--vera-workspace-title)}
+.skills-manager .sm-files {padding-inline-start:18px;font-size:12px;overflow-wrap:anywhere}
+.skills-manager .sm-confirm {justify-content:flex-end;margin-top:12px}
+.sm-inline .sm-body {padding:13px 15px}
+.sm-inline .skills-header {padding:7px 12px}
+.sm-inline .skills-header h2 {font-size:13px}
+.sm-inline .sm-scroll {max-height:52vh}
+.sm-inline .sm-kicker {display:none}
+.sm-inline h3 {font-size:15px}
+.skill-session-chip {display:inline-flex;align-items:center;align-self:flex-start;max-width:100%;gap:5px;padding:3px 6px;margin:2px 0 5px;border:1px solid var(--vera-workspace-line);border-radius:6px;color:var(--vera-workspace-subtle);font-size:11px}
+.skill-session-chip span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.skill-session-chip button {display:inline-grid;place-items:center;min-height:22px;min-width:22px}
+@media(max-width:540px){.skills-manager .skills-header {padding:11px 12px}.skills-manager .sm-body{padding:14px 12px 20px}.skills-manager .sm-session select {max-width:100%}}

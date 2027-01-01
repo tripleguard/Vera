@@ -756,6 +756,12 @@ pub async fn agent_session(
 }
 
 #[tauri::command]
+pub async fn agent_skill(app:AppHandle,caller:Webview,action:vera_core::SkillAction)->Result<Value,String>{
+    let kernel=chat(&app,&caller)?.kernel.clone();
+    kernel.skill_action(action).await
+}
+
+#[tauri::command]
 pub async fn agent_profile(
     app: AppHandle,
     caller: Webview,

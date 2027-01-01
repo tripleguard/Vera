@@ -21,6 +21,12 @@ pub(crate) fn public_url(raw: &str) -> Option<Url> {
     Url::parse(raw).ok().filter(http::valid_url)
 }
 
+/// Skills use the same public DNS, redirect, retry, proxy and TLS policy as web search.
+pub(crate) fn skill_import_client() -> Result<reqwest::Client, String> {
+    static HTTP: LazyLock<Http> = LazyLock::new(Http::default);
+    HTTP.client().cloned().map_err(|_| "GitHub network client unavailable".into())
+}
+
 pub(crate) async fn availability(client: &Http, profile: &Path, url: Url) -> ToolResult {
     let config = match Profile::read_config(profile) {
         Ok(config) => config,

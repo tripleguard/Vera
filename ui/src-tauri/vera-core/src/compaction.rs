@@ -339,7 +339,7 @@ impl History {
         let sql=format!("SELECT id,role,substr(content,1,?4),length(content)<=?4,
     CASE WHEN length(metadata_json)<=65536 AND json_valid(metadata_json) THEN json_extract(metadata_json,'$.task_id') END,
     {receipt_column}
-    FROM messages WHERE session_id=?1 AND id BETWEEN ?2 AND ?3 AND role IN ('user','assistant')
+    FROM messages WHERE session_id=?1 AND id BETWEEN ?2 AND ?3 AND role IN ('user','assistant') AND kind IS NOT 'skill_control'
     ORDER BY id {direction} LIMIT 32");
         loop {
             let mut stmt = self.db.prepare_cached(&sql).map_err(err)?;

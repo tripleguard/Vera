@@ -61,7 +61,7 @@ impl<'a> Request<'a> {
                 return None;
             }
             Body::OfficeData(literal)
-        } else if let Some(prefix) = ["с текстом ", "с содержимым ", "with text ", "with content "]
+        } else if let Some(prefix) = ["с текстом ", "с точным текстом ", "с содержимым ", "with text ", "with exact text ", "with the exact text ", "with content "]
             .into_iter()
             .find(|prefix| lower.starts_with(prefix))
         {
@@ -174,6 +174,19 @@ fn invalid_workspace() -> ToolResult {
         "invalid_workspace",
         "Папка проекта недоступна или находится за перенаправлением.",
     )
+}
+
+#[cfg(test)]
+mod exact_text_tests {
+    use super::*;
+    #[test]
+    fn exact_text_requests_still_require_quoted_literal_and_no_extra_steps() {
+        for s in ["Создай файл «skill-check.md» с точным текстом «A  B»", "Create file \"skill-check.md\" with exact text \"A  B\"", "Create file \"skill-check.md\" with the exact text \"A  B\""] {
+            assert!(matches!(Request::parse(s).map(|r|r.body),Some(Body::Literal("A  B"))),"{s}");
+        }
+        assert!(Request::parse("Создай файл «x.md» с точным текстом «A» и запусти команду").is_none());
+        assert!(Request::parse("How to create file \"x.md\" with exact text \"A\"?").is_none());
+    }
 }
 
 fn already_exists() -> ToolResult {

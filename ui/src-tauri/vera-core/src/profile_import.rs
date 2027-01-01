@@ -96,6 +96,7 @@ pub fn copy_profile(source_base: &Path, target_base: &Path) -> Result<(), String
     }
     copy_optional(&source.join("desktop"), &candidate.join("desktop"))?;
     copy_optional(&source.join("skills"), &candidate.join("skills"))?;
+    crate::skills::manager::copy_managed(&source_data,&data)?;
     if data.join("vera.db").is_file() {
         let db =
             Connection::open_with_flags(data.join("vera.db"), OpenFlags::SQLITE_OPEN_READ_WRITE)

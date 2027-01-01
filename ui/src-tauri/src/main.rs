@@ -244,6 +244,27 @@ fn open_chat(app: &AppHandle) -> tauri::Result<()> {
     window.set_focus()
 }
 
+// Shared by the floating WebView button and the seated Win32 hit target.
+fn toggle_chat(app: &AppHandle) -> tauri::Result<()> {
+    {
+        let state = app.state::<Desktop>();
+        let mut last = state.last_toggle.lock().unwrap();
+        if last.is_some_and(|last| last.elapsed() < Duration::from_millis(250)) {
+            return Ok(());
+        }
+        *last = Some(Instant::now());
+    }
+    if let Some(chat) = app.get_webview_window(CHAT).filter(|chat| {
+        chat.is_visible().unwrap_or(false) && !chat.is_minimized().unwrap_or(false)
+    }) {
+        chat.hide()?;
+        renderer_idle(&chat, true);
+        Ok(())
+    } else {
+        open_chat(app)
+    }
+}
+
 fn release_hidden_widget(app: &AppHandle) {
     let hidden = Instant::now();
     let handle = app.clone();
@@ -512,22 +533,7 @@ async fn desktop_window(
                 Ok(json!(state.preferences.lock().unwrap().widget_autonomy))
             }
             WindowOperation::SetWidgetAutonomy(enabled) => set_widget_autonomy(&handle, enabled),
-            WindowOperation::ToggleChat => {
-                let mut last = state.last_toggle.lock().unwrap();
-                if last.is_some_and(|last| last.elapsed() < Duration::from_millis(250)) {
-                    return Ok(Value::Null);
-                }
-                *last = Some(Instant::now());
-                if let Some(chat) = handle.get_webview_window(CHAT).filter(|chat| {
-                    chat.is_visible().unwrap_or(false) && !chat.is_minimized().unwrap_or(false)
-                }) {
-                    chat.hide().map_err(err)?;
-                    renderer_idle(&chat, true);
-                } else {
-                    open_chat(&handle).map_err(err)?;
-                }
-                Ok(Value::Null)
-            }
+            WindowOperation::ToggleChat => toggle_chat(&handle).map(|_| Value::Null).map_err(err),
             WindowOperation::ThemeUpdated(theme) => {
                 let color = theme::background(&theme).ok_or("Unknown color scheme")?;
                 if let Some(chat) = handle.get_webview_window(CHAT) {
@@ -850,6 +856,7 @@ fn main() {
             rust_chat::agent_session,
             #[cfg(feature = "rust-chat")]
             rust_chat::agent_profile,
+            rust_chat::agent_skill,
             #[cfg(feature = "rust-chat")]
             rust_chat::agent_upload,
             #[cfg(feature = "rust-chat")]

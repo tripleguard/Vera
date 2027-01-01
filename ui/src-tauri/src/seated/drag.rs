@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Foundation::{LPARAM, LRESULT, POINT, WPARAM},
-    Graphics::Gdi::ClientToScreen,
+    Graphics::Gdi::{ClientToScreen, CreatePolygonRgn, DeleteObject, SetWindowRgn, WINDING},
     UI::{
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, VK_LBUTTON,
@@ -20,6 +20,7 @@ struct Grab {
     screens: Vec<Rail>,
     start: POINT,
     offset: f64,
+    click_radius: f64,
     moved: bool,
     last: Option<Anchor>,
 }
@@ -78,15 +79,53 @@ fn handle(w: &WebviewWindow) -> tauri::Result<HWND> {
     Ok(h)
 }
 fn region(center: i32, top: i32, art: f64, bar_top: i32) -> Bounds {
-    // Inside the head/torso silhouette at all gesture poses, never her legs.
-    let half = (art * 0.15).round().max(1.) as i32;
-    let y = top + (art * 0.36).round() as i32;
+    let px = |n: f64| (n * art / 144.).round() as i32;
     [
-        center - half,
-        y,
-        center + half,
-        (top + (art * 0.85).round() as i32).min(bar_top),
+        center + px(37. - 72.),
+        top + px(45.),
+        center + px(105. - 72.) + 1,
+        (top + px(136.) + 1).min(bar_top),
     ]
+}
+// An inset contour from the common opaque head and torso of the approved
+// 144x192 seated cells. Never capture the taskbar, the notes, or the padding.
+const SILHOUETTE: [(i32, i32); 17] = [
+    (63, 45),
+    (82, 45),
+    (96, 57),
+    (104, 74),
+    (105, 89),
+    (96, 95),
+    (83, 103),
+    (84, 124),
+    (94, 136),
+    (49, 136),
+    (62, 123),
+    (64, 113),
+    (63, 103),
+    (45, 96),
+    (37, 89),
+    (39, 71),
+    (45, 58),
+];
+fn shape(h: HWND, r: Bounds, center: i32, top: i32, art: f64) -> tauri::Result<()> {
+    let points = SILHOUETTE.map(|(x, y)| POINT {
+        x: center + (f64::from(x - 72) * art / 144.).round() as i32 - r[0],
+        y: top + (f64::from(y) * art / 144.).round() as i32 - r[1],
+    });
+    let region = unsafe { CreatePolygonRgn(points.as_ptr(), points.len() as i32, WINDING) };
+    if region.is_null() {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    if unsafe { SetWindowRgn(h, region, 0) } == 0 {
+        let error = std::io::Error::last_os_error();
+        unsafe {
+            DeleteObject(region);
+        }
+        return Err(error.into());
+    }
+    // Windows owns the region after SetWindowRgn succeeds.
+    Ok(())
 }
 pub(super) fn show(
     w: &WebviewWindow,
@@ -101,7 +140,11 @@ pub(super) fn show(
         hide(w);
         return Ok(());
     }
-    if bounds(h) != Some(r) || unsafe { IsWindowVisible(h) } == 0 {
+    let old = bounds(h);
+    if !old.is_some_and(|b| b[2] - b[0] == r[2] - r[0] && b[3] - b[1] == r[3] - r[1]) {
+        shape(h, r, center, top, art)?;
+    }
+    if old != Some(r) || unsafe { IsWindowVisible(h) } == 0 {
         unsafe {
             SetWindowPos(
                 h,
@@ -151,6 +194,7 @@ fn begin(mouse: &Mouse, h: HWND, p: POINT) {
         screens,
         start: p,
         offset: f64::from(p.x - rect[0]) / r.scale,
+        click_radius: 5.0 * r.scale,
         moved: false,
         last: None,
     });
@@ -169,7 +213,10 @@ fn movement(mouse: &Mouse, p: POINT) {
         let Some(g) = cell.as_mut() else {
             return;
         };
-        if !g.moved && (p.x - g.start.x).abs() + (p.y - g.start.y).abs() < 4 {
+        if !g.moved
+            && (f64::from(p.x) - f64::from(g.start.x)).hypot(f64::from(p.y) - f64::from(g.start.y))
+                < g.click_radius
+        {
             return;
         }
         g.moved = true;
@@ -196,8 +243,10 @@ fn movement(mouse: &Mouse, p: POINT) {
         }
     }
 }
-fn finish(mouse: &Mouse, commit: bool) {
-    let last = mouse.grab.borrow_mut().take().and_then(|g| g.last);
+fn finish(mouse: &Mouse, commit: bool) -> bool {
+    let grab = mouse.grab.borrow_mut().take();
+    let click = commit && grab.as_ref().is_some_and(|g| !g.moved);
+    let last = grab.and_then(|g| g.last);
     *mouse.window.state::<Perch>().preview.lock().unwrap() = None;
     if let Some(anchor) = last.filter(|_| commit) {
         let state = mouse.window.state::<crate::Desktop>();
@@ -211,6 +260,27 @@ fn finish(mouse: &Mouse, commit: bool) {
                 *prefs = next;
             }
         }
+    }
+    click
+}
+fn release(mouse: &Mouse, h: HWND, p: Option<POINT>) {
+    unsafe {
+        KillTimer(h, DRAG_TICK);
+    }
+    if unsafe { GetCapture() } != h {
+        return;
+    }
+    if let Some(p) = p {
+        movement(mouse, p);
+    }
+    let click = finish(mouse, p.is_some());
+    unsafe {
+        ReleaseCapture();
+    }
+    // Even a small release outside the silhouette is not a click. Check only
+    // on click, never poll or move the real cursor.
+    if click && p.is_some_and(|p| unsafe { WindowFromPoint(p) } == h) {
+        let _ = crate::toggle_chat(mouse.window.app_handle());
     }
 }
 unsafe extern "system" fn message(
@@ -245,35 +315,15 @@ unsafe extern "system" fn message(
         WM_TIMER if wp == DRAG_TICK => {
             let mut cursor = POINT::default();
             let valid = unsafe { GetCursorPos(&mut cursor) } != 0;
-            if valid {
-                movement(m, cursor);
-            }
             if !valid || unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } >= 0 {
-                unsafe {
-                    KillTimer(h, DRAG_TICK);
-                }
-                finish(m, valid);
-                if unsafe { GetCapture() } == h {
-                    unsafe {
-                        ReleaseCapture();
-                    }
-                }
+                release(m, h, valid.then_some(cursor));
+            } else {
+                movement(m, cursor);
             }
             return 0;
         }
         WM_LBUTTONUP => {
-            unsafe {
-                KillTimer(h, DRAG_TICK);
-            }
-            if unsafe { GetCapture() } == h {
-                if let Some(p) = point(h, lp) {
-                    movement(m, p);
-                }
-                finish(m, true);
-                unsafe {
-                    ReleaseCapture();
-                }
-            }
+            release(m, h, point(h, lp));
             return 0;
         }
         WM_CAPTURECHANGED | WM_CANCELMODE => {
@@ -296,6 +346,43 @@ unsafe extern "system" fn message(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn click_contour_tracks_head_and_body_not_transparent_pixels() {
+        use windows_sys::Win32::Graphics::Gdi::PtInRegion;
+        let points = SILHOUETTE.map(|(x, y)| POINT { x, y });
+        let mask = unsafe { CreatePolygonRgn(points.as_ptr(), points.len() as i32, WINDING) };
+        assert!(!mask.is_null());
+        let inside = |x, y| unsafe { PtInRegion(mask, x, y) != 0 };
+        assert!(inside(53, 78) && inside(93, 82) && inside(72, 131));
+        assert!(!inside(45, 122) && !inside(72, 140));
+        let atlas = image::load_from_memory(include_bytes!(
+            "../../../src/assets/vera-mini-seated-poses.webp"
+        ))
+        .unwrap()
+        .into_rgba8();
+        let mut transparent = 0;
+        for y in 44..138 {
+            for x in 34..107 {
+                if inside(x, y) {
+                    for cell in 0..21 {
+                        transparent += usize::from(
+                            atlas.get_pixel(
+                                (cell % 5) * 144 + x as u32,
+                                (cell / 5) * 192 + y as u32,
+                            )[3] < 48,
+                        );
+                    }
+                }
+            }
+        }
+        unsafe {
+            DeleteObject(mask);
+        }
+        assert_eq!(
+            transparent, 0,
+            "grip must stay inside the seated character in every idle cell"
+        );
+    }
     #[test]
     fn hit_target_never_covers_taskbar() {
         for scale in [1., 1.25, 1.5, 2.] {

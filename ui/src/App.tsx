@@ -6,6 +6,9 @@ import { SettingsNavigation, SettingsSearch, settingsCatalog } from './component
 import { AutomationInbox } from './components/AutomationInbox';
 import { SettingsSelect, SettingsSwitch } from './components/SettingsControls';
 import { useInterfacePreferences, setInterfacePreference, UI_FONT_FAMILIES, isUIFontFamily } from './services/interfacePreferences';
+import { listSkills, chatReviewAction, skillRequest, SKILL_CATALOG_EVENT, type ReviewAction, type SkillEntry, type SessionSkill } from './services/skills';
+import { SessionSkillChip, useSessionSkill } from './components/SessionSkill';
+import './components/SkillsManager.css';
 import { SkillGlyph } from './components/SkillGlyph';
 import { CompactMarker, useMarkers, type SnapshotScope } from './components/CompactMarker';
 import { ContextMeter } from './components/ContextMeter';
@@ -23,7 +26,7 @@ import { addEntry, diagnosticText, TurnLogBuffer, toolSummary, chatCommand } fro
 import { WorkspaceFileMenu, WorkspaceFileNameDialog, type WorkspaceFileMenuPosition, type WorkspaceFileTarget } from './components/WorkspaceFileMenu';
 import { Fragment, Component, useSyncExternalStore, useEffect, useState, useRef, useCallback, useMemo, useLayoutEffect, useId, memo, lazy, Suspense, type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { HardDrive, Menu, X, ExternalLink, FolderOpen, FileText, FileStack, FilePlus2, Mic, MicOff, ArrowUp, ChevronDown, ChevronRight, Pin, Trash2, Search, Plus, Save, PanelRight, PanelLeft, Volume2, Globe2, Minus, Maximize2, Minimize2, TerminalSquare, UploadCloud, Folder, File as FileIcon, RefreshCw, BookOpen, Wrench, Settings, Square } from 'lucide-react';
+import { HardDrive, Menu, X, ExternalLink, FolderOpen, FileText, FileStack, FilePlus2, Mic, MicOff, ArrowUp, ChevronDown, ChevronRight, Pin, Trash2, Search, Plus, Save, PanelRight, PanelLeft, Volume2, Globe2, Minus, Maximize2, Minimize2, TerminalSquare, UploadCloud, Folder, File as FileIcon, RefreshCw, Settings, Square } from 'lucide-react';
 import { AssistantMessageText } from './components/AssistantMessageText';
 import { version as appVersion } from '../package.json';
 import { attachmentImage, connectAgent, type AgentConnection, veraFetch, WORKSPACE_DIRECTORY_STORAGE_KEY, type AttachmentRef } from './services/agentTransport';
@@ -55,6 +58,7 @@ function requestOffice(path:string, root=path.slice(0,Math.max(path.lastIndexOf(
     window.dispatchEvent(new CustomEvent<OfficeTarget>(officeEvent,{detail:{root,path}}));
 }
 const WorkspaceBrowser = lazy(() => import('./components/WorkspaceBrowser'));
+const SkillsManager = lazy(() => import('./components/SkillsManager'));
 const NotesView = lazy(() => import('./components/NotesView'));
 class MemoryMapBoundary extends Component<{children:ReactNode; onFailure:()=>void}, {failed:boolean}> {
     state = {failed:false};
@@ -99,16 +103,6 @@ type ProjectEntry = {
     path: string;
     size: number;
     updatedAt: number;
-};
-
-type SkillEntry = {
-    name: string;
-    title: string;
-    description: string;
-    allowed_tools: string[];
-    source: 'builtin' | 'user';
-    activation: string;
-    model_profile: string;
 };
 
 const TOOL_ACTIVITY_LABELS: Record<string, string> = {
@@ -157,13 +151,6 @@ const TOOL_ACTIVITY_LABELS: Record<string, string> = {
 
 function getToolActivityLabel(toolName: string): string {
     return TOOL_ACTIVITY_LABELS[toolName] || fmt("Выполняет: {0}", [toolName.replace(/_/g, ' ')]);
-}
-
-async function loadSkillCatalog(signal?: AbortSignal): Promise<SkillEntry[]> {
-    const response = await veraFetch('/api/skills', { signal });
-    const payload = await response.json();
-    if (!response.ok) throw new Error(payload?.error || tr("Не удалось загрузить навыки."));
-    return Array.isArray(payload?.skills) ? payload.skills : [];
 }
 
 function getDomain(url: string): string {
@@ -2664,81 +2651,6 @@ function ProjectsView({ onClose }: { onClose: () => void }) {
     );
 }
 
-function SkillsView({ onClose }: { onClose: () => void }) {
-    const [skills, setSkills] = useState<SkillEntry[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState('');
-
-    const refresh = useCallback(async () => {
-        setLoading(true);
-        setError('');
-        try {
-            setSkills(await loadSkillCatalog());
-        } catch (loadError) {
-            setError(loadError instanceof Error ? loadError.message : tr("Не удалось загрузить skills"));
-        } finally {
-            setLoading(false);
-        }
-    }, []);
-
-    useEffect(() => {
-        void refresh();
-    }, [refresh]);
-
-    return (
-        <section className="skills-view no-drag-region">
-            <div className="skills-header">
-                <div>
-                    <h2>{tr("Навыки")}</h2>
-                    <span>{loading ? tr("Загрузка...") : fmt("{0} установлено", [skills.length])}</span>
-                </div>
-                <div className="skills-header-actions">
-                    <button type="button" onClick={() => void refresh()} title={tr("Обновить")}><RefreshCw size={15} /></button>
-                    <button type="button" onClick={onClose} title={tr("Закрыть")}><X size={16} /></button>
-                </div>
-            </div>
-            {error && <div className="workspace-panel-error">{error}</div>}
-            {loading ? (
-                <div className="skills-empty">{tr("Загрузка skills...")}</div>
-            ) : skills.length === 0 ? (
-                <div className="skills-empty">
-                    <BookOpen size={28} />
-                    <strong>{tr("Установленных skills пока нет")}</strong>
-                    <span>{tr("Добавьте навык в папку Vera/skills, чтобы он появился здесь.")}</span>
-                </div>
-            ) : (
-                <div className="skills-grid">
-                    {skills.map(skill => (
-                        <article className="skill-card" key={skill.name}>
-                            <div className="skill-card-heading">
-                                <div className="skill-card-icon"><SkillGlyph name={skill.name} /></div>
-                                <div className="skill-card-title">
-                                    <strong>{skill.title}</strong>
-                                    <code>{skill.name}</code>
-                                </div>
-                                <span className={`skill-source ${skill.source}`}>
-                                    {skill.source === 'user' ? tr("Пользовательский") : tr("Встроенный")}
-                                </span>
-                            </div>
-                            <p>{skill.description || tr("Описание навыка не указано.")}</p>
-                            <div className="skill-card-meta">
-                                {skill.model_profile && <span>{tr("Модель:")} {skill.model_profile}</span>}
-                                {skill.activation && <span>{tr("Активация:")} {skill.activation}</span>}
-                            </div>
-                            {skill.allowed_tools.length > 0 && (
-                                <div className="skill-tools">
-                                    <span className="skill-tools-label"><Wrench size={12} /> {tr("Инструменты")}</span>
-                                    {skill.allowed_tools.map(tool => <code key={tool}>{tool}</code>)}
-                                </div>
-                            )}
-                        </article>
-                    ))}
-                </div>
-            )}
-        </section>
-    );
-}
-
 function ChatView({
     currentThemeId,
     onThemeChange,
@@ -2779,6 +2691,7 @@ function ChatView({
     }, [workspacePanelOpen]);
     const [projectsOpen, setProjectsOpen] = useState(false);
     const [skillsOpen, setSkillsOpen] = useState(false);
+    const [reviewRequest,setReviewRequest]=useState<{session:string;action:ReviewAction;key:number}|null>(null);
     const [notesOpen, setNotesOpen] = useState(false);
     const [input, setInput] = useState('');
     const [composerExpanded, setComposerExpanded] = useState(false);
@@ -2789,6 +2702,8 @@ function ChatView({
     const [isConnected, setIsConnected] = useState(false);
     const [isAgentReady, setIsAgentReady] = useState(false);
     const [isSessionHydrated, setIsSessionHydrated] = useState(!activeSessionId);
+    const sessionSkill=useSessionSkill(activeSessionId,isConnected && isSessionHydrated);
+    const setSessionSkill=sessionSkill.set;
     const [agentRuntime, setAgentRuntime] = useState<AgentRuntimeState | null>(null);
     const [automationRevision, setAutomationRevision] = useState(0);
     const [reminderNotice, setReminderNotice] = useState<{ timer: boolean; background?: boolean; message: string } | null>(null);
@@ -2870,6 +2785,8 @@ function ChatView({
     const [mentionCaret, setMentionCaret] = useState<number | null>(null);
     const [emptyCompaction, setEmptyCompaction] = useState(0);
     const [skillCatalog, setSkillCatalog] = useState<SkillEntry[] | null>(null);
+    const [skillRevision,setSkillRevision]=useState(0);
+    useEffect(()=>{const changed=()=>{setSkillCatalog(null);setSkillRevision(n=>n+1);};window.addEventListener(SKILL_CATALOG_EVENT,changed);return()=>window.removeEventListener(SKILL_CATALOG_EVENT,changed);},[]);
     const [skillCatalogError, setSkillCatalogError] = useState(false);
     const [skillIndex, setSkillIndex] = useState(0);
     const skillListId = useId();
@@ -2885,19 +2802,19 @@ function ChatView({
     const skillQuery = skillMention?.[1].toLowerCase() ?? '';
     const skillMenuOpen = Boolean(skillMention && isSessionHydrated);
     const skillMatches = skillMenuOpen && skillCatalog ? skillCatalog.filter(skill =>
-        skill.name.toLowerCase().includes(skillQuery) || skill.title.toLowerCase().includes(skillQuery)) : [];
+        skill.enabled!==false && (skill.name.toLowerCase().includes(skillQuery) || skill.title.toLowerCase().includes(skillQuery))) : [];
     const selectedSkillIndex = Math.min(skillIndex, Math.max(0, skillMatches.length - 1));
     useEffect(() => {
         if (!skillMenuOpen) return;
         const controller = new AbortController();
         setSkillCatalogError(false);
-        void loadSkillCatalog(controller.signal).then(result => {
+        void listSkills(controller.signal).then(({skills:result}) => {
             if (!controller.signal.aborted) setSkillCatalog(result);
         }).catch(() => {
             if (!controller.signal.aborted) setSkillCatalogError(true);
         });
         return () => controller.abort();
-    }, [skillMenuOpen]);
+    }, [skillMenuOpen,skillRevision]);
 
     useEffect(() => {
         if (skillMenuOpen) document.getElementById(skillListId + '-' + selectedSkillIndex)?.scrollIntoView({ block: 'nearest' });
@@ -3295,9 +3212,9 @@ function ChatView({
         return loadPromise;
     }, [stopVoice]);
 
-    const startNewSession = useCallback(async (selection: number, clearDraft = true) => {
+    const startNewSession = useCallback(async (selection: number, clearDraft = true, keepSkills = false) => {
         setProjectsOpen(false);
-        setSkillsOpen(false);
+        if (!keepSkills) setSkillsOpen(false);
         setNotesOpen(false);
         const created = await createSession(veraFetch);
         if (selection !== sessionLoadGenerationRef.current) {
@@ -4013,6 +3930,15 @@ function ChatView({
                             });
                             return;
                         }
+                        if(data.type==='skill_review' && typeof data.session_id==='string' && data.session_id===activeSessionIdRef.current){
+                            const action=chatReviewAction(data.action,data.session_id);
+                            if(action)setReviewRequest(prior=>({session:data.session_id,action,key:(prior?.key||0)+1}));
+                            return;
+                        }
+                        if(data.type==='skill_session' && typeof data.session_id==='string'){
+                            setSessionSkill(data.session_id,data.state);
+                            return;
+                        }
                         if (data.type === 'skill_loaded') {
                             const label = tr("Навык подключён · ") + String(data.title || data.name);
                             setActivityLabel(label);
@@ -4385,6 +4311,8 @@ function ChatView({
             rewindBusyRef.current=false;setRewindBusy(null);setRewindSyncRevision(n=>n+1);
         }
     },[updatePendingRewind,installRewindDraft,refreshRewindChat]);
+    const managerProps={session:activeSessionId,active:sessionSkill.state,global:sessionSkill.global,onActivated:setSessionSkill,onGlobalChanged:sessionSkill.reload,
+        ensureSession:async()=>activeSessionIdRef.current||(await startNewSession(sessionLoadGenerationRef.current,false,true))?.id||null};
     const showChatContext = !projectsOpen && !skillsOpen && !notesOpen && !isSettingsOpen;
     const contextAvailable = showChatContext && (isConnected || composerAvailable);
     useEffect(()=>{ if(!contextAvailable && workspacePanelMode==='context') setWorkspacePanelMode('files'); },[contextAvailable,workspacePanelMode]);
@@ -4561,7 +4489,7 @@ function ChatView({
                 )}
             </AnimatePresence>
             {projectsOpen && <ProjectsView onClose={() => setProjectsOpen(false)} />}
-            {skillsOpen && <SkillsView onClose={() => setSkillsOpen(false)} />}
+            {skillsOpen && <Suspense fallback={null}><SkillsManager {...managerProps} incoming={null} onClose={()=>{setSkillsOpen(false);focusComposerSoon();}}/></Suspense>}
             {notesOpen && <Suspense fallback={<div className="workspace-panel-error">{tr("Загрузка заметок...")}</div>}><NotesView /></Suspense>}
             <div ref={messagesPaneRef} className="vera-workspace-messages no-drag-region">
                 {!isSessionHydrated && (
@@ -4629,6 +4557,9 @@ function ChatView({
                         </motion.div>
                     )}
                 </AnimatePresence>
+                {showChatContext && reviewRequest?.session===activeSessionId && reviewRequest && <Suspense fallback={null}>
+                    <SkillsManager key={reviewRequest.key} {...managerProps} incoming={reviewRequest.action} onClose={()=>{setReviewRequest(null);focusComposerSoon();}}/>
+                </Suspense>}
                 <div ref={messagesEndRef} />
             </div>
 
@@ -4718,6 +4649,15 @@ function ChatView({
                     {!rewindStateReady&&!rewindBusy&&<button type="button" className="underline ml-2" onClick={()=>setRewindSyncRevision(n=>n+1)}>{tr('Повторить','Retry')}</button>}
                 </div>}
                 {Boolean(activePending?.result.untracked?.length)&&!rewindNotice&&<p className="rewind-inline-note" role="status">{tr('Действия вне журнала не отменены.','Untracked actions were not undone.')}</p>}
+                {showChatContext && sessionSkill.state && <SessionSkillChip key={(activeSessionId||'')+':'+sessionSkill.state.name+':'+sessionSkill.state.scope} state={sessionSkill.state} onOff={async()=>{
+                    if(sessionSkill.state?.scope==='global'){
+                        await skillRequest<SessionSkill>({type:'set_global',name:null});
+                        await sessionSkill.reload();return;
+                    }
+                    const id=activeSessionId;if(!id)return;
+                    const result=await skillRequest<SessionSkill>({type:'set_session',session_id:id,name:null});
+                    setSessionSkill(id,result);
+                }}/>}
                 {activeRewindAttachment && !attachedFile && <div className="attachment-preview-wrap">
                     <div className="attachment-card"><div className="attachment-icon"><FileText size={18}/></div>
                         <div className="attachment-body"><div className="attachment-name" title={activeRewindAttachment.name}>{activeRewindAttachment.name}</div>

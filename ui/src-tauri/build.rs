@@ -14,6 +14,7 @@ fn main() {
             "browser_command",
             "agent_session",
             "agent_profile",
+            "agent_skill",
             "agent_upload",
             "agent_task",
             "agent_watch",

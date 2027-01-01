@@ -259,7 +259,7 @@ export default function WidgetView() {
     const visibleReaction = activeReaction && reactionIdle ? activeReaction : null;
     const motion = motionAllowed && dragMotion !== 'still' ? dragMotion
         : canMove ? (visibleReaction ? visibleReaction.kind : musicIdle ? 'music' : activeMotion === 'hop' ? 'jump' : activeMotion) : 'still';
-    const showSeat = perch.mode === 'seated' && state.pose === 'idle' && !visibleReaction && !musicIdle;
+    const showSeat = perch.mode === 'seated' && state.pose === 'idle' && !visibleReaction;
     const tracksPointer = !perched && canMove && (motion === 'still' || motion === 'greet');
     useEffect(() => {
         if (!desktop || !tracksPointer) return;
@@ -326,7 +326,8 @@ export default function WidgetView() {
                         desktop?.send('widget-run');
                     }
                 }}>
-                {showSeat && perch.mode === "seated" ? <SeatedMini width={perch.width} animate={autonomy && canMove && !hasReaction}/> :
+                {showSeat && perch.mode === "seated" ? <SeatedMini width={perch.width} animate={autonomy && canMove && !hasReaction}
+                    music={musicPlaying && canMove} motionAllowed={canMove}/> :
                     <VeraMini gaze={tracksPointer ? gaze : null} reaction={visibleReaction}/>}
                 {visible && !hidden && state.deadline && <Countdown deadline={state.deadline}/>}
             </button>

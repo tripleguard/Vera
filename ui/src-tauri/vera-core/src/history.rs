@@ -246,6 +246,7 @@ impl History {
         db.execute_batch(SCHEMA).map_err(disk_error)?;
         db.execute_batch(crate::compaction::TABLES).map_err(disk_error)?;
         db.execute_batch(crate::rewind::TABLES).map_err(disk_error)?;
+        db.execute_batch(crate::skill_runtime::TABLES).map_err(disk_error)?;
         let mut history = Self {
             db,
             _profile: profile,
@@ -599,7 +600,7 @@ impl History {
             // A confirmed answer completes its own user turn. Save short verbatim
             // constraint bookmarks in the same transaction, fenced to the current epoch.
             if let Some(task)=metadata["task_id"].as_str(){
-                let pair:Option<(String,i64,String)>=tx.query_row("SELECT e.epoch,m.id,m.content FROM context_epochs e JOIN messages m ON m.session_id=e.session_id AND m.id>=e.since WHERE e.session_id=?1 AND m.role='user' AND CASE WHEN json_valid(m.metadata_json) THEN json_extract(m.metadata_json,'$.task_id')=?2 END ORDER BY m.id DESC LIMIT 1",params![id,task],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(disk_error)?;
+                let pair:Option<(String,i64,String)>=tx.query_row("SELECT e.epoch,m.id,m.content FROM context_epochs e JOIN messages m ON m.session_id=e.session_id AND m.id>=e.since WHERE e.session_id=?1 AND m.role='user' AND m.kind IS NOT 'skill_control' AND CASE WHEN json_valid(m.metadata_json) THEN json_extract(m.metadata_json,'$.task_id')=?2 END ORDER BY m.id DESC LIMIT 1",params![id,task],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(disk_error)?;
                 if let Some((epoch,source,body))=pair{for quote in crate::compaction::constraint_quotes(&body){
                     tx.execute("INSERT OR IGNORE INTO context_constraints(session_id,epoch,message_id,quote) VALUES(?,?,?,?)",params![id,epoch,source,quote]).map_err(disk_error)?;
                 }}

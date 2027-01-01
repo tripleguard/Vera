@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const {execFileSync} = require('node:child_process');
+const {execFileSync,spawn} = require('node:child_process');
 const {renderer,until,createSmokeDirectory} = require('./webview2.cjs');
 // Advance only the perch's long rests and one-shot gestures; IPC and React use real time.
 const fixture = `
@@ -31,7 +31,17 @@ const watch=()=>{const el=document.querySelector('.mini-seated-art');
 new MutationObserver(watch).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['data-gesture','data-frame','data-ready']});
 
 `;
-const probe=(pid,drag=0)=>JSON.parse(execFileSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',path.join(__dirname,'win32-taskbar-seat.ps1'),String(pid),String(drag)],{encoding:'utf8',windowsHide:true,timeout:10000}));
+const probe=(pid,drag=0,action="probe")=>JSON.parse(execFileSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',path.join(__dirname,'win32-taskbar-seat.ps1'),String(pid),String(drag),action],{encoding:'utf8',windowsHide:true,timeout:10000}));
+async function withBackdrop(pid,action){
+    const backdrop=spawn('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',path.join(__dirname,'win32-taskbar-seat.ps1'),String(pid),'0','backdrop'],{windowsHide:true,stdio:['ignore','pipe','pipe']});
+    let state='',failure;
+    backdrop.on('error',error=>{failure=error;});
+    backdrop.stdout.on('data',data=>{state+=data.toString();});
+    try{
+        await until(()=>{if(failure)throw failure;if(backdrop.exitCode!==null)throw new Error('Test backdrop closed');return state.includes('ready');},'ordinary test window ready');
+        return await action(backdrop.pid);
+    }finally{if(backdrop.exitCode===null)backdrop.kill();}
+}
 const selector='[role=switch][aria-label="На панели задач"]';
 test('taskbar setting -> physical seat, gestures, click-through and return home', {timeout:170000},()=>renderer(fixture,async(chat,app,widget)=>{
     const c=chat.evaluate,w=widget.evaluate;
@@ -104,18 +114,14 @@ test('taskbar setting -> physical seat, gestures, click-through and return home'
             return{changed,outside,alpha};
         });
     })()`),'both normal and raised local eyelid frames',30000);
-    for(const result of pixels){assert.ok(result.changed>0);assert.equal(result.outside,0);assert.equal(result.alpha,0);}
+    for(const result of pixels){assert.ok(result.changed>0);assert.equal(result.outside,0,JSON.stringify(pixels));assert.equal(result.alpha,0,JSON.stringify(pixels));}
     assert.ok(trace.every(v=>['still','legs','wave'].includes(v.kind)&&([0,1,20,21].includes(v.frame)||(v.frame>=32&&v.frame<=48))), 'no unapproved idle gesture or pose');
     await w('window.testPose("searching")');await wait('!'+im+' && document.querySelector(".vera-widget").dataset.pose==="searching"','magnifier takes priority');
     await w('window.testPose("idle")');await wait(im+'?.dataset.gesture==="still"','work returns to seated');
     await w('window.testPose("listening")');await wait('!'+im+' && document.querySelector(".vera-widget").dataset.pose==="listening"','listening takes priority');
-    await w('window.testPose("idle");window.seatMusic=true');await wait('!'+im+' && document.querySelector(".vera-widget").dataset.motion==="music"','music takes priority');
+    await w('window.testPose("idle");window.seatMusic=true');
+    await wait(im+'?.dataset.gesture==="music"','music plays without leaving the seat');
     await w('window.seatMusic=false');await wait(im+'?.dataset.gesture==="still"','silence returns to seated');
-    // Only the isolated test app is made fullscreen, never another program.
-    await c('window.veraDesktop.invoke("toggle-chat-fullscreen")');
-    try { await wait('document.querySelector(".vera-widget").dataset.perch==="hidden"','hide over a real fullscreen window'); }
-    finally { await c('window.veraDesktop.invoke("toggle-chat-fullscreen")'); }
-    await wait(im+'?.dataset.gesture==="still"','returns to the taskbar after fullscreen');
     await widget.command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
     await wait(im+'?.dataset.gesture==="still" && '+im+'?.dataset.ready==="false" && '+im+'?.dataset.breathing==="false"','reduced motion is static');
     await widget.command('Emulation.setEmulatedMedia',{features:[]});
@@ -125,6 +131,89 @@ test('taskbar setting -> physical seat, gestures, click-through and return home'
     await wait('document.querySelector(".vera-widget").dataset.perch==="floating" && !'+im,'floating sprite returns');
     const after=probe(app.child.pid);assert.deepEqual([after.x,after.y,after.transparent],[before.x,before.y,before.transparent]);
 }));
+
+// Native music-player classification is covered by media_music::tests. Inject only the
+// resulting boolean here: no player, audio capture or real song is needed for an art test.
+test('seated music keeps one canvas, identical seat and feet through playback, pause and reduced motion', {timeout:50000},()=>renderer(fixture,async(_chat,app,widget)=>{
+    const w=widget.evaluate;
+    const art='document.querySelector(".mini-seated-art")';
+    const wait=(expression,msg)=>until(()=>w(expression),msg);
+    await wait(art+'?.dataset.ready==="true" && '+art+'?.dataset.frame==="0"','neutral renderer ready');
+    probe(app.child.pid,0,'focus'); // avoid accidental occlusion, but focus is not an art invariant
+    const before=probe(app.child.pid);
+    await w(`(()=>{
+        const el=document.querySelector('.mini-seated-art'), cv=el.querySelector('canvas'), ctx=cv.getContext('2d');
+        const base=ctx.getImageData(0,0,144,192).data;
+        const box=()=>{const r=cv.getBoundingClientRect();return [r.x,r.y,r.width,r.height];};
+        const origin=box();
+        const q=window.musicQA={frames:[],phases:[],footDifferences:0,sizeChanges:0,upperChanged:false,canvasLost:false};
+        new MutationObserver(()=>{
+            if(document.querySelector('.mini-seated-art canvas')!==cv){q.canvasLost=true;return;}
+            if(el.dataset.gesture!=='music')return;
+            q.phases.push(el.dataset.musicPhase);q.frames.push(+el.dataset.frame);
+            if(box().some((v,i)=>v!==origin[i]))q.sizeChanges++;
+            const data=ctx.getImageData(0,0,144,192).data;
+            for(let i=138*144*4;i<data.length;i++) if(data[i]!==base[i]){q.footDifferences++;break;}
+            if(!q.upperChanged && el.dataset.musicPhase==='listening')q.upperChanged=data.subarray(0,138*144*4).some((v,i)=>v!==base[i]);
+        }).observe(document.querySelector('.vera-widget'),{attributes:true,childList:true,subtree:true,attributeFilter:['data-gesture','data-frame','data-music-phase']});
+        window.seatMusic=true;
+    })()`);
+    await wait('window.musicQA.frames.includes(32)','all music drawings rendered').catch(async error=>{
+        console.log('Music probe:',await w('({q:window.musicQA,hidden:document.hidden,music:window.seatMusic,perch:document.querySelector(".vera-widget").dataset.perch,art:document.querySelector(".mini-seated-art")?.dataset.gesture,motion:document.querySelector(".vera-widget").dataset.motion})'),probe(app.child.pid));
+        throw error;
+    });
+    const listening=probe(app.child.pid);
+    assert.deepEqual([listening.x,listening.y,listening.width,listening.height,listening.top],[before.x,before.y,before.width,before.height,before.top]);
+    await w('window.seatMusic=false');
+    await wait('window.musicQA.phases.includes("take-off") && '+art+'?.dataset.gesture==="still"','pause removes headphones without standing');
+    const result=await w('window.musicQA');
+    assert.ok(result.phases.includes('put-on')&&result.phases.includes('listening'));
+    assert.equal(new Set(result.frames).size,33);
+    assert.equal(result.footDifferences,0,'pixel-exact neutral feet below the rail');
+    assert.equal(result.sizeChanges,0); assert.equal(result.canvasLost,false); assert.equal(result.upperChanged,true);
+    await w('window.seatMusic=true');
+    await wait(art+'?.dataset.musicPhase==="listening"','playback resumes seated');
+    await widget.command('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+    await wait(art+'?.dataset.gesture==="still" && !'+art+'?.dataset.musicPhase && '+art+'?.dataset.frame==="0"','reduced motion stops the music animation in place');
+    await w('window.seatMusic=false');
+}, {seed:async dir=>{
+    await fs.mkdir(path.join(dir,'profile'),{recursive:true});
+    await fs.writeFile(path.join(dir,'profile','widget-preferences.json'),JSON.stringify({widgetVisible:true,widgetAutonomy:true,widgetSeated:true}));
+}}));
+
+// Test real window state (not CSS fullscreen) without waiting for idle one-shot art.
+test('hide over a real foreground fullscreen window, not maximized; restore the native grip twice', {timeout:65000},()=>renderer(fixture,async(chat,app,widget)=>{
+    const c=chat.evaluate,w=widget.evaluate,pid=app.child.pid;
+    const widgetState=()=>w('document.querySelector(".vera-widget")?.dataset.perch');
+    await until(async()=>await widgetState()==='seated','initial perch');
+    const setFocus=async()=>until(()=>probe(pid,0,'focus').foregroundIsChat,'test chat must be the actual foreground HWND (not another app)');
+    await setFocus();
+    probe(pid,0,'maximize');
+    await until(()=>probe(pid).chatMaximized,'maximize just the test chat in the work area');
+    await setFocus();
+    await new Promise(resolve=>setTimeout(resolve,1700)); // one native perch poll in this state
+    assert.equal(await widgetState(),'seated','maximized ordinary window leaves the taskbar usable');
+    assert.equal(probe(pid).gripVisible,true);
+    probe(pid,0,'restore');
+    await until(()=>!probe(pid).chatMaximized,'unmaximize before fullscreen');
+    for(let i=0;i<2;i++){
+        await setFocus();
+        await c('window.veraDesktop.invoke("toggle-chat-fullscreen")');
+        try {
+            await until(()=>{
+                const p=probe(pid,0,'focus');
+                return p.foregroundIsChat && p.chatRect.every((v,n)=>v===p.monitor[n]);
+            },'foreground test chat actually covers the selected monitor');
+            await until(async()=>await widgetState()==='hidden','hide over a real fullscreen window');
+            assert.equal(probe(pid).gripVisible,false,'hidden grip cannot intercept a fullscreen app');
+        } finally {await c('window.veraDesktop.invoke("toggle-chat-fullscreen")');}
+        await until(async()=>await widgetState()==='seated','restore after fullscreen');
+        assert.equal(probe(pid).gripVisible,true);
+    }
+}, {seed:async dir=>{
+    await fs.mkdir(path.join(dir,'profile'),{recursive:true});
+    await fs.writeFile(path.join(dir,'profile','widget-preferences.json'),JSON.stringify({widgetVisible:true,widgetAutonomy:true,widgetSeated:true}));
+}}));
 
 test('restart with seated preference on; English controls restore saved floating origin', {timeout:50000},()=>renderer(
     fixture+"localStorage.setItem('seat.locale','en');",async(chat,app,widget)=>{
@@ -159,13 +248,28 @@ test('drag real native grip, relaunch isolated profile, preserve seat and indepe
     async function ready(widget){await until(()=>widget.evaluate('document.querySelector(".vera-widget")?.dataset.perch==="seated"'),'real seated window');}
     await renderer(fixture,async(_chat,app,widget)=>{
         await ready(widget);
-        const before=probe(app.child.pid);
-        after=probe(app.child.pid,230);
+        const pid=app.child.pid;
+        await withBackdrop(pid,async()=>{
+        probe(pid,0,'focus');
+        await until(()=>{const s=probe(pid);return s.gripVisible&&s.headHit===pid;},'seated grip is the actual Win32 hit target');
+        // Test actual Win32 capture/release on the native hit region, not DOM .click().
+        assert.equal(probe(pid,0,'click').gripVisible,true);
+        await until(()=>!probe(pid).chatVisible,'seated click hides the open harness');
+        probe(pid,0,'cancel');
+        assert.equal(probe(pid).chatVisible,false,'cancelled capture is not a click');
+        const before=probe(pid);
+        after=probe(pid,230);
+        assert.equal(after.chatVisible,false,'drag does not open the harness');
         assert.ok(Math.abs(after.x-before.x-230)<=1,JSON.stringify({before,after}));
         const prefs=JSON.parse(await fs.readFile(profile,'utf8'));
         assert.ok(prefs.widgetSeatAnchor.fraction>0 && prefs.widgetSeatAnchor.display>0);
         assert.deepEqual(prefs.widgetFloatingHome,[195,160]);
         assert.notEqual(after.hit,app.child.pid,'feet did not consume a taskbar click');
+        probe(pid,0,'click');
+        await until(()=>probe(pid).chatVisible,'seated click opens the native harness');
+        const clicked=probe(pid);
+        assert.deepEqual([clicked.x,clicked.y],[after.x,after.y],'click did not drag the seated character');
+        });
     },{directory});
     await renderer(fixture,async(_chat,app,widget)=>{
         await ready(widget);
