@@ -1,5 +1,5 @@
 use super::{
-    local_path::{end_quote, local_path, open_local, quoted_literal},
+    local_path::{path_quote_at, local_path, open_error, open_local, quoted_literal},
     ToolResult,
 };
 use quick_xml::{
@@ -70,7 +70,7 @@ impl Request {
     }
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
-        let at = text.find(|ch| end_quote(ch).is_some())?;
+        let at = text.char_indices().find(|&(at,ch)| path_quote_at(text, at, ch).is_some())?.0;
         if !matches!(
             text[..at].trim_end().to_lowercase().as_str(),
             "прочитай"
@@ -98,6 +98,8 @@ impl Request {
     }
 
     pub fn execute(&self, stop: &AtomicBool) -> ToolResult {
+        let cancelled = || ToolResult::error("cancelled", "Чтение документа отменено.");
+        if stop.load(Ordering::Acquire) { return cancelled(); }
         let Some(path) = local_path(&self.path) else {
             return ToolResult::needs_input(
                 "invalid_path",
@@ -105,14 +107,15 @@ impl Request {
             );
         };
         let unreadable = || ToolResult::error("document_unreadable", "Файл документа недоступен.");
-        let Ok(file) = open_local(&path, true) else {
-            return unreadable();
+        let file = match open_local(&path, true) {
+            Ok(f) => f,
+            Err(e) => return open_error(&e, "not_found", "Документ по указанному пути не найден."),
         };
         let Ok(metadata) = file.metadata() else {
             return unreadable();
         };
         if !metadata.is_file() {
-            return unreadable();
+            return ToolResult::error("not_a_file", "Нужен файл документа, а не каталог.");
         }
         if metadata.len() > MAX_FILE {
             return limit();
@@ -124,7 +127,10 @@ impl Request {
         if bytes.len() as u64 > MAX_FILE {
             return limit();
         }
-        let Some(result) = extract(&bytes, self.format, stop) else {
+        if stop.load(Ordering::Acquire) { return cancelled(); }
+        let result = extract(&bytes, self.format, stop);
+        if stop.load(Ordering::Acquire) { return cancelled(); }
+        let Some(result) = result else {
             return ToolResult::error(
                 "document_invalid",
                 "Не удалось прочитать структуру документа.",
@@ -145,6 +151,18 @@ impl Request {
         }
         ToolResult::ok(format!("{heading}\n\n{}", result.text.trim()))
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn document_cancel_missing_and_invalid_are_distinct() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("document.docx");
+    let r = Request::for_path(f.to_str().unwrap()).unwrap();
+    assert_eq!(r.execute(&AtomicBool::new(true)).error_code, Some("cancelled"));
+    assert_eq!(r.execute(&AtomicBool::new(false)).error_code, Some("not_found"));
+    std::fs::write(&f, b"not a zip").unwrap();
+    assert_eq!(r.execute(&AtomicBool::new(false)).error_code, Some("document_invalid"));
 }
 
 fn limit() -> ToolResult {

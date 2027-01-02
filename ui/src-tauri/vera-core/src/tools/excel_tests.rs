@@ -41,6 +41,22 @@ fn transformed(s:&str,cs:&[&Change])->Res<String>{let mut o=vec![];xml::patch_sh
  let r=execute(root,&edit,snap.version.as_ref(),valid.clone(),lang,&stop);assert_eq!(r.outcome,"ok","{}",r.message);assert_eq!(other,part("xl/worksheets/sheet2.xml"));assert!(String::from_utf8(part("xl/worksheets/sheet1.xml")).unwrap().contains("SUM(A1:A2)"));assert_eq!(snapshot(root,&edit,lang).ok().unwrap().hint,"A, B, Сводка");let updated=std::fs::read(&p).unwrap();assert_ne!(updated,data);assert_eq!(execute(root,&edit,snap.version.as_ref(),valid,lang,&stop).error_code,Some(CONFLICT));assert_eq!(std::fs::read(&p).unwrap(),updated);
 }
 
+#[cfg(windows)]
+#[test]
+fn inspect_reports_missing_and_busy_without_mislabeling_workbook_as_corrupt() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d=tempfile::tempdir().unwrap();
+    let req=Intent{mode:"inspect",named:Some("Book.xlsx".into())};
+    let args=json!({"mode":"inspect","path":"Book.xlsx"});
+    let inspect=||execute(d.path(),&req,None,args.clone(),Language::En,&AtomicBool::new(false));
+    assert_eq!(inspect().error_code,Some("missing"));
+    let p=d.path().join("Book.xlsx");
+    let lock=std::fs::OpenOptions::new().create_new(true).write(true).share_mode(0).open(&p).unwrap();
+    assert_eq!(inspect().error_code,Some("file_locked"));
+    drop(lock);
+    assert_eq!(inspect().error_code,Some(INVALID));
+}
+
 #[test]
 fn retry_is_limited_to_precommit_validation_and_explicit_identity() {
     let req = Intent{mode:"edit",named:Some("Book.xlsx".into())};

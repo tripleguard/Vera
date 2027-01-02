@@ -85,7 +85,7 @@ impl Journal {
             result.error_code.unwrap_or(result.outcome)
         ));
         if !ok {
-            self.problem = Some(recovery(result.error_code).into())
+            self.problem = Some(recovery(result.error_code,crate::Language::Ru).into())
         } else if !matches!(label, "среда" | "чтение") {
             self.problem = None
         }
@@ -109,21 +109,23 @@ impl Journal {
     }
 }
 
-fn recovery(error: Option<&str>) -> &'static str {
+fn recovery(error: Option<&str>, lang:crate::Language) -> &'static str {
     match error {
-        Some("file_missing" | "project_input" | "invalid_command") => {
-            crate::tools::shell::navigation_hint()
-        }
-        Some("project_ambiguous") => "Уточни фрагмент или явно выбери все совпадения.",
-        Some("project_conflict") => "Сверь текущий файл, выбери уникальный фрагмент.",
+        Some("file_missing" | "directory_missing" | "project_input" | "invalid_command") =>
+            lang.pick(crate::tools::shell::navigation_hint(),"Check the current directory and use a path confirmed by an allowed read."),
+        Some("project_ambiguous" | "project_conflict") => lang.pick("Сверь тот же файл и выбери уникальный фрагмент. Не расширяй область замены.",
+            "Read the same file and select a unique fragment. Do not broaden the edit."),
         Some("preview_resource" | "preview_failed" | "preview_empty" | "browser_load_failed") => {
-            "Проверь точку входа, ссылки и ошибки скриптов."
+            lang.pick("Проверь точку входа, ссылки и ошибки скриптов.","Inspect the entry point, links and script errors.")
         }
         Some("shell_failed" | "bash_failed" | "powershell_failed") => {
-            "Изучи первую ошибку, проверь зависимости и исправь причину до повторной проверки."
+            lang.pick("Процесс мог изменить состояние. Не запускай его повторно.","The process may have changed state. Do not launch it again.")
         }
-        Some("repeated_call") => "Смени способ проверки, не повторяй тот же вызов.",
-        _ => "Остановись при неопределённом исходе.",
+        Some("repeated_call") => lang.pick("Смени способ проверки, не повторяй тот же вызов.","Choose another allowed check; do not repeat this call."),
+        Some("invalid_arguments")=>lang.pick("Исправь аргументы по схеме текущего инструмента.","Correct the arguments using the currently offered schema."),
+        Some("file_locked")=>lang.pick("Файл занят. Не обходи блокировку.","The file is locked. Do not bypass the lock."),
+        Some("file_limit"|"no_match")=>lang.pick("Сузь чтение в рамках выданных разрешений.","Narrow the read within the current permissions."),
+        _ => lang.pick("Остановись при неопределённом исходе.","Stop if the outcome is uncertain."),
     }
 }
 
@@ -320,17 +322,17 @@ pub(crate) fn entries(root: &Path) -> String {
     names.sort();
     names.join(", ").chars().take(520).collect()
 }
-pub fn diagnose(result: &mut ToolResult, root: &Path) {
+pub fn diagnose(result: &mut ToolResult, root: &Path, lang:crate::Language, allow_listing:bool) {
     if result.outcome == "ok" {
         return;
     }
-    let advice = recovery(result.error_code);
+    let advice = recovery(result.error_code,lang);
     result.message.push_str(&format!("\n{advice}"));
-    if matches!(result.error_code, Some("file_missing" | "project_input")) {
+    if allow_listing && matches!(result.error_code, Some("file_missing" | "project_input" | "directory_missing")) {
         if let Ok(_pins) = local_path::pin_directory_tree(root) {
             result
                 .message
-                .push_str(&format!("\nВ текущей папке: {}", entries(root)))
+                .push_str(&format!("\n{} {}",lang.pick("В текущей папке:","In the current directory:"),entries(root)))
         }
     }
 }

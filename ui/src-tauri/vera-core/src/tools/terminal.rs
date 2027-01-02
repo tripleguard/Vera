@@ -169,16 +169,15 @@ while ($null -ne ($veraLine=[Console]::ReadLine())) {
             let text = String::from_utf8_lossy(&o.buf[o.buf.len().saturating_sub(1800)..]);
             if stop.load(Ordering::Acquire) {
                 return ToolResult::partial(
-                    "runner_interrupted",
-                    "Команда остановлена. Проверьте уже выполненные изменения.".into(),
+                    "runner_cancelled",
+                    "Команда остановлена пользователем. Проверьте уже выполненные изменения.".into(),
                 );
             }
             match o.finished {
                 Some(true) => ToolResult::ok(format!("Готово.\n{text}")),
-                Some(false) => ToolResult::error(
-                    "powershell_failed",
-                    format!("Команда завершилась с ошибкой.\n{text}"),
-                ),
+                Some(false) => ToolResult { started: true, ..ToolResult::error(
+                    "powershell_failed", format!("Команда завершилась с ошибкой.\n{text}"),
+                ) },
                 None if o.closed => ToolResult::partial(
                     "runner_unknown",
                     format!("Терминал закрылся, исход неизвестен.\n{text}"),
@@ -456,9 +455,10 @@ while ($null -ne ($veraLine=[Console]::ReadLine())) {
                     || action == "run" && log.0.lock().unwrap().finished.is_none())
             {
                 self.close(id);
+                if result.error_code == Some("runner_unknown") { return result; }
                 return ToolResult::partial(
-                    "runner_interrupted",
-                    "Терминал остановлен. Проверьте изменения перед повтором.".into(),
+                    if stop.load(Ordering::Acquire) { "runner_cancelled" } else { "runner_timeout" },
+                    "Терминал остановлен. Проверьте уже выполненные изменения; не повторяйте команду автоматически.".into(),
                 );
             }
             result

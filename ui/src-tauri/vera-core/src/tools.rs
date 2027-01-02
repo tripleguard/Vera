@@ -241,6 +241,12 @@ impl ToolPlan {
         let words = words_outside_quotes(text);
         let paths = local_path::explicit_paths(text, MAX_NAMED_PATHS + 1);
         let has_path = !paths.is_empty();
+        // Direct contents questions bind one explicit file. Resolve negations
+        // before generic verb matching can accidentally grant a read.
+        if has_path && names_file_contents(&words) {
+            let allowed = if paths.len()==1 && permits_file_question(&words) {vec![Tool::ReadText]} else {vec![]};
+            return Self {text_only:allowed.is_empty(),allowed,paths,needs_path:false};
+        }
         let local = has_path
             || (words.iter().any(|word| {
                 word.starts_with("файл")
@@ -512,13 +518,13 @@ pub(crate) fn cardinal(number: &str) -> Option<i64> {
 pub(crate) fn words_outside_quotes(text: &str) -> Vec<String> {
     let mut visible = String::new();
     let mut closing = None;
-    for ch in text.chars() {
+    for (at,ch) in text.char_indices() {
         if let Some(end) = closing {
             if ch == end {
                 closing = None;
             }
         } else {
-            closing = local_path::end_quote(ch);
+            closing = local_path::path_quote_at(text,at,ch);
             if closing.is_none() {
                 visible.push(ch);
             } else {
@@ -533,6 +539,35 @@ pub(crate) fn words_outside_quotes(text: &str) -> Vec<String> {
         .filter(|word| !word.is_empty())
         .map(str::to_lowercase)
         .collect()
+}
+
+fn names_file_contents(words:&[String]) -> bool {
+    words.first().is_some_and(|s|matches!(s.as_str(),"что"|"какой"|"какая"|"какое"|"какие"|"сколько"|"кто"|"what"|"which"|"who"))
+        && words.iter().enumerate().any(|(i,w)|{
+            if !matches!(w.as_str(),"в"|"из"|"внутри"|"inside"|"in"|"from"){return false}
+            let mut tail=words[i+1..].iter();
+            let noun=tail.find(|s|!matches!(s.as_str(),"этом"|"этого"|"the"|"this"|"that"));
+            noun.is_some_and(|s|s.starts_with("файл") || s=="file")
+        })
+}
+
+fn permits_file_question(words:&[String]) -> bool {
+    if words.iter().any(|w|matches!(w.as_str(),"если"|"нельзя"|"никогда"|"never"|"if"|"don"|"would") ||
+            ["объясн","представ","пример","перевед","фраз","цитат","допустим","explain","example","translat","quot","suppos","hypothet"].iter().any(|s|w.starts_with(s))) {
+        return false;
+    }
+    // A clear constraint on writes is compatible with a read-only question.
+    // Fail closed on any other negative tail: "do not edit OR read" must not
+    // be misinterpreted as permission. Do not infer negations from path words.
+    let neg=|w:&str|matches!(w,"не"|"без"|"not"|"without");
+    let edit=|w:&str| matches!(w,"менять"|"меняй"|"меняйте"|"change"|"changing"|"edit"|"editing"|"modify"|"modifying"|"save"|"saving"|"write"|"writing"|"overwrite"|"delete"|"deleting"|"rename"|"move")
+        || ["измен","редактир","запис","сохран","удал","переимен","перезапис"].iter().any(|stem|w.starts_with(stem));
+    let filler=|w:&str|matches!(w,"ничего"|"его"|"её"|"их"|"это"|"данные"|"файл"|"файла"|"файле"|"файлы"|"и"|"или"|"только"|"пожалуйста"|"надо"|"нужно"|"do"|"it"|"anything"|"the"|"file"|"data"|"and"|"or"|"please"|"any");
+    for (i,_) in words.iter().enumerate().filter(|(_,w)|neg(w)) {
+        let mutation=words[i+1..].iter().take_while(|w|!neg(w)).find(|w|!filler(w)).is_some_and(|w|edit(w));
+        if !mutation || words[i+1..].iter().any(|w|!edit(w)&&!neg(w)&&!filler(w)) {return false}
+    }
+    true
 }
 
 fn looks_like_expression(text: &str) -> bool {
@@ -730,6 +765,24 @@ impl ToolCall {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_content_questions_offer_only_the_explicit_read() {
+        for text in [r"Какой код внутри файла <D:\fixture\shift card.txt>?",r"What value is in the file <D:\fixture\job note.txt>?",
+            r"Что в этом файле «D:\fixture\id.txt»?",
+            r"Какой код внутри файла «D:\fixture\status file.txt»? Ничего не меняй.",
+            r"What value is in the file <D:\fixture\record.txt>? Do not edit or overwrite the file."] {
+            let plan=ToolPlan::for_request(text); assert_eq!(plan.allowed,vec![Tool::ReadText],"{text}");assert_eq!(plan.paths.len(),1);
+        }
+        for text in [r"Какой редактор выбрать для файла <D:\fixture\shift card.txt>?",r"Что внутри файла, если бы он был создан? <D:\fixture\a.txt>",
+            r"What is inside the file <D:\fixture\a.txt>? Do not open it.",
+            r"What is inside the file <D:\fixture\a.txt>? Do not modify or read it.",
+            r"Что внутри файла «D:\fixture\a.txt»? Не меняй и не читай.",
+            r"Что в файле <D:\fixture\a.txt>? Не используй инструменты.",r"Переведи: «Какой код внутри файла D:\fixture\a.txt?»",
+            r"Что в файле <D:\fixture\a.txt> или <D:\fixture\b.txt>?",r"Файл <D:\fixture\прочитай код.txt>"] {
+            assert!(!ToolPlan::for_request(text).permits(Tool::ReadText),"{text}");
+        }
+    }
 
     #[test]
     fn named_reads_queue_only_the_explicit_paths() {

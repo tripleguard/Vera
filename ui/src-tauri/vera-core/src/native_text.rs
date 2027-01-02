@@ -21,8 +21,47 @@ pub(crate) fn model_setup_text(language: Language, diagnostic: &str) -> &str {
     }
 }
 
+// Keep the canonical internal browser receipts as data for preview and plan
+// checks. Translate only Vera-owned status messages at the display boundary;
+// the page evidence, URLs, titles, output and native error details stay opaque.
+fn browser_status(r: &ToolResult) -> Option<&'static str> {
+    let code = r.error_code;
+    if r.outcome == "ok" && code.is_none() && r.message == "Состояние вкладки подтверждено." {
+        return Some("Tab state verified.");
+    }
+    if r.outcome == "ok" { return None; }
+    Some(match (code, r.message.as_str()) {
+        (Some(c), "Операция браузера не подтверждена.") if c.starts_with("browser_") => "Browser action could not be verified.",
+        (Some("browser_load_failed"), "Не удалось загрузить страницу.") => "Could not load the page.",
+        (Some("browser_loading"), "Читаемый документ пока не подтверждён.") => "A readable document has not been verified yet.",
+        (Some("browser_incomplete_snapshot"), "WebView не подтвердил читаемый документ и его публичный адрес.") => "WebView could not verify a readable document and its public URL.",
+        (Some("browser_no_progress"), "Вкладка уже выбрана или достигнут край страницы.") => "The tab is already selected or the end of the page has been reached.",
+        (Some("browser_no_progress"), "Остановился, чтобы не повторять тот же шаг без результата.") => "Stopped rather than repeat a step without progress.",
+        (Some("browser_tab_limit"), "Все вкладки заняты.") => "All browser tabs are in use.",
+        (Some("browser_no_tab"), "В этом чате нет открытой вкладки Vera.") => "No Vera tab is open in this chat.",
+        (Some("browser_stale_reference"), "Элемент изменился до выполнения действия.") => "The element changed before the action.",
+        (Some("browser_stale_document"), "Открытый документ изменился.") => "The open document changed.",
+        (Some("browser_stale_document"), "Вкладка или документ изменились. Я не продолжал в другой вкладке или на другой странице.") => "The bound tab or document did not match. I did not continue on a different tab or page.",
+        (Some("browser_stale_element"), "Прочитайте открытую вкладку заново, чтобы обновить ссылки на элементы.") => "Read the open tab again to refresh the element references.",
+        (Some("browser_use_fill"), "Для поля поиска укажите текст и ссылку на элемент.") => "Specify the search text and element reference.",
+        (Some("browser_needs_user"), "Продолжите действие вручную во вкладке Vera.") => "Continue the action manually in the Vera tab.",
+        (Some("browser_unavailable"), "Вкладка Vera недоступна.") => "The Vera tab is unavailable.",
+        (Some("browser_unavailable"), "Откройте окно чата Vera.") => "Open the Vera chat window.",
+        (Some("browser_busy"), "Встроенный браузер занят.") => "The built-in browser is busy.",
+        (Some("browser_unconfirmed"), "Браузер не подтвердил результат операции.") => "The browser did not confirm the action result.",
+        (Some("browser_bad_reply"), "Браузер вернул неизвестное состояние.") => "The browser returned an unknown state.",
+        (Some("browser_bad_reply"), "Браузер не подтвердил вкладку.") => "The browser did not confirm the tab.",
+        (Some("browser_disconnected"), "Связь с окном браузера потеряна. Проверьте состояние вкладки.") => "Connection to the browser window was lost. Check the tab state.",
+        (Some("browser_timeout"), "Браузер не ответил вовремя. Проверьте состояние вкладки.") => "The browser did not respond in time. Check the tab state.",
+        _ => return None,
+    })
+}
+
 pub(crate) fn tool_text<'a>(lang: Language, tool: &str, r: &'a ToolResult) -> Cow<'a,str> {
  let raw = r.message.as_str();
+ if lang.is_en() && matches!(tool, "browser" | "browser_read" | "preview_site" | "preview_click") {
+    if let Some(text) = browser_status(r) { return Cow::Borrowed(text); }
+ }
  if !lang.is_en() || !(r.error_code.is_some() || matches!(tool, "power" | "window" | "system_sound" | "system_brightness" | "recycle_bin" | "open_app" | "close_app" | "open_local_path" | "heartbeat" | "reminders" | "session_search" | "check_source")) { return Cow::Borrowed(raw); }
  if r.error_code == Some("search_limited") {
     return Cow::Owned(raw.replace("Слишком много запросов к поисковику.", "Too many search requests.")
@@ -109,4 +148,54 @@ pub(crate) fn tool_text<'a>(lang: Language, tool: &str, r: &'a ToolResult) -> Co
  for &(prefix,suffix,before,after) in patterns { if let Some(value) = raw.strip_prefix(prefix).and_then(|v|v.strip_suffix(suffix)) {return Cow::Owned(format!("{before}{value}{after}"));} }
  if cfg!(feature="web-fixtures") && raw.starts_with("Стенд Windows подтвердил ") { return Cow::Owned(raw.replacen("Стенд Windows подтвердил ", "Windows fixture confirmed ", 1)); }
  Cow::Borrowed(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::browser::{Reply, Snapshot};
+    use serde_json::json;
+
+    #[test]
+    fn workflow_display_localizes_status_but_not_page_evidence() {
+        let marker = "Состояние вкладки подтверждено.";
+        let reply: Reply = serde_json::from_value(json!({
+            "code":"ok","tabId":"browser-0000000000000000","document":3,
+            "url":"https://example.test/","title":marker,
+            "text":marker,"facts":marker
+        })).unwrap();
+        let r = reply.workflow_result();
+        assert_eq!(tool_text(Language::Ru, "browser", &r), marker);
+        assert_eq!(tool_text(Language::En, "browser", &r), "Tab state verified.");
+        assert_eq!(tool_text(Language::En, "shell", &r), marker);
+        let snap: Snapshot = serde_json::from_str(r.detail.as_deref().unwrap()).unwrap();
+        assert_eq!(snap.text, marker);
+        assert_eq!(snap.title, marker);
+        assert_eq!(snap.facts, marker);
+        assert!(!tool_text(Language::En, "browser", &r).contains("example.test"));
+        let stdout = ToolResult::ok(format!("exit=0\n{marker}"));
+        assert_eq!(tool_text(Language::En, "shell", &stdout), stdout.message.as_str());
+        // Direct observations can contain any page text, including these phrases.
+        let direct = ToolResult::ok(format!("Снимок страницы (browser-0000000000000000)\nСодержимое страницы: {marker}"));
+        assert_eq!(tool_text(Language::En, "browser_read", &direct), direct.message.as_str());
+    }
+
+    #[test]
+    fn only_known_browser_status_and_matching_code_are_translated() {
+        for (code, ru, en) in [
+            ("browser_loading", "Читаемый документ пока не подтверждён.", "A readable document has not been verified yet."),
+            ("browser_stale_reference", "Элемент изменился до выполнения действия.", "The element changed before the action."),
+            ("browser_no_progress", "Остановился, чтобы не повторять тот же шаг без результата.", "Stopped rather than repeat a step without progress."),
+            ("browser_unconfirmed", "Операция браузера не подтверждена.", "Browser action could not be verified."),
+            ("browser_needs_user", "Продолжите действие вручную во вкладке Vera.", "Continue the action manually in the Vera tab."),
+            ("browser_busy", "Встроенный браузер занят.", "The built-in browser is busy."),
+            ("browser_timeout", "Браузер не ответил вовремя. Проверьте состояние вкладки.", "The browser did not respond in time. Check the tab state."),
+        ] {
+            let r = ToolResult::error(code, ru);
+            assert_eq!(tool_text(Language::En, "browser", &r), en);
+            assert_eq!(tool_text(Language::Ru, "browser", &r), ru);
+            assert_eq!(tool_text(Language::En, "shell", &r), ru);
+            assert_eq!(tool_text(Language::En, "browser", &ToolResult::error("other", ru)), ru);
+        }
+    }
 }

@@ -25,7 +25,7 @@ export type BrowserState = {
     version: number;
 };
 
-type Reply = { code: string; tabId?: string; url?: string; title?: string; text?: string; error?: string; document?: number; facts?: string; scroll?: [number,number]; refs?: {element:string;kind:string}[] };
+type Reply = { code: string; tabId?: string; url?: string; title?: string; text?: string; error?: string; document?: number; facts?: string; scroll?: [number,number]; refs?: {element:string;kind:string;label?:string;selected?:boolean;section?:string}[]; truncated?: boolean };
 export type BrowserRequest = {
     request_id: string;
     session_id: string;
@@ -127,9 +127,17 @@ export async function executeBrowserRequest(request: BrowserRequest, signal: Abo
     };
     // A redirect may start after DOM-ready but before the native read. Wait
     // for the active tab's actual next completion, then take one fresh snapshot.
+    const observed = (reply: Reply, tab: BrowserTab): Reply => {
+        if (args.workflow) {
+            if (reply.code === 'ok' && (reply.document !== tab.document || reply.url !== tab.url))
+                return {code:'stale_document',tabId:tab.id};
+            return {...reply,tabId:tab.id};
+        }
+        return {...reply,tabId:tab.id,url:tab.url};
+    };
     const readReady = async (ready: BrowserTab):Promise<Reply> => {
         let tab = ready;
-        const read = () => run<Reply>({type:'observe',tabId:tab.id,workflow:args.workflow});
+        const read = () => run<Reply>({type:'observe',tabId:tab.id,workflow:args.workflow,document:args.workflow ? tab.document : undefined});
         let reply = await read();
         if (interactive && reply.code === 'loading') {
             const settled = await waitFor(s => s.session === session && s.active === tab.id ?
@@ -140,7 +148,7 @@ export async function executeBrowserRequest(request: BrowserRequest, signal: Abo
             if (settled.failed) return {code:'load_failed',tabId:settled.id,url:settled.url};
             tab=settled;reply=await read();
         }
-        return {...reply,tabId:tab.id,url:tab.url};
+        return observed(reply,tab);
     };
     const cancel = () => { void browserCommand(session, { type: 'cancel', requestId }).catch(() => {}); };
     signal.addEventListener('abort', cancel, { once: true });
@@ -169,7 +177,7 @@ export async function executeBrowserRequest(request: BrowserRequest, signal: Abo
         const tab = state?.session === session && state.tabs.find(item => item.id === (args.tab_id || state?.active));
         if (!tab || tab.id !== state?.active) return observingCurrentTab ? { code: 'no_tab' } : unavailable;
         const tabId = tab.id;
-        if (args.workflow && args.document !== undefined && tab.document !== args.document) return {code:"stale_element",tabId};
+        if (args.workflow && args.document !== undefined && tab.document !== args.document) return {code:"stale_document",tabId};
         if (args.action === 'observe') {
             const ready = tab.loading && !tab.ready ? await waitFor(value => {
                 if (value.session !== session || value.active !== tabId) return undefined;
@@ -178,7 +186,7 @@ export async function executeBrowserRequest(request: BrowserRequest, signal: Abo
             if (!valid()) return { code: 'expired' };
             if (!ready) return interactive ? unavailable : { code: 'loading', tabId, url: tab.url };
             if (ready.failed) return { code: 'load_failed', tabId, url: ready.url };
-            return { ...await run<Reply>({ type: 'observe', tabId, query: args.query, workflow: args.workflow, document: args.document }), tabId, url: ready.url };
+            return observed(await run<Reply>({ type: 'observe', tabId, query: args.query, workflow: args.workflow, document: args.document }),ready);
         }
         if (args.action === 'back' && args.workflow) {
             const previous = tab.document;
@@ -186,13 +194,15 @@ export async function executeBrowserRequest(request: BrowserRequest, signal: Abo
             if (result.code !== 'navigated') return {...result,tabId};
             const ready = await waitFor(value => value.session === session && value.active === tabId ? value.tabs.find(item => item.id === tabId && ((item.ready && (item.document !== previous || item.url !== tab.url)) || item.failed)) : undefined, signal, waitMs(3000), lost(tabId));
             if (!valid()) return {code:'expired'};
-            if (!ready || ready.failed || ready.url !== args.expected_url) return {code:'stale_element',tabId};
-            return {...await run<Reply>({type:'observe',tabId,workflow:true}),tabId,url:ready.url};
+            if (!ready) return unavailable;
+            if (ready.failed) return {code:'load_failed',tabId};
+            if (ready.url !== args.expected_url) return {code:'stale_document',tabId};
+            return await readReady(ready);
         }
         if (args.action === 'scroll' && interactive && args.document !== undefined) {
             const moved = await run<Reply>({ type:'scroll', tabId, direction:args.direction, document:args.document });
             if (moved.code !== 'changed') return {...moved,tabId};
-            return {...await run<Reply>({type:'observe',tabId,workflow:true,document:args.document}),tabId,url:tab.url};
+            return observed(await run<Reply>({type:'observe',tabId,workflow:true,document:args.document}),tab);
         }
         if (args.action !== 'click' && args.action !== 'fill') return { code: 'error', error: tr("Неизвестная операция браузера.") };
         if (args.preview && args.preview !== tab.url) return { code: 'stale_element' };

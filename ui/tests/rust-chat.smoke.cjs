@@ -2817,9 +2817,16 @@ test('Harness guardrail stops alternating no-progress cycles and skips queued ta
                 const receipts=JSON.parse(row.metadata_json).tool_receipts;
                 t.diagnostic(JSON.stringify({lang,ctx,batch,round,warningReceived,receipts:receipts.map(r=>[r.id,r.outcome,r.error_code]),answer:row.content}));
                 assert.ok(warningReceived,'Warning was present in a real next tool result');
-                assert.match(row.content,lang==='ru'?/цикл из 2 действий.*Работа не завершена/is:/2-action cycle.*Work is incomplete/is);
-                assert.ok(receipts.length>=6&&receipts.length<=8,'Stopped well before general action budget');
-                assert.ok(receipts.some(r=>r.outcome==='ok')&&receipts.some(r=>r.error_code==='file_missing'));
+                if(batch){
+                    // The new atomic prefix stops at the failed navigation. The old directory
+                    // listing in the same assistant group is never executed, even before a warning.
+                    assert.match(row.content,/цикл из одного действия.*Работа не завершена/is);
+                    assert.deepEqual(receipts.map(r=>[r.id,r.error_code]),[['cycle-1','file_missing'],['cycle-3','file_missing'],['cycle-5','file_missing']]);
+                }else{
+                    assert.match(row.content,/2-action cycle.*Work is incomplete/is);
+                    assert.ok(receipts.length>=6&&receipts.length<=8);
+                    assert.ok(receipts.some(r=>r.outcome==='ok')&&receipts.some(r=>r.error_code==='file_missing'));
+                }
                 assert.ok(!receipts.some(r=>r.id==='unexecuted-tail'),'Did not execute queued action after stop');
                 assert.doesNotMatch(JSON.stringify(provider.calls.map(c=>c.payload.messages)),/OLD-TAIL-SECRET-FIXTURE/);
                 // New task in the same session can read the file, with no loop state inherited.
@@ -2956,7 +2963,7 @@ test('Harness verifies a rendered script, repairs the page and respects shell co
         await chat.evaluate(`localStorage.setItem('vera_workspace_directory',${JSON.stringify(workspace)})`);
         const result=await nextAnswer(app,chat,'Создай сайт в проекте, запусти и проверь в браузере. Исправь текст после проверки.',0,35000);
         const requests=fixture.calls.map(x=>x.payload);
-        assert.equal(n,5);
+        assert.equal(n,5,JSON.stringify({result:result.content,receipts:JSON.parse(result.metadata_json||'{}').tool_receipts,observed:requests.map(p=>p.messages.at(-1)?.content?.slice(-170))}));
         assert.ok(!requests[0].tools.some(x=>x.function.name==='powershell'||x.function.parameters?.properties?.mode?.enum?.includes('run')));
         for (const [i,label] of [[2,'WAIT'],[4,'READY']]) {
             const last=requests[i].messages.at(-1);
@@ -6721,7 +6728,7 @@ test('Provider rejects an incomplete multi-call batch before any file mutation',
         await chat.evaluate('localStorage.setItem("vera_workspace_directory",'+JSON.stringify(root)+');window.dispatchEvent(new Event("vera-workspace-directory-changed"));true');
         await send(chat,'Создай в проекте alpha.txt и beta.txt с текстом ALPHA и BETA.');
         await until(()=>shown(chat,'Некорректный ответ модели'),'Malformed batch failed closed',35000);
-        assert.equal(count,1);
+        assert.equal(count,2);
         assert.deepEqual(await fs.readdir(root),[],'A valid first call in a malformed batch must not mutate the project');
         const session=await chat.evaluate('localStorage.getItem("vera_active_session_id")');
         assert.ok(!savedMessages(app.directory,session).some(m=>m.role==='assistant'));
@@ -6831,4 +6838,121 @@ test('Consecutive memory searches use a single read-only batch', {timeout:60000}
         assert.equal(await fs.readFile(pathToMemory,'utf8'),before);
         assert.deepEqual(JSON.parse(answer.metadata_json).tool_receipts.map(r=>r.name),['memory_search','memory_search']);
     }finally{await app?.stop();await fixture.close();}
+});
+
+
+// Recovery is evidenced by real files and complete function-call/result groups,
+// not a model's claim that it recovered.
+const {protocolComplete}=require('./local-gguf-observer.cjs');
+function rawBatch(response,calls,finish=true){
+    response.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8'});
+    const delta={tool_calls:calls.map(([id,name,args],index)=>({index,id,type:'function',function:{name,arguments:args}}))};
+    const choice={index:0,delta};if(finish)choice.finish_reason='tool_calls';
+    response.end('data: '+JSON.stringify({choices:[choice]})+'\n\n'+(finish?'data: [DONE]\n\n':''));
+}
+function shortAnswer(response,text){
+    response.writeHead(200,{'Content-Type':'text/event-stream'});
+    response.end(Buffer.concat([frame(text),Buffer.from('data: [DONE]\n\n')]));
+}
+test('Tool recovery: malformed or schema-invalid batch can be corrected; no partial write or orphan IDs', {timeout:110000},async t=>{
+  for(const kind of ['malformed','missing','extra','type','unknown'])await t.test(kind,async()=>{
+    let app,root,count=0,during;
+    const provider=await mockProvider(({response,payload})=>{
+      ++count;
+      if(count===1){
+        const invalid={malformed:'{',missing:'{"path":"result.txt"}',extra:'{"path":"result.txt","content":"X","untrusted":"QA-PRIVATE"}',
+          type:'{"path":"result.txt","content":["QA-PRIVATE"]}',unknown:'{}'}[kind];
+        rawBatch(response,[['discard-whole','project_write',JSON.stringify({path:'result.txt',content:'WRONG'})],
+          ['discard-last',kind==='unknown'?'qa_unoffered':'project_write',invalid]]);
+      }else if(count===2){
+        during=require('node:fs').readdirSync(root);
+        toolStream(response,'write-corrected','project_write',{path:'result.txt',content:'VERIFIED'});
+      }else shortAnswer(response,'Готово.');
+      return true;
+    });
+    try {
+      app=await appFor(provider.endpoint,'fixture',undefined,async d=>{root=path.join(d,'work');await fs.mkdir(root)});
+      const chat=await app.view('chat');await chat.evaluate('localStorage.setItem("vera_workspace_directory",'+JSON.stringify(root)+')');
+      const row=await nextAnswer(app,chat,'В проекте создай файл result.txt с текстом VERIFIED.',0,16000);
+      assert.deepEqual(during,[],'No file existed before the corrected model call');
+      assert.equal(await fs.readFile(path.join(root,'result.txt'),'utf8'),'VERIFIED');
+      const receipts=JSON.parse(row.metadata_json).tool_receipts;
+      assert.deepEqual(receipts.map(r=>[r.id,r.outcome]),[['write-corrected','ok']]);
+      assert.ok(provider.calls.every(c=>protocolComplete(c.payload.messages)));
+      assert.ok(provider.calls.slice(1).every(c=>!JSON.stringify(c.payload.messages).includes('QA-PRIVATE')));
+    } finally {await app?.stop();await provider.close()}
+  });
+});
+test('Tool recovery: a transport-truncated batch or conflicting IDs cannot be replayed', {timeout:45000},async t=>{
+ for(const kind of ['truncated','duplicate-id'])await t.test(kind,async()=>{
+  let app,root;
+  const provider=await mockProvider(({response})=>{
+    rawBatch(response,[['first','project_write','{"path":"alpha.txt","content":"ALPHA"}'],
+      [kind==='truncated'?'second':'first','project_write','{"path":"beta.txt","content":"BETA"}']],kind!=='truncated');
+    return true;
+  });
+  try {
+   app=await appFor(provider.endpoint,'fixture',undefined,async d=>{root=path.join(d,'work');await fs.mkdir(root)});
+   const chat=await app.view('chat');await chat.evaluate('localStorage.setItem("vera_workspace_directory",'+JSON.stringify(root)+')');
+   await send(chat,'Создай в проекте alpha.txt и beta.txt с текстом ALPHA и BETA.');
+   await until(async()=>provider.calls.length&&await chat.evaluate('!document.querySelector(".vera-workspace-stop-button")'),'Completion returned',12000);
+   assert.equal(provider.calls.length,1);assert.deepEqual(await fs.readdir(root),[]);
+  }finally{await app?.stop();await provider.close()}
+ });
+});
+test('Tool recovery: a committed write and stale edit preserve bytes, skip suffix and send only paired evidence',{timeout:45000},async t=>{
+  let app,root,count=0;
+  const provider=await mockProvider(({response})=>{
+    if(++count===1)rawBatch(response,[
+      ['first-write','project_write',JSON.stringify({path:'alpha.txt',content:'ALPHA'})],
+      ['conflict','project_write',JSON.stringify({path:'beta.txt',old:'DOES NOT MATCH',content:'BETA'})],
+      ['unexecuted-tail','project_write',JSON.stringify({path:'gamma.txt',content:'GAMMA'})]]);
+    else shortAnswer(response,'Все три файла готовы.');
+    return true;
+  });
+  try{
+    app=await appFor(provider.endpoint,'fixture',undefined,async d=>{root=path.join(d,'work');await fs.mkdir(root);await fs.writeFile(path.join(root,'beta.txt'),'CONCURRENT EDIT')});
+    const chat=await app.view('chat');await chat.evaluate('localStorage.setItem("vera_workspace_directory",'+JSON.stringify(root)+')');
+    const row=await nextAnswer(app,chat,'Создай в проекте alpha.txt, beta.txt и gamma.txt. Сохрани в них ALPHA, BETA и GAMMA.',0,25000);
+    const rec=JSON.parse(row.metadata_json||'{}').tool_receipts||[];
+    t.diagnostic(JSON.stringify({calls:count,receipts:rec.map(r=>[r.id,r.outcome,r.error_code]),answer:row.content}));
+    assert.equal(await fs.readFile(path.join(root,'alpha.txt'),'utf8'),'ALPHA');
+    assert.equal(await fs.readFile(path.join(root,'beta.txt'),'utf8'),'CONCURRENT EDIT');
+    await assert.rejects(fs.access(path.join(root,'gamma.txt')),{code:'ENOENT'});
+    assert.deepEqual(rec.map(r=>r.id),['first-write','conflict']);assert.ok(rec[1].outcome!=='ok');
+    assert.ok(provider.calls.every(c=>protocolComplete(c.payload.messages)));assert.ok(count<=3);
+    assert.ok(!provider.calls.slice(1).some(c=>JSON.stringify(c.payload.messages).includes('unexecuted-tail')));
+    assert.doesNotMatch(row.content,/Все три файла готовы/i);
+  }finally{await app?.stop();await provider.close()}
+});
+
+test('Tool recovery: explicit read-only limits do not suppress a requested read or grant a prohibited one',{timeout:65000},async t=>{
+ let app,file,round=0; const result='RIVER-'+randomUUID().slice(0,8);
+ const provider=await mockProvider(({response,payload})=>{
+    if(round===2 && !payload.messages.some(m=>m.role==='tool'&&String(m.content).includes(result))){
+       toolStream(response,'authorized-read','read_text_file',{path:file});
+    }else shortAnswer(response,round===2?result:'No file opened.');
+    return true;
+ });
+ try{
+   app=await appFor(provider.endpoint,'fixture',undefined,async d=>{file=path.join(d,'read notes.txt');await fs.writeFile(file,result)});
+   const chat=await app.view('chat');let prior=0;
+   for(const [index,prompt] of [
+      'What is in this file "'+file+'"? Do not modify or read it.',
+      'Что в файле «'+file+'»? Не используй инструменты и не открывай его.',
+      'Какой код внутри файла «'+file+'»? Ничего не меняй.'
+   ].entries()){
+     round=index;const start=provider.calls.length,row=await nextAnswer(app,chat,prompt,prior,22000);prior=row.id;
+     const calls=provider.calls.slice(start),receipts=JSON.parse(row.metadata_json||'{}').tool_receipts||[];
+     if(index<2){
+       assert.ok(calls.every(c=>!(c.payload.tools||[]).some(t=>['read_text_file','read_document','shell'].includes(t.function.name))));
+       assert.ok(!JSON.stringify(calls.map(c=>c.payload.messages)).includes(result));assert.equal(receipts.length,0);
+     }else{
+       assert.ok(calls.some(c=>c.payload.tools?.some(t=>t.function.name==='read_text_file')));
+       assert.ok(calls.some(c=>c.payload.messages.some(m=>m.role==='tool'&&String(m.content).includes(result))));
+       assert.deepEqual(receipts.map(r=>[r.name,r.outcome]),[['read_text_file','ok']]);assert.match(row.content,new RegExp(result));
+     }
+   }
+   assert.equal(await fs.readFile(file,'utf8'),result);
+ }finally{await app?.stop();await provider.close()}
 });

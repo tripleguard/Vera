@@ -327,6 +327,7 @@ else:
             drop(input);
             let _ = child.kill();
             let _ = child.wait();
+            if stop.load(Ordering::Acquire) { return Ok(ToolResult::error("cancelled", "Отменено до запуска.")); }
             return Ok(ToolResult::error(
                 "runner_not_started",
                 "Интерпретатор не получил разрешение выполнить исходный файл.",
@@ -351,22 +352,25 @@ else:
             )
         });
         Ok(match status {
-            Ok(Some(status)) => report(status, &stdout, &stderr),
-            Ok(None) => ToolResult::partial("runner_interrupted",
-                "Процесс интерпретатора остановлен по тайм-ауту или отмене. Уже внесённые изменения могут сохраниться.".into()),
+            Ok(Wait::Exited(status)) => report(status, &stdout, &stderr),
+            Ok(Wait::Cancelled) => ToolResult::partial("runner_cancelled",
+                "Процесс остановлен пользователем. Уже внесённые изменения могут сохраниться.".into()),
+            Ok(Wait::TimedOut) => ToolResult::partial("runner_timeout",
+                "Время выполнения истекло. Процесс остановлен, но уже внесённые изменения могут сохраниться.".into()),
             Err(_) => ToolResult::partial("runner_unknown", "Не удалось подтвердить исход выполнения исходного файла.".into()),
         })
     }
 
-    fn wait(child: &mut Child, stop: &AtomicBool, seconds: u64) -> io::Result<Option<ExitStatus>> {
+    enum Wait { Exited(ExitStatus), Cancelled, TimedOut }
+
+    fn wait(child: &mut Child, stop: &AtomicBool, seconds: u64) -> io::Result<Wait> {
         let deadline = Instant::now() + Duration::from_secs(seconds);
         loop {
             if let Some(status) = child.try_wait()? {
-                return Ok(Some(status));
+                return Ok(Wait::Exited(status));
             }
-            if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
-                return Ok(None);
-            }
+            if stop.load(Ordering::Acquire) { return Ok(Wait::Cancelled); }
+            if Instant::now() >= deadline { return Ok(Wait::TimedOut); }
             thread::sleep(Duration::from_millis(25));
         }
     }

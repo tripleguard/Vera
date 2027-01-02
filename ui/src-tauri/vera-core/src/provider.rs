@@ -618,6 +618,8 @@ pub(crate) enum StreamError {
     ContextLimit,
     ModelUnavailable,
     InvalidFrame,
+    /// A completed call envelope whose arguments cannot be dispatched. No tool ran.
+    ToolArguments,
     Incomplete,
     TooLarge,
     UnsupportedTool,
@@ -644,6 +646,7 @@ impl StreamError {
                 "Сервер не сообщил идентификатор модели.",
             ),
             Self::InvalidFrame => ("invalid_frame", "Некорректный ответ модели"),
+            Self::ToolArguments => ("invalid_tool_arguments", "Некорректный ответ модели: аргументы вызова не являются JSON-объектом. Пакет не выполнен."),
             Self::Incomplete => (
                 "incomplete_stream",
                 "Модель закрыла поток без завершения ответа",
@@ -1047,15 +1050,17 @@ impl Sse {
         for (index, call) in self.calls.iter().enumerate() {
             if !valid_protocol_id(&call.id)
                 || !valid_protocol_id(&call.function.name)
-                // Validate every complete argument envelope before *any* call
-                // reaches authorization/dispatch, including a small batch.
-                || !serde_json::from_str::<Value>(&call.function.arguments).is_ok_and(|v|v.is_object())
                 || self.calls[..index]
                     .iter()
                     .any(|previous| previous.id == call.id)
             {
                 return Err(StreamError::InvalidFrame);
             }
+        }
+        // Never repair truncated transport, duplicate IDs, or invalid envelopes as
+        // model input. A complete function proposal with bad JSON is distinguishable.
+        if self.calls.iter().any(|c| !serde_json::from_str::<Value>(&c.function.arguments).is_ok_and(|v| v.is_object())) {
+            return Err(if self.expects_calls { StreamError::ToolArguments } else { StreamError::InvalidFrame });
         }
         if self.calls.len() > MAX_CALLS
             && !self.calls.iter().all(ToolCall::large_batch_read)
@@ -1424,7 +1429,7 @@ mod tests {
                 {"index":1,"id":"bad","function":{"name":"shell","arguments":malformed}}
             ]},"finish_reason":"tool_calls"}]})).unwrap();
             assert!(s.push(b"data: [DONE]\n\n",&mut |_|Ok(())).unwrap());
-            assert_eq!(s.finish(true),Err(StreamError::InvalidFrame),"{malformed}");
+            assert_eq!(s.finish(true),Err(StreamError::ToolArguments),"{malformed}");
         }
     }
 

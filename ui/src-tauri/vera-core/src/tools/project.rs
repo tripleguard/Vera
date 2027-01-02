@@ -687,6 +687,36 @@ fn edited_file_bytes_and_conflicts_are_verified() {
     assert_eq!(write("old","a\r\nb\r\nnew\r\n").error_code,Some("project_conflict"));
     assert_eq!(std::fs::read(&file).unwrap(),source.as_bytes());
 }
+#[cfg(windows)]
+#[test]
+fn rejected_edits_do_not_create_folders_or_leak_other_matches() {
+    use serde_json::json;
+    use std::os::windows::fs::OpenOptionsExt;
+    let tmp=tempfile::tempdir().unwrap();
+    let root=tmp.path();
+    let stop=AtomicBool::new(false);
+    let rel="new/nested/f.txt";
+    let run=|args| change(root,args,false,&stop);
+    let spec=crate::requirements::Format::file("Создай файл. Формат файла: Z|{id}").unwrap();
+    let invalid=record_change(root,json!({"path":rel,"content":"Z|1\nwrong"}),false,false,Some(&spec),&stop,|_,_,_|panic!("rejected write recorded"));
+    assert_eq!(invalid.error_code,Some("output_format"));
+    assert_eq!(run(json!({"path":rel,"content":"\0"})).error_code,Some("file_limit"));
+    assert_eq!(run(json!({"path":rel,"old":"a","content":"b"})).error_code,Some("file_missing"));
+    assert_eq!(run(json!({"path":"../private.txt","content":"b"})).error_code,Some("project_scope"));
+    assert!(!root.join("new").exists());
+    let p=root.join("kept.txt");
+    let bytes=b"private-marker A\r\nprivate-marker A\r\n";
+    fs::write(&p,bytes).unwrap();
+    let edit=|| run(json!({"path":"kept.txt","old":"A","content":"B"}));
+    let ambiguous=edit();
+    assert_eq!(ambiguous.error_code, Some("project_ambiguous"));
+    assert!(!ambiguous.message.contains("private-marker") && !ambiguous.message.contains("all=true"));
+    let lock=fs::OpenOptions::new().read(true).share_mode(0).open(&p).unwrap();
+    assert_eq!(edit().error_code, Some("file_locked"));
+    drop(lock);
+    assert_eq!(fs::read(&p).unwrap(),bytes);
+}
+
 pub(crate) fn record_change(
     root: &Path,
     args: serde_json::Value,
@@ -696,18 +726,20 @@ pub(crate) fn record_change(
     stop: &AtomicBool,
     record: impl FnOnce(&str, Option<String>, String),
 ) -> ToolResult {
-    let invalid = || {
-        ToolResult::error(
-            "project_input",
-            "Нужен относительный путь в проекте без .. и скрытых папок.",
-        )
-    };
+    if stop.load(Ordering::Acquire) {
+        return ToolResult::error("cancelled", "Отменено.");
+    }
+    let invalid = || ToolResult::error("invalid_arguments", if dir {
+        "Для создания папки нужен только path."
+    } else {
+        "Для project_write нужны path и content; для замены укажи уникальный old."
+    });
     if dir && !args.as_object().is_some_and(|o| o.len() == 1) {
         return invalid();
     }
     let Ok(Change {
         path: rel,
-        content,
+        mut content,
         old,
         all,
     }) = serde_json::from_value(if dir {
@@ -719,10 +751,18 @@ pub(crate) fn record_change(
         return invalid();
     };
     let Some(dest) = path(root, &rel) else {
-        return invalid();
+        return ToolResult::error("project_scope", "Путь не разрешён в этом проекте.");
     };
-    let Ok(mut pins) = local_path::pin_directory_tree(root) else {
-        return invalid();
+    let size_error = || ToolResult::error("file_limit", "Нужен текст без NUL объёмом до 256 КиБ.");
+    if content.len() > 262144 || content.contains('\0') { return size_error(); }
+    let bad_format = || ToolResult::error("output_format", "Файл не записан. Содержимое не соответствует заданному формату.");
+    if !dir && old.is_empty() && format.is_some_and(|spec| !spec.prepare_file(&mut content, true)) { return bad_format(); }
+    if content.len() > 262144 { return size_error(); }
+    let mut created_directory = false;
+    let result = (|| {
+    let mut pins = match local_path::pin_directory_tree(root) {
+        Ok(pins) => pins,
+        Err(e) => return local_path::open_error(&e, "project_root_missing", "Рабочая папка недоступна."),
     };
     let target = if dir {
         dest.as_path()
@@ -730,7 +770,6 @@ pub(crate) fn record_change(
         dest.parent().unwrap()
     };
     let mut parent = root.to_owned();
-    let mut created_directory = false;
     let Ok(parts) = target.strip_prefix(root) else {
         return invalid();
     };
@@ -739,14 +778,21 @@ pub(crate) fn record_change(
             return ToolResult::error("cancelled", "Отменено.");
         }
         parent.push(part);
-        if !parent.exists() {
-            if fs::create_dir(&parent).is_err() { return invalid(); }
-            created_directory=true;
+        match local_path::pin_directory(&parent) {
+            Ok(handle) => pins.push(handle),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && (dir || old.is_empty()) => {
+                match fs::create_dir(&parent) {
+                    Ok(()) => created_directory = true,
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+                    Err(e) => return local_path::open_error(&e, "project_root_missing", "Рабочая папка недоступна."),
+                }
+                match local_path::pin_directory(&parent) {
+                    Ok(handle) => pins.push(handle),
+                    Err(e) => return local_path::open_error(&e, "project_root_missing", "Рабочая папка недоступна."),
+                }
+            }
+            Err(e) => return local_path::open_error(&e, "file_missing", "Файл не найден. Проверь относительный путь."),
         }
-        let Ok(handle) = local_path::pin_directory(&parent) else {
-            return invalid();
-        };
-        pins.push(handle);
     }
     if dir {
         let mut result=ToolResult::ok(format!("Папка {rel} готова."));
@@ -756,17 +802,19 @@ pub(crate) fn record_change(
     let conflict = || {
         ToolResult::error(
             "project_conflict",
-            "Файл изменился или фрагмент не уникален. Прочитай файл и укажи точный old.",
+            "Фрагмент old не совпадает с текущей версией. Прочитай этот же файл и укажи точный old.",
         )
     };
-    let read = || -> Option<String> {
+    let read = || -> Result<String, ToolResult> {
         let mut s = String::new();
-        local_path::pin_file(dest.to_str()?)
-            .ok()?
-            .take(262145)
-            .read_to_string(&mut s)
-            .ok()?;
-        (s.len() <= 262144 && !s.contains('\0')).then_some(s)
+        let f = local_path::pin_file(dest.to_str().ok_or_else(invalid)?)
+            .map_err(|e| local_path::open_error(&e, "file_missing", "Файл не найден. Проверь относительный путь."))?;
+        f.take(262145).read_to_string(&mut s).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::InvalidData { ToolResult::error("invalid_text", "Для правки нужен файл UTF-8.") }
+            else { local_path::open_error(&e, "file_missing", "Файл не найден.") }
+        })?;
+        if s.len() > 262144 || s.contains('\0') { return Err(size_error()); }
+        Ok(s)
     };
     let existing = if old.is_empty() {
         if dest.exists() {
@@ -777,7 +825,7 @@ pub(crate) fn record_change(
         }
         None
     } else {
-        read()
+        match read() { Ok(s) => Some(s), Err(e) => return e }
     };
     let mut data = if let Some(s) = &existing {
         let crlf = s.contains("\r\n") && !s.as_bytes().iter().enumerate().any(|(i,b)| *b==b'\n' && (i==0 || s.as_bytes()[i-1]!=b'\r'));
@@ -794,15 +842,7 @@ pub(crate) fn record_change(
             return conflict();
         }
         if count > 1 && !all {
-            let samples = s
-                .lines()
-                .enumerate()
-                .filter(|(_, l)| l.contains(&old))
-                .take(4)
-                .map(|(i, l)| format!("{} | {}", i + 1, l.chars().take(128).collect::<String>()))
-                .collect::<Vec<_>>()
-                .join("\n");
-            return ToolResult::error("project_ambiguous",format!("В {rel} найдено {count} совпадений. Вызови project_write с уникальным old из этих строк или all=true для замены всех совпадений.\n{samples}"));
+            return ToolResult::error("project_ambiguous", format!("Фрагмент old найден {count} раз. Прочитай тот же файл и выбери уникальный old; если место неясно, уточни у пользователя."));
         }
         let replacement = normalize(&content);
         let new = if count == 1 && (repair || replacement.contains('\n') && !old.contains('\n')) {
@@ -817,16 +857,14 @@ pub(crate) fn record_change(
             replacement.as_str()
         };
         if s.len() - count * old.len() + count.saturating_mul(new.len()) > 262144 {
-            return invalid();
+            return size_error();
         }
         s.replace(&old, new)
-    } else if !old.is_empty() {
-        return conflict();
     } else {
         content
     };
     if data.len() > 262144 || data.contains('\0') {
-        return invalid();
+        return size_error();
     }
     let failed = || {
         ToolResult::error(
@@ -834,8 +872,8 @@ pub(crate) fn record_change(
             "Не удалось записать файл. Проверьте права доступа.",
         )
     };
-    if format.is_some_and(|spec| !spec.prepare_file(&mut data, existing.is_none())) {
-        return ToolResult::error("output_format", "Файл не записан. Содержимое не соответствует заданному формату.");
+    if existing.is_some() && format.is_some_and(|spec| !spec.prepare_file(&mut data, false)) {
+        return bad_format();
     }
     let Ok(mut temp) = tempfile::NamedTempFile::new_in(target) else {
         return failed();
@@ -847,8 +885,10 @@ pub(crate) fn record_change(
         return ToolResult::error("cancelled", "Отменено.");
     }
     let publish = if existing.is_some() {
-        if read() != existing {
-            return conflict();
+        match read() {
+            Ok(s) if Some(&s) == existing.as_ref() => (),
+            Ok(_) => return conflict(),
+            Err(e) => return e,
         }
         temp.persist(&dest)
     } else {
@@ -857,10 +897,10 @@ pub(crate) fn record_change(
     if publish.is_err() {
         return failed();
     }
-    if read().as_ref() != Some(&data) {
-        return ToolResult::error(
+    if read().ok().as_ref() != Some(&data) {
+        return ToolResult::partial(
             "project_uncertain",
-            "Запись выполнена, проверка не прошла. Проверьте файл вручную.",
+            "Запись выполнена, проверка не прошла. Не повторяй запись; проверь файл.".into(),
         );
     }
     let size = data.len();
@@ -869,5 +909,12 @@ pub(crate) fn record_change(
     let mut result=ToolResult::ok(format!("Записан и проверен {rel}, {size} байт."));
     result.project_changed=changed;
     result.reference=Some(rel.to_string());
+    result
+    })();
+    if created_directory && result.outcome != "ok" && result.error_code != Some("project_uncertain") {
+        let mut partial = ToolResult::partial("project_partial", "Созданы промежуточные папки, но операция не завершена. Проверь состояние; не повторяй запись.".into());
+        partial.project_changed = true;
+        return partial;
+    }
     result
 }

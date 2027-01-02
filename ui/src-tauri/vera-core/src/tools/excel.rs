@@ -63,15 +63,17 @@ fn error(code:&'static str,lang:Language)->ToolResult{
  let (ru,en)=match code{
  "name"=>("Укажите имя одного файла .xlsx в выбранной рабочей папке.","Name one .xlsx file in the selected workspace."),
  "missing"=>("Книга не найдена в выбранной папке.","Workbook not found in the selected workspace."),
+ "file_locked"=>("Книга занята другим приложением.","The workbook is locked by another application."),
+ "access_denied"=>("Доступ к книге запрещён.","Workbook access is denied."),
  "exists"=>("Файл с таким именем уже существует. Выберите другое имя.","A file with that name already exists. Choose another filename."),
  CONFLICT=>("Книга изменилась или занята. Не стала перезаписывать файл.","Workbook changed or is in use. No changes were saved."),
  COMPLEX=>("Для этой структуры книги безопасная правка не поддерживается. Оригинал не изменён.","This workbook structure cannot be edited safely. The original is unchanged."),
  LIMIT=>("Превышен лимит размера книги или пакета изменений.","Workbook or change set exceeds the supported size limit."),
- "missing_sheet"=>("Такого листа нет. Для нового листа явно укажите, что его нужно создать. Ничего не записано.","Worksheet not found. Specify that a new sheet should be created. No changes were saved."),
- "existing_sheet"=>("Лист уже существует. Для него нужна правка, а не повторное создание. Ничего не записано.","The worksheet already exists. Edit it rather than creating it again. No changes were saved."),
+ "missing_sheet"=>("Лист не найден. Проверьте changes[].sheet; add_sheet:true только если запрошен новый лист. Ничего не записано.","Worksheet not found. Check changes[].sheet; use add_sheet:true only if a new sheet was requested. No changes were saved."),
+ "existing_sheet"=>("Лист уже существует. Для правки существующего листа не указывайте add_sheet:true. Ничего не записано.","Worksheet already exists. Omit add_sheet:true to edit an existing sheet. No changes were saved."),
  "shape"=>("Размер указанного диапазона не совпал с прямоугольной таблицей значений. Ничего не записано.","The range must match the rectangular grid of values. No changes were saved."),
  "overlap"=>("Пересекающиеся правки задают одну ячейку дважды. Ничего не записано.","Overlapping edits assign the same cell twice. No changes were saved."),
- RANGE=>("Проверьте лист, диапазон ячеек и формулы. Ничего не записано.","Check worksheet names, cell ranges and formulas. No changes were saved."),
+ RANGE=>("Проверьте changes[].sheet, адрес start и формулы в values. Ничего не записано.","Check changes[].sheet, the start address, and formulas in values. No changes were saved."),
  INVALID=>("Некорректная или неподдерживаемая книга XLSX.","Invalid or unsupported XLSX workbook."),
  IO=>("Не удалось безопасно прочитать или сохранить книгу.","Could not safely read or save the workbook."),
  "cancelled"=>("Операция отменена.","Operation cancelled."),
@@ -81,7 +83,9 @@ fn error(code:&'static str,lang:Language)->ToolResult{
 fn name(s:&str)->Res<&str>{if crate::windows_name::valid_component(s)&&s.len()<200&&s.to_ascii_lowercase().ends_with(".xlsx"){Ok(s)}else{Err("name")}}
 fn open(root:&Path,n:&str)->Res<ZipArchive<File>>{
  let path=root.join(name(n)?);let raw=local_path::local_path(path.to_str().ok_or("name")?).ok_or("name")?;
- let file=local_path::open_local(&raw,true).map_err(|e|if e.kind()==std::io::ErrorKind::NotFound{"missing"}else{IO})?;
+ let file=local_path::open_local(&raw,true).map_err(|e|match local_path::open_error_code(&e,"missing") {
+    code @ ("missing" | "file_locked" | "access_denied")=>code, _=>IO
+ })?;
  book::open(file)
 }
 // Retry only validation failures that provably preceded persistence, and only
@@ -111,12 +115,12 @@ pub(crate) fn retryable(req: &Intent, args: &Value, text: &str, result: &ToolRes
 pub(crate) fn snapshot(root:&Path,intent:&Intent,lang:Language)->Result<Snapshot,ToolResult>{
  (||{if intent.mode=="create"{if let Some(n)=&intent.named{name(n)?;}return Ok(Snapshot{hint:String::new(),version:None})}
  let n=intent.named.as_deref().ok_or("name")?;let mut zip=open(root,n)?;let b=book::Book::load(&mut zip)?;
- Ok(Snapshot{hint:b.names().join(", "),version:Some(book::version(&mut zip)?)})
+ Ok(Snapshot{hint:b.names().join(", "),version:if intent.mode=="inspect"{None}else{Some(book::version(&mut zip)?)}})
  })().map_err(|e|error(e,lang))
 }
 pub(crate) fn execute(root:&Path,request:&Intent,version:Option<&Version>,args:Value,lang:Language,stop:&AtomicBool)->ToolResult{
  static WRITER:std::sync::Mutex<()>=std::sync::Mutex::new(());
- let result=(||{let _worker=WRITER.try_lock().map_err(|_|CONFLICT)?;let a:Args=serde_json::from_value(args).map_err(|_|ARG)?;
+ let result=(||{if stop.load(Ordering::Acquire){return Err("cancelled")} let _worker=if request.mode=="inspect"{None}else{Some(WRITER.try_lock().map_err(|_|CONFLICT)?)};let a:Args=serde_json::from_value(args).map_err(|_|ARG)?;
  #[cfg(feature="web-fixtures")]
  if std::env::var_os("VERA_EXCEL_QA_LAYOUT").is_some(){
    let layout=a.changes.iter().take(12).map(|c| {
@@ -127,7 +131,12 @@ pub(crate) fn execute(root:&Path,request:&Intent,version:Option<&Version>,args:V
  }
  let n=name(&a.path)?;if a.mode!=request.mode||request.named.as_ref().is_some_and(|v|!local_path::same_path(v,n)) {return Err(ARG)}
  let dir=local_path::pin_directory_tree(root).map_err(|_|IO)?;let path=root.join(n);if local_path::local_path(path.to_str().ok_or("name")?).is_none(){return Err("name")}
- if a.mode=="inspect"{let s=snapshot(root,request,lang).map_err(|_|INVALID)?;return Ok(ToolResult::ok(format!("{}: {}",lang.pick("Листы","Worksheets"),s.hint)))}
+ if a.mode=="inspect"{
+    if !a.changes.is_empty(){return Err(ARG)}
+    let mut zip=open(root,n)?;
+    let names=book::Book::load(&mut zip)?.names().join(", ");
+    return Ok(ToolResult::ok(format!("{}: {}",lang.pick("Листы","Worksheets"),names)))
+ }
  if a.changes.is_empty()||a.changes.len()>64{return Err(ARG)}
  let mut cell_count=0;for c in &a.changes{xml::sheet_name(&c.sheet)?;if c.values.len()>2048{return Err(LIMIT)} let w=c.values.first().map_or(0,Vec::len);if (w==0 && !(c.values.is_empty()&&(a.mode=="create"||c.add_sheet)))||w>256||c.values.iter().any(|r|r.len()!=w){return Err("shape")}cell_count+=w*c.values.len();if cell_count>4096{return Err(LIMIT)}for v in c.values.iter().flatten(){xml::cell_body(v)?;} }
  let create=a.mode=="create";if create&&path.try_exists().map_err(|_|IO)?{return Err("exists")}

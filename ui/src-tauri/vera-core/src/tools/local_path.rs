@@ -24,10 +24,9 @@ pub(super) fn path_token(token: &str) -> bool {
 
 fn literals(mut text: &str) -> Vec<&str> {
     let mut entries = Vec::new();
-    while let Some((at, quote)) = text.char_indices().find(|&(_, ch)| end_quote(ch).is_some()) {
+    while let Some((at, quote, close)) = text.char_indices().find_map(|(at,ch)| path_quote_at(text, at, ch).map(|end|(at,ch,end))) {
         entries.extend(text[..at].split_whitespace().map(trim_token));
         text = &text[at + quote.len_utf8()..];
-        let close = end_quote(quote).unwrap();
         let Some(end) = text.find(close) else {
             return entries;
         };
@@ -48,9 +47,22 @@ pub(crate) fn end_quote(ch: char) -> Option<char> {
     }
 }
 
+// An angle pair is a delimiter only when the entire standalone token encloses
+// a valid absolute local path. Never treat HTML or arbitrary <prose> as a path.
+pub(crate) fn path_quote_at(text: &str, at: usize, ch: char) -> Option<char> {
+    if ch != '<' { return end_quote(ch); }
+    if at > 0 && !text[..at].chars().next_back()?.is_whitespace() { return None; }
+    let rest = &text[at + 1..];
+    if !drive_root(rest) { return None; }
+    let bounded = &rest[..rest.floor_char_boundary((MAX_PATH + 1).min(rest.len()))];
+    let end = bounded.find('>')?;
+    if rest[end+1..].chars().next().is_some_and(|c| !c.is_whitespace() && !".,;!?)]}".contains(c)) { return None; }
+    local_path(&rest[..end]).map(|_| '>')
+}
+
 pub(crate) fn quoted_literal(text: &str) -> Option<(&str, &str)> {
     let opening = text.chars().next()?;
-    let closing = end_quote(opening)?;
+    let closing = path_quote_at(text, 0, opening)?;
     let text = &text[opening.len_utf8()..];
     let end = text.find(closing)?;
     Some((&text[..end], &text[end + closing.len_utf8()..]))
@@ -81,11 +93,60 @@ pub(crate) fn local_path(text: &str) -> Option<String> {
     Some(normalized)
 }
 
+// Decode only presentation differences in a model-supplied argument. Never use
+// this as authority: match the result to the original user/offer literal first.
+pub(crate) fn argument_path(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.len() > MAX_PATH * 2 + 8 { return None; }
+    let raw = match raw.chars().next().and_then(|ch| path_quote_at(raw, 0, ch)) {
+        Some(_) => {
+            let (literal, tail) = quoted_literal(raw)?;
+            if !tail.is_empty() { return None; }
+            literal
+        }
+        None => raw,
+    };
+    if !drive_root(raw) { return None; }
+    let mut path = String::with_capacity(raw.len().min(MAX_PATH + 1));
+    for ch in raw.chars() {
+        if matches!(ch, '/' | '\\') {
+            if !path.ends_with('\\') { path.push('\\'); }
+        } else {
+            path.push(ch);
+        }
+    }
+    local_path(&path)
+}
+
+// Only a genuine missing file can justify a scoped directory listing. Sharing
+// violations, policy/permission errors and other I/O failures are not misses.
+pub(super) fn open_error_code(err: &io::Error, missing: &'static str) -> &'static str {
+    #[cfg(windows)]
+    if matches!(err.raw_os_error(), Some(32 | 33)) { return "file_locked"; }
+    match err.kind() {
+        io::ErrorKind::NotFound => missing,
+        io::ErrorKind::NotADirectory => "not_a_directory",
+        io::ErrorKind::PermissionDenied => "access_denied",
+        _ => "file_io",
+    }
+}
+
+pub(super) fn open_error(err: &io::Error, missing: &'static str, hint: &str) -> ToolResult {
+    let code = open_error_code(err, missing);
+    ToolResult::error(code, match code {
+        "file_locked" => "Файл занят другим приложением.",
+        "not_a_directory" => "Один из компонентов пути не является папкой.",
+        "access_denied" => "Доступ запрещён; не пытайся обойти ограничение.",
+        "file_io" => "Не удалось безопасно открыть файл или папку.",
+        _ => hint,
+    })
+}
+
 pub(super) fn execute(raw: &str, user_text: &str, read: bool) -> ToolResult {
-    let Some(requested) = local_path(raw.trim()) else {
+    let Some(requested) = argument_path(raw) else {
         return ToolResult::error(
             "invalid_path",
-            "Укажите полный локальный путь к файлу или папке.",
+            "Аргумент path должен содержать полный путь из списка текущего запроса.",
         );
     };
     let Some(path) = literals(user_text)
@@ -95,7 +156,7 @@ pub(super) fn execute(raw: &str, user_text: &str, read: bool) -> ToolResult {
     else {
         return ToolResult::error(
             "path_not_requested",
-            "Укажите точный путь к этому объекту в запросе.",
+            "Этот путь не запрашивался. Не обращайся к нему: path может содержать только путь из запроса.",
         );
     };
     if read
@@ -123,20 +184,12 @@ pub(super) fn execute(raw: &str, user_text: &str, read: bool) -> ToolResult {
             Ok(metadata) if metadata.is_dir() => ToolResult::ok(format!("Папка найдена: {path}")),
             _ => ToolResult::error("invalid_path", "Поддерживаются обычные файлы и папки."),
         },
-        Err(error) if error.kind() == io::ErrorKind::NotFound => ToolResult::error(
-            "not_found",
-            format!("По указанному пути ничего не найдено: {path}"),
-        ),
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => ToolResult::error(
-            "access_denied",
-            "Путь недоступен. Сетевые диски, ссылки и точки перенаправления закрыты.",
-        ),
-        Err(_) => ToolResult::error("file_io", "Не удалось открыть объект по указанному пути."),
+        Err(err) => open_error(&err, "not_found", "По указанному пути ничего не найдено. Проверьте адрес."),
     }
 }
 
 #[cfg(windows)]
-pub(super) fn same_path(left: &str, right: &str) -> bool {
+pub(crate) fn same_path(left: &str, right: &str) -> bool {
     use windows_sys::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
     if left == right {
         return true;
@@ -155,7 +208,7 @@ pub(super) fn same_path(left: &str, right: &str) -> bool {
 }
 
 #[cfg(not(windows))]
-pub(super) fn same_path(left: &str, right: &str) -> bool {
+pub(crate) fn same_path(left: &str, right: &str) -> bool {
     left == right
 }
 
@@ -394,6 +447,31 @@ pub(super) fn decode_1251(_: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn angle_quoted_user_address_is_one_path_not_markup_or_nested_prose() {
+        assert_eq!(explicit_paths(r"Read <D:\notes\shift card.txt>, please.", 2), [r"D:\notes\shift card.txt"]);
+        assert!(explicit_paths(r"Read <span>D:\notes\shift card.txt</span>.", 2).is_empty());
+        assert!(explicit_paths(r"Read https://example.test/<D:/notes/data.txt>", 2).is_empty());
+        assert!(explicit_paths(r"Read <D:\notes\..\other.txt>.", 2).is_empty());
+        assert!(explicit_paths(r#""example: <D:\notes\shift card.txt>""#, 2).is_empty());
+        assert!(explicit_paths(r"Read <D:\notes\shift card.txt", 2).is_empty());
+        assert!(explicit_paths(r"Read <D:\notes\shift card.txt>suffix", 2).is_empty());
+    }
+
+    #[test]
+    fn argument_spellings_require_the_same_authorized_drive_path() {
+        for raw in [r#" "D:\\Project\\data one.txt" "#, "«D:/Project/data one.txt»", r"D:\Project\data one.txt"] {
+            assert_eq!(argument_path(raw).as_deref(), Some(r"D:\Project\data one.txt"));
+        }
+        for raw in [r"data.txt", r"D:data.txt", r"\\server\share\a.txt", r"\\?\D:\a.txt", r"D:\p\..\a.txt", r"D:\p\NUL.txt", r"D:\p\a:stream", r#""D:\a.txt" "D:\b.txt""#] {
+            assert!(argument_path(raw).is_none());
+        }
+        let location = r#"read "D:\Project\grant.txt""#;
+        for raw in [r"D:\other\grant.txt", r#""D:\\Project\\other.txt""#] {
+            assert_eq!(execute(raw, location, true).error_code, Some("path_not_requested"));
+        }
+    }
 
     #[test]
     fn quoted_literals_and_unsafe_paths() {

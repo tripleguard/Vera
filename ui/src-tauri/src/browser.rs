@@ -547,7 +547,7 @@ async fn page(
     let window_visible = app.get_window(CHAT).is_some_and(|window| {
         window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(true)
     });
-    let (view, cached, document, probe) = {
+    let (view, cached, document, location, probe) = {
         let state = browser.state.lock().unwrap();
         let Ok(tab) = state.tab(tab_id, session) else {
             return Ok(json!({"code": "unavailable"}));
@@ -561,7 +561,7 @@ async fn page(
             return Ok(json!({"code": "load_failed"}));
         }
         if workflow && input["document"].as_u64().is_some_and(|current| current != tab.info.document) {
-            return Ok(json!({"code":"stale_element"}));
+            return Ok(json!({"code":"stale_document"}));
         }
         if workflow && !Url::parse(&tab.info.url).ok().is_some_and(|url| workflow_url(&url)) {
             return Ok(json!({"code":"needs_user"}));
@@ -573,7 +573,7 @@ async fn page(
         let probe = tab.preview && tab.world.is_none() && vera_core::preview_allowed(&tab.info.url);
         #[cfg(not(feature = "rust-chat"))]
         let probe = false;
-        (tab.view.clone(), tab.world, tab.info.document, probe)
+        (tab.view.clone(), tab.world, tab.info.document, workflow.then(||tab.info.url.clone()), probe)
     };
     let observe = input["op"] == "observe";
     let context = if let Some(context) = cached {
@@ -621,10 +621,16 @@ async fn page(
     if probe && observe {
         input["probe"] = json!(true);
     }
+    if workflow {
+        // Pin both the actual native document epoch and URL before the isolated
+        // script runs, including the first observation without an input epoch.
+        input["document"] = json!(document);
+        input["location"] = json!(location);
+    }
     let expression = format!(
         "({PAGE_SCRIPT})({input}, {}, {})",
         permit.deadline,
-        rand::random::<u32>()
+        rand::random::<u64>() & ((1u64 << 48) - 1)
     );
     let reply = cdp(
         &view,
@@ -632,6 +638,10 @@ async fn page(
         json!({"contextId": context, "expression": expression, "returnByValue": true, "awaitPromise":probe}),
     )
     .await?;
+    let mut result = reply
+        .pointer("/result/value")
+        .cloned()
+        .ok_or("Снимок страницы недоступен")?;
     if probe || workflow {
         let state = browser.state.lock().unwrap();
         let tab = state.tab(tab_id, session)?;
@@ -642,24 +652,27 @@ async fn page(
         {
             return Ok(json!({"code":"stale_element"}));
         }
+        if workflow && location.as_deref() != Some(tab.info.url.as_str()) { return Ok(json!({"code":"stale_document"})); }
+        if workflow && result["code"] == "ok" {
+            // The isolated world captured location.href with the actual DOM
+            // evidence. A native same-document event may still be in flight.
+            if result["url"].as_str() != Some(tab.info.url.as_str()) { return Ok(json!({"code":"stale_document"})); }
+            result["document"] = json!(document);
+        }
     }
-    let mut result = reply
-        .pointer("/result/value")
-        .cloned()
-        .ok_or("Снимок страницы недоступен")?;
     if let Some(url) = result["navigate"].as_str() {
         let url = address(url, fixture_port())?;
         if workflow && !workflow_url(&url) { return Ok(json!({"code":"needs_user"})); }
         let state = browser.state.lock().unwrap();
         let tab = state.tab(tab_id, session)?;
-        if !tab.visible || !browser.permits(app, permit) || tab.info.document != document {
+        if !tab.visible || !browser.permits(app, permit) || tab.info.document != document
+            || workflow && location.as_deref() != Some(tab.info.url.as_str()) {
             return Ok(json!({"code":"stale_element"}));
         }
         drop(state);
         view.navigate(url).map_err(err)?;
         return Ok(json!({"code":"navigated"}));
     }
-    if workflow && result["code"] == "ok" { result["document"] = json!(document); }
     Ok(result)
 }
 

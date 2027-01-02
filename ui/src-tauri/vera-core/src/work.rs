@@ -2,6 +2,7 @@
 use crate::{plan::research, tools::shell, ModelSettings, Role, ToolGroup, ToolResult};
 use std::time::{Duration, Instant};
 mod loop_guard;
+pub(crate) mod recovery;
 pub(crate) use loop_guard::{LoopGuard, Progress};
 
 // Task-local provenance only. Source bodies stay in their original tool groups.
@@ -118,13 +119,13 @@ impl Budget {
         text
     }
 
-    pub fn stop_notice(&self) -> &'static str {
+    pub fn stop_notice(&self,lang:crate::Language) -> &'static str {
         if self.stalls >= 3 {
-            "Остановилась после трёх ошибок подряд."
+            lang.pick("Остановилась после трёх ошибок подряд.","Stopped after three consecutive tool errors.")
         } else if self.expired() {
-            "Время на выполнение действий закончилось."
+            lang.pick("Время на выполнение действий закончилось.","The task ran out of time.")
         } else {
-            "Достигнут предел действий для этой задачи."
+            lang.pick("Достигнут предел действий для этой задачи.","The task reached its action limit.")
         }
     }
 
@@ -289,31 +290,6 @@ pub(crate) fn repeatable_read(tool: crate::Tool, args: &serde_json::Value) -> bo
         Context | ReadDocument | ReadText | FindPath | BrowserRead => true,
         _ => false,
     }
-}
-
-pub fn recoverable(result: &ToolResult, coding: bool) -> bool {
-    retryable(result)
-        || coding
-            && matches!(
-                result.error_code,
-                Some(
-                    "shell_failed" | "bash_failed"
-                        | "powershell_failed"
-                        | "project_input"
-                        | "project_ambiguous"
-                        | "project_conflict"
-                        | "preview_resource"
-                        | "preview_failed"
-                        | "preview_empty"
-                        | "browser_load_failed"
-                )
-            )
-}
-fn retryable(result: &ToolResult) -> bool {
-    matches!(
-        result.error_code,
-        Some("file_missing" | "invalid_command" | "file_limit" | "repeated_call" | "no_match")
-    )
 }
 
 #[cfg(test)]
@@ -518,10 +494,5 @@ mod tests {
         assert!(b.finish(6));
         b.start -= Duration::from_secs(1801);
         assert!(b.expired());
-        assert!(!retryable(&ToolResult::error("denied", "x")));
-        assert!(!retryable(&ToolResult::partial(
-            "runner_unknown",
-            "x".into()
-        )));
     }
 }

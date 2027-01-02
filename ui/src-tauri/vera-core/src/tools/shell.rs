@@ -142,6 +142,12 @@ pub(crate) fn description(exec:bool)->String{
 pub(crate) fn workflow(en:bool)->&'static str{platform::workflow(en)}
 pub(crate) fn navigation_hint()->&'static str{platform::NAVIGATION_HINT}
 fn invalid()->ToolResult{ToolResult::error("invalid_command",format!("Допустима одна команда чтения внутри проекта. {} {}",description(false),navigation_hint()))}
+#[cfg(windows)]
+fn scope_error() -> ToolResult { ToolResult::error("project_scope", "Путь не разрешён в выбранной рабочей папке.") }
+#[cfg(windows)]
+fn directory_error(e: &std::io::Error) -> ToolResult {
+    local_path::open_error(e, "directory_missing", "Папка не найдена. Проверь относительный путь.")
+}
 fn resolve(root:&Path,rel:&str)->Option<PathBuf>{
     let normalized=rel.replace('\\',"/");
     let rel=normalized.strip_prefix("./").unwrap_or(&normalized);
@@ -166,9 +172,10 @@ fn search(base: &Path, term: &str, case_sensitive: bool, stop: &AtomicBool) -> T
     let mut output = String::new();
     let mut skipped = false;
     'walk: while let Some((dir, depth)) = stack.pop() {
-        let Ok(_pins) = local_path::pin_directory_tree(&dir) else {
-            skipped = true;
-            continue;
+        let _pins = match local_path::pin_directory_tree(&dir) {
+            Ok(pins) => pins,
+            Err(e) if depth == 0 => return directory_error(&e),
+            Err(_) => { skipped = true; continue; }
         };
         let Ok(entries) = std::fs::read_dir(&dir) else {
             skipped = true;
@@ -258,8 +265,8 @@ fn search(base: &Path, term: &str, case_sensitive: bool, stop: &AtomicBool) -> T
 #[cfg(windows)]
 fn list(base:&Path,recursive:bool,stop:&AtomicBool)->ToolResult{
     fn entries(dir:&Path,stop:&AtomicBool)->Result<(Vec<(String,bool)>,bool),ToolResult>{
-        let Ok(_pins)=local_path::pin_directory_tree(dir)else{return Err(invalid())};
-        let Ok(entries)=std::fs::read_dir(dir)else{return Err(invalid())};
+        let _pins=local_path::pin_directory_tree(dir).map_err(|e|directory_error(&e))?;
+        let entries=std::fs::read_dir(dir).map_err(|e|directory_error(&e))?;
         let mut out=Vec::new();let mut partial=false;
         for (i,entry) in entries.enumerate(){
             if stop.load(Ordering::Acquire){return Err(ToolResult::error("cancelled","Отменено."))}
@@ -328,8 +335,8 @@ fn matches_filter(pattern:&str,name:&str)->bool{
 #[cfg(windows)]
 fn filtered_list(base:&Path,pattern:&str,files_only:bool,modified:bool,stop:&AtomicBool)->ToolResult{
     if !valid_filter(pattern){return invalid()}
-    let Ok(_pins)=local_path::pin_directory_tree(base)else{return invalid()};
-    let Ok(entries)=std::fs::read_dir(base)else{return invalid()};
+    let _pins=match local_path::pin_directory_tree(base){Ok(p)=>p,Err(e)=>return directory_error(&e)};
+    let entries=match std::fs::read_dir(base){Ok(it)=>it,Err(e)=>return directory_error(&e)};
     let mut rows=Vec::new();let mut partial=false;
     for (i,entry) in entries.enumerate(){
         if stop.load(Ordering::Acquire){return ToolResult::error("cancelled","Отменено.")}
@@ -362,11 +369,16 @@ fn filtered_list(base:&Path,pattern:&str,files_only:bool,modified:bool,stop:&Ato
 #[cfg(windows)]
 fn file(base:&Path,rel:&str,mode:FileMode<'_>,stop:&AtomicBool,query:Option<&FileQuery>)->ToolResult{
     use std::io::Read;
-    let Some(path)=resolve(base,rel)else{return invalid()};
-    let Ok(file)=local_path::pin_file(path.to_str().unwrap())else{return ToolResult::error("file_missing",format!("Файл недоступен. Проверь имя: {}.",list_command(".")))};
+    let Some(path)=resolve(base,rel)else{return scope_error()};
+    let file = match local_path::pin_file(path.to_str().unwrap()) {
+        Ok(f) => f,
+        Err(e) => return local_path::open_error(&e, "file_missing", &format!("Файл не найден. Проверь имя: {}.", list_command("."))),
+    };
+    if file.metadata().is_ok_and(|m| !m.is_file()) { return ToolResult::error("not_a_file", "Нужен файл, а не каталог."); }
     if stop.load(Ordering::Acquire){return ToolResult::error("cancelled","Отменено.")}
     let mut bytes=Vec::new();
-    if file.take(262145).read_to_end(&mut bytes).is_err()||bytes.len()>262144||bytes.contains(&0){return ToolResult::error("file_limit","Нужен текстовый файл до 256 КиБ.")}
+    if let Err(e) = file.take(262145).read_to_end(&mut bytes) { return local_path::open_error(&e, "file_missing", "Файл не найден."); }
+    if bytes.len()>262144||bytes.contains(&0){return ToolResult::error("file_limit","Нужен текстовый файл до 256 КиБ.")}
     // Prefer actual UTF-8/Windows-1251 text, preserve line endings and no trailing line.
     let Some(text)=local_path::decode(&bytes,false)else{return ToolResult::error("file_limit","Не удалось прочитать текстовый файл.")};
     let payload=match mode{
@@ -397,14 +409,14 @@ pub(crate) fn execute(args:serde_json::Value,root:&Path,query:Option<&FileQuery>
     let raw=args.command.trim();if !valid(raw){return invalid()}
     if stop.load(Ordering::Acquire){return ToolResult::error("cancelled","Отменено.")}
     let Some(root)=root.to_str().and_then(local_path::local_path).map(PathBuf::from).filter(|p|p.parent().is_some())else{return invalid()};
-    let Ok(_pins)=local_path::pin_directory_tree(&root)else{return invalid()};
+    let _pins=match local_path::pin_directory_tree(&root){Ok(p)=>p,Err(e)=>return directory_error(&e)};
     match parse(raw){
         Some(ReadCommand::Pwd)=>ToolResult::ok(format!("exit=0\n{}\n",root.display())),
-        Some(ReadCommand::List(rel,r))=>resolve(&root,rel).map_or_else(invalid,|p|list(&p,r,stop)),
+        Some(ReadCommand::List(rel,r))=>resolve(&root,rel).map_or_else(scope_error,|p|list(&p,r,stop)),
         Some(ReadCommand::FilteredList{path,pattern,files_only,modified})=>resolve(&root,path)
-            .map_or_else(invalid,|p|filtered_list(&p,pattern,files_only,modified,stop)),
+            .map_or_else(scope_error,|p|filtered_list(&p,pattern,files_only,modified,stop)),
         Some(ReadCommand::File(rel,m))=>file(&root,rel,m,stop,query),
-        Some(ReadCommand::Search(t,rel,case_sensitive))=>resolve(&root,rel).map_or_else(invalid,|p|search(&p,t,case_sensitive,stop)),
+        Some(ReadCommand::Search(t,rel,case_sensitive))=>resolve(&root,rel).map_or_else(scope_error,|p|search(&p,t,case_sensitive,stop)),
         // Never turn an invalid read or navigation into a raw shell command.
         None=>invalid(),
     }
@@ -418,7 +430,7 @@ fn run_explicit_with(args:serde_json::Value,root:&Path,stop:&AtomicBool,confirm:
     let Ok(args)=serde_json::from_value::<Args>(args)else{return invalid()};
     let raw=args.command.trim();if !valid(raw){return invalid()}
     let Some(root)=root.to_str().and_then(local_path::local_path).map(PathBuf::from).filter(|p|p.parent().is_some())else{return invalid()};
-    let Ok(_pins)=local_path::pin_directory_tree(&root)else{return invalid()};
+    let _pins=match local_path::pin_directory_tree(&root){Ok(p)=>p,Err(e)=>return directory_error(&e)};
     windows::run_approved(raw,&root,stop,confirm)
 }
 #[cfg(not(windows))]
@@ -523,6 +535,21 @@ mod tests {
     }
 
     #[test]
+    fn file_reads_distinguish_lock_from_absence_and_scope() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let lock = std::fs::OpenOptions::new().create_new(true).write(true).share_mode(0)
+            .open(root.path().join("busy.txt")).unwrap();
+        let blocked = read(root.path(), "Get-Content busy.txt");
+        assert_eq!(blocked.error_code, Some("file_locked"));
+        assert!(!blocked.message.contains(&list_command(".")));
+        drop(lock);
+        assert_eq!(read(root.path(), "Get-Content busy.txt").outcome, "ok");
+        assert_eq!(read(root.path(), "Get-Content absent.txt").error_code, Some("file_missing"));
+        assert_eq!(read(root.path(), "Get-Content secrets.json").error_code, Some("project_scope"));
+    }
+
+    #[test]
     fn read_grammar_cannot_launch_programs_or_escape_scope() {
         let root=tempfile::tempdir().unwrap();
         let outside=tempfile::tempdir().unwrap();
@@ -569,6 +596,10 @@ mod tests {
         assert!(approved.message.contains("native-shell-sentinel") && approved.message.contains("native-warning") && !approved.message.contains("#< CLIXML"),"{}",approved.message);
         let err=run_explicit_with(json!({"command":"throw 'native-error'"}),root.path(),&stop,|_,_|true);
         assert_eq!(err.error_code,Some("shell_failed"));
+        let side_effect = run_explicit_with(json!({"command":"Add-Content -LiteralPath 'marker.txt' -Value 'one'; exit 7"}),root.path(),&stop,|_,_|true);
+        assert!(side_effect.started && side_effect.error_code == Some("shell_failed"));
+        assert!(side_effect.message.starts_with("exit=7\n"),"{}", side_effect.message);
+        assert_eq!(std::fs::read_to_string(root.path().join("marker.txt")).unwrap().lines().collect::<Vec<_>>(), ["one"]);
         assert!(err.message.contains("native-error") && !err.message.contains("#< CLIXML"),"{}",err.message);
         let pre_cancel=run_explicit_with(json!({"command":"Write-Output cancelled"}),root.path(),&AtomicBool::new(true),|_,_|panic!("Cancelled command must not ask"));
         assert_eq!(pre_cancel.error_code,Some("cancelled"));

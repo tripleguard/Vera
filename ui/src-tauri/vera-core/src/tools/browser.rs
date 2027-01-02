@@ -34,7 +34,11 @@ impl Request {
             lower.as_str(),
             "что на открытой вкладке vera"
                 | "прочитай открытую вкладку vera"
-                | "прочитай открытую вкладку во встроенном браузере" | "read the open vera tab" | "read the current tab" | "read the current vera tab" | "what is on the current vera tab"
+                | "прочитай открытую вкладку во встроенном браузере"
+                | "read the open vera tab"
+                | "read the current tab"
+                | "read the current vera tab"
+                | "what is on the current vera tab"
         ) {
             return Some(Self::Observe { query: None });
         }
@@ -45,8 +49,10 @@ impl Request {
                 let url = rest
                     .strip_prefix("во встроенном браузере ")
                     .or_else(|| rest.strip_suffix(" во встроенном браузере"))
-                    .or_else(|| rest.strip_prefix("in the built-in browser ")).or_else(|| rest.strip_suffix(" in the built-in browser"))
-                    .or_else(|| rest.strip_suffix(" in Vera browser")).or_else(|| rest.strip_suffix(" in the Vera browser"))?;
+                    .or_else(|| rest.strip_prefix("in the built-in browser "))
+                    .or_else(|| rest.strip_suffix(" in the built-in browser"))
+                    .or_else(|| rest.strip_suffix(" in Vera browser"))
+                    .or_else(|| rest.strip_suffix(" in the Vera browser"))?;
                 let url = url.trim().trim_matches(['«', '»', '"', '\'']);
                 let parsed = url::Url::parse(url).ok()?;
                 (!url.chars().any(char::is_whitespace)
@@ -58,27 +64,34 @@ impl Request {
             }
             "найди" | "find" => {
                 let (query, tail) = quoted_literal(rest)?;
-                (matches!(tail.trim(), "на открытой вкладке Vera" | "in the open Vera tab" | "in the current tab")
-                    && (1..=120).contains(&query.chars().count()))
+                (matches!(
+                    tail.trim(),
+                    "на открытой вкладке Vera" | "in the open Vera tab" | "in the current tab"
+                ) && (1..=120).contains(&query.chars().count()))
                 .then(|| Self::Observe {
                     query: Some(query.into()),
                 })
             }
             "нажми" | "click" => {
-                let element = rest.strip_suffix(" во встроенном браузере").or_else(|| rest.strip_suffix(" in the built-in browser"))?;
+                let element = rest
+                    .strip_suffix(" во встроенном браузере")
+                    .or_else(|| rest.strip_suffix(" in the built-in browser"))?;
                 valid_element(element).then(|| Self::Click {
                     element: element.into(),
                 })
             }
             "введи" | "type" => {
                 let (text, tail) = quoted_literal(rest)?;
-                let (element, suffix) =
-                    ["в поле ", "into field "].iter().find_map(|p| tail.trim_start().strip_prefix(p))?.split_once(' ')?;
+                let (element, suffix) = ["в поле ", "into field "]
+                    .iter()
+                    .find_map(|p| tail.trim_start().strip_prefix(p))?
+                    .split_once(' ')?;
                 let submit = match suffix {
-                    "во встроенном браузере" | "in the built-in browser" => false,
-                    "во встроенном браузере и запусти поиск" | "in the built-in browser and search" => {
-                        true
+                    "во встроенном браузере" | "in the built-in browser" => {
+                        false
                     }
+                    "во встроенном браузере и запусти поиск"
+                    | "in the built-in browser and search" => true,
                     _ => return None,
                 };
                 (valid_element(element) && (1..=120).contains(&text.chars().count())).then(|| {
@@ -164,9 +177,14 @@ impl Request {
 
 pub fn site_alias(text: &str) -> Option<&str> {
     let clean = text.trim().trim_end_matches(['.', '!']);
-    let rest = ["Открой ", "открой ", "Open ", "open "].into_iter().find_map(|p|clean.strip_prefix(p))?;
-    let name = rest.strip_prefix("во встроенном браузере ").or_else(|| rest.strip_suffix(" во встроенном браузере"))
-        .or_else(|| rest.strip_prefix("in the built-in browser ")).or_else(|| rest.strip_suffix(" in the built-in browser"))?;
+    let rest = ["Открой ", "открой ", "Open ", "open "]
+        .into_iter()
+        .find_map(|p| clean.strip_prefix(p))?;
+    let name = rest
+        .strip_prefix("во встроенном браузере ")
+        .or_else(|| rest.strip_suffix(" во встроенном браузере"))
+        .or_else(|| rest.strip_prefix("in the built-in browser "))
+        .or_else(|| rest.strip_suffix(" in the built-in browser"))?;
     (!name.is_empty() && name.len() < 100 && name.chars().all(|c| c.is_alphanumeric() || c == '-'))
         .then_some(name)
 }
@@ -179,11 +197,20 @@ fn valid_element(element: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ElementRef {
     pub element: String,
     pub kind: String,
+    /// Exact compact visible label. Never shorten this for locator matching.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Visible heading associated with an ambiguous display label. Navigation
+    /// context only: never a locator key, command, or verified source fact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub selected: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -196,8 +223,10 @@ pub(crate) struct Snapshot {
     pub text: String,
     pub facts: String,
     pub refs: Vec<ElementRef>,
-    #[serde(default, skip_serializing_if="Option::is_none")]
-    pub scroll: Option<[u32;2]>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll: Option<[u32; 2]>,
 }
 
 #[derive(Deserialize)]
@@ -216,7 +245,9 @@ pub struct Reply {
     error: Option<String>,
     #[serde(default)]
     refs: Vec<ElementRef>,
-    scroll: Option<[u32;2]>,
+    #[serde(default)]
+    truncated: bool,
+    scroll: Option<[u32; 2]>,
     #[serde(default)]
     document: Option<u64>,
     #[serde(default)]
@@ -224,39 +255,96 @@ pub struct Reply {
 }
 
 impl Reply {
-    pub(crate) fn terminal_ready(&self) -> bool { self.code == "terminal_ready" }
+    pub(crate) fn terminal_ready(&self) -> bool {
+        self.code == "terminal_ready"
+    }
 
     pub(crate) fn workflow_result(self) -> ToolResult {
         // "Navigation started" and an HTTP/load failure are not verified reads.
         match self.code.as_str() {
-            "load_failed" => return ToolResult::error("browser_load_failed","Не удалось загрузить страницу."),
-            "loading" | "navigated" | "opened" => return ToolResult::partial("browser_loading","Читаемый документ пока не подтверждён.".into()),
+            "load_failed" => {
+                return ToolResult::error("browser_load_failed", "Не удалось загрузить страницу.")
+            }
+            "loading" | "navigated" | "opened" => {
+                return ToolResult::partial(
+                    "browser_loading",
+                    "Читаемый документ пока не подтверждён.".into(),
+                )
+            }
             _ => {}
+        }
+        // A malformed duplicate ref is never made actionable. The native
+        // latest registry remains the final authority for every operation.
+        let mut refs: Vec<ElementRef> = self
+            .refs
+            .iter()
+            .take(22)
+            .filter(|r| {
+                valid_element(&r.element)
+                    && matches!(r.kind.as_str(), "link" | "search" | "disclosure" | "tab")
+                    && self
+                        .refs
+                        .iter()
+                        .filter(|o| o.element == r.element)
+                        .take(2)
+                        .count()
+                        == 1
+            })
+            .cloned()
+            .collect();
+        let mut truncated = self.truncated
+            || refs.len() != self.refs.len()
+            || self.text.as_ref().is_some_and(|s| s.chars().count() > 1200)
+            || self.facts.chars().count() > 1050
+            || self.title.as_ref().is_some_and(|s| s.chars().count() > 100);
+        for r in &mut refs {
+            for field in [&mut r.label, &mut r.section] {
+                if field.as_ref().is_some_and(|s| {
+                    s.is_empty() || s.chars().count() > 100 || s.chars().any(char::is_control)
+                }) {
+                    *field = None;
+                    truncated = true;
+                }
+            }
         }
         let snapshot = Snapshot {
             code: clipped(&self.code, 32),
-            tab_id: self.tab_id.as_ref().filter(|id| id.starts_with("browser-") && id.len()==24).cloned(),
+            tab_id: self
+                .tab_id
+                .as_ref()
+                .filter(|id| id.starts_with("browser-") && id.len() == 24)
+                .cloned(),
             document: self.document,
-            url: self.url.as_ref().filter(|url| url.len()<=2048).cloned(),
+            url: self.url.as_ref().filter(|url| url.len() <= 2048).cloned(),
             title: clipped(self.title.as_deref().unwrap_or_default(), 100),
             text: clipped(self.text.as_deref().unwrap_or_default(), 1200),
             facts: clipped(&self.facts, 1050),
             scroll: self.scroll.filter(|s| s[0] <= s[1] && s[1] > 0),
-            refs: self.refs.iter().take(22).filter(|r| valid_element(&r.element)
-                && matches!(r.kind.as_str(),"link"|"search"|"disclosure"|"tab")).cloned().collect(),
+            refs,
+            truncated,
         };
         let mut result = self.result();
         // Raw snapshots are transient model evidence, not audit previews.
-        result.message = if result.outcome == "ok" { "Состояние вкладки подтверждено.".into() }
-            else { "Операция браузера не подтверждена.".into() };
+        result.message = if result.outcome == "ok" {
+            "Состояние вкладки подтверждено.".into()
+        } else {
+            "Операция браузера не подтверждена.".into()
+        };
         result.detail = serde_json::to_string(&snapshot).ok();
         result
     }
     pub(crate) fn result(self) -> ToolResult {
         let label = match self.code.as_str() {
             "ok" => "Снимок страницы",
-            "no_progress" => return ToolResult::needs_input("browser_no_progress", "Вкладка уже выбрана или достигнут край страницы.".into()),
-            "tab_limit" => return ToolResult::needs_input("browser_tab_limit", "Все вкладки заняты.".into()),
+            "no_progress" => {
+                return ToolResult::needs_input(
+                    "browser_no_progress",
+                    "Вкладка уже выбрана или достигнут край страницы.".into(),
+                )
+            }
+            "tab_limit" => {
+                return ToolResult::needs_input("browser_tab_limit", "Все вкладки заняты.".into())
+            }
             "opened" => "Вкладка открыта",
             "navigated" => "Переход начат",
             "changed" => "Элемент изменён",
@@ -281,6 +369,18 @@ impl Reply {
                 return ToolResult::needs_input(
                     "browser_no_tab",
                     "В этом чате нет открытой вкладки Vera.".into(),
+                )
+            }
+            "stale_ref" => {
+                return ToolResult::needs_input(
+                    "browser_stale_reference",
+                    "Элемент изменился до выполнения действия.".into(),
+                )
+            }
+            "stale_document" => {
+                return ToolResult::needs_input(
+                    "browser_stale_document",
+                    "Открытый документ изменился.".into(),
                 )
             }
             "stale_element" => {
@@ -405,7 +505,12 @@ impl Bridge {
     }
 
     pub fn pending(&self, request_id: &str) -> bool {
-        self.0.lock().unwrap().pending.as_ref().is_some_and(|(active, _)| active == request_id)
+        self.0
+            .lock()
+            .unwrap()
+            .pending
+            .as_ref()
+            .is_some_and(|(active, _)| active == request_id)
     }
 
     pub fn cancel(&self, request_id: &str) {
@@ -473,6 +578,32 @@ mod tests {
         ] {
             assert!(Request::task(text, false).is_none());
         }
+    }
+
+    #[test]
+    fn workflow_registry_keeps_exact_labels_and_reports_any_clipping() {
+        let reply: Reply =
+            serde_json::from_value(json!({"code":"ok","tabId":"browser-0000000000000000",
+            "url":"https://example.com/","title":"Archive","text":"H1: Directory","facts":"",
+            "document":42,"refs":[
+                {"element":"r1e1","kind":"tab","label":"Measurements","section":"Public record","selected":true},
+                {"element":"r1e2","kind":"link","label":"x".repeat(101),"section":"x".repeat(101)},
+                {"element":"r1e3","kind":"link","label":"Duplicate one"},
+                {"element":"r1e3","kind":"link","label":"Duplicate two"},
+                {"element":"r1e4","kind":"button","label":"Unapproved"}]}))
+            .unwrap();
+        let r = reply.workflow_result();
+        let snapshot: Snapshot = serde_json::from_str(r.detail.as_deref().unwrap()).unwrap();
+        assert_eq!(snapshot.refs.len(), 2);
+        assert!(snapshot.truncated);
+        assert!(snapshot.refs[0].selected);
+        assert_eq!(snapshot.refs[0].label.as_deref(), Some("Measurements"));
+        assert_eq!(snapshot.refs[0].section.as_deref(), Some("Public record"));
+        assert!(snapshot.refs[1].section.is_none());
+        assert!(
+            snapshot.refs[1].label.is_none(),
+            "Never offer a clipped name as an exact locator"
+        );
     }
 
     #[test]

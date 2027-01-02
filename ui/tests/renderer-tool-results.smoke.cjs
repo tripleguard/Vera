@@ -90,10 +90,11 @@ for (const locale of ['ru', 'en']) test('Inline tool activity follows the submit
         await chat.command('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...point});
     }
     await wait(`document.querySelector('${sel} pre')?.textContent===${q(command)}`,'verbatim command');
-    await emit(id,{type:'tool_result',name:'shell',step:1,outcome:'ok',result:'exit=0\n<sample>\n  padded line', output_truncated:true});
+    const sourceOutput='<sample>\n  padded line\nСостояние вкладки подтверждено.'; // Literal command output, not a built-in status.
+    await emit(id,{type:'tool_result',name:'shell',step:1,outcome:'ok',result:'exit=0\n'+sourceOutput, output_truncated:true});
     await wait(`document.querySelector('${sel}')?.textContent.includes('  padded line')`,'expanded card updates');
     assert.equal(await run(`document.querySelector('${sel} sample')`),null);
-    assert.equal(await run(`document.querySelector('${sel} .is-output pre').textContent`),'<sample>\n  padded line');
+    assert.equal(await run(`document.querySelector('${sel} .is-output pre').textContent`),sourceOutput);
     assert.doesNotMatch(await run(`document.querySelector('${sel}').textContent`),/exit=0|fields|\\"command\\"/);
     await run(`Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async t=>window.qaToolCopied=t}});document.querySelector('${sel} .is-input button').click()`);
     assert.equal(await run('window.qaToolCopied'),command);
@@ -101,11 +102,14 @@ for (const locale of ['ru', 'en']) test('Inline tool activity follows the submit
     await emit(id,{type:'tool_call',name:'shell',step:2,args:{command:'Get-Content missing.txt'}});
     await emit(id,{type:'tool_result',name:'shell',step:2,outcome:'error',error_code:'file_missing',result:'exit=1\nNo such file'});
     await emit(id,{type:'tool_call',name:'browser',args:{fields:4},chat_args:{action:'scroll',direction:'down',url:'PRIVATE_MUST_NOT_LEAK'}});
-    await emit(id,{type:'tool_result',name:'browser',outcome:'ok',result:'Page moved.'});
+    const browserStatus=ru?'Состояние вкладки подтверждено.':'Tab state verified.';
+    await emit(id,{type:'tool_result',name:'browser',outcome:'ok',result:browserStatus});
     await emit(id,{type:'tool_call',name:'browser',args:{fields:2},chat_args:{action:'back'}});
     await emit(id,{type:'tool_result',name:'browser',outcome:'ok',result:'Previous page.'});
     await wait(`document.querySelector('${sel}[data-action="back"]')?.dataset.outcome==='ok'`,'separate browser actions in same group');
     assert.match(await run(`document.querySelector('${sel}[data-action="scroll"]').textContent`),ru?/Прокрутить вниз/:/Scroll down/);
+    await run(`document.querySelector('${sel}[data-action="scroll"] summary').click()`);
+    await wait(`document.querySelector('${sel}[data-action="scroll"] .is-output pre')?.textContent === ${q(browserStatus)}`, 'localized browser result in expanded card');
     assert.doesNotMatch(await run(`document.querySelector('${group}').textContent`),/PRIVATE_MUST_NOT_LEAK|\{"fields"/);
     await emit(id,{type:'chat_chunk',text:'A partial answer'});
     await emit(id,{type:'chat',role:'assistant',message_id:2,text:'Final answer.'});

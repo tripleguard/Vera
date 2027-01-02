@@ -1591,6 +1591,16 @@ impl Kernel {
         }
     }
 
+    pub(crate) fn incomplete_turn(&self, input: &TurnInput, message: &str) -> Result<(), StreamError> {
+        {
+            let mut inner=self.inner.lock().unwrap();
+            let active=inner.active.as_mut().filter(|a|a.request.task_id==input.task_id && a.cancel.is_some())
+                .ok_or(StreamError::Cancelled)?;
+            active.tool_failed=true;
+        }
+        self.delta(message)
+    }
+
     fn delta(&self, text: &str) -> Result<(), StreamError> {
         if text.is_empty() {
             return Ok(());
@@ -1640,7 +1650,11 @@ impl Kernel {
             request.event(TaskState::Cancelled, None)
         } else if let Err(error) = completion {
             let (code, message) = error.details();
-            let reason=if error==StreamError::ContextLimit && inner.language.is_en() {"This request exceeds the context window. Split the request, use a smaller attachment or reduce the response reserve."}else{message};
+            let reason=match (error,inner.language.is_en()) {
+                (StreamError::ContextLimit,true)=>"This request exceeds the context window. Split the request, use a smaller attachment or reduce the response reserve.",
+                (StreamError::ToolArguments,true)=>"Invalid model response: tool arguments are not a complete JSON object. The batch was not executed.",
+                _=>message,
+            };
             request.event(TaskState::Failed, Some((code, reason.into())))
         } else if compaction::command(&request.text) {request.event(TaskState::Completed,None)
         } else if draft.trim().is_empty() {
@@ -1805,6 +1819,11 @@ impl Kernel {
         ) {
             // Only a successful subsequent observation can clear a recoverable validation/read error.
             active.tool_failed = result.outcome != "ok";
+        } else if active.tool_failed && result.outcome=="ok"
+            && matches!(call.function.name.as_str(),"calculator"|"read_text_file"|"find_local_path"|"browser_read")
+            && active.tools.last().is_some_and(|prior|prior.name==call.function.name && prior.outcome=="error")
+            && active.tools.iter().all(|r|r.outcome=="ok"||r.name==call.function.name) {
+            active.tool_failed=false;
         } else {
             active.tool_failed |= failed;
         }
@@ -2905,13 +2924,18 @@ impl Kernel {
         let mut used = 0;
         let mut seen: Vec<(Tool, Value, bool)> = Vec::new();
         let mut directory_revision=0u32;
-        let mut summaries = Vec::new();
+        let mut verified_simple = 0usize;
+        let mut last_recovery: Option<&'static str> = None;
         let mut finish = false;
         let mut transfer = durable.as_ref().and_then(|p| requirements::Transfer::new(
             user_text, &p.stages, file_format.as_deref(), brief.as_ref().map(|b|b.group.results[0].as_str())));
         let mut read_file=false;
         let mut transfer_started = false;
-        let mut recovery_at = None;
+        // One new generation for a rejected proposal in this turn, before any dispatch.
+        let mut proposal_repair: Option<(usize, String)> = None;
+        let mut negotiated_options=false;
+        let mut simple_repair: Option<(Tool, String)> = None;
+        let mut simple_repair_spent=false;
         // Restore only a verified read operation, never a shell program or a write.
         if let Some(command) = input
             .resume
@@ -3136,7 +3160,7 @@ impl Kernel {
             if exhausted && (auto_site.pending() || auto_site.problem().is_some()) {
                 return self.delta(&format!(
                     "Проверка сайта не завершена. {} {}",
-                    budget.as_ref().map_or("", |b| b.stop_notice()),
+                    budget.as_ref().map_or("", |b| b.stop_notice(input.language)),
                     auto_site.problem().unwrap_or_default()
                 ));
             }
@@ -3149,7 +3173,7 @@ impl Kernel {
                 if let Some(saved) = durable.as_ref().filter(|p| p.missing().next().is_some()) {
                     return self.delta(&format!(
                         "{} {}",
-                        budget.as_ref().map_or("", |b| b.stop_notice()),
+                        budget.as_ref().map_or("", |b| b.stop_notice(input.language)),
                         saved.pending_summary()
                     ));
                 }
@@ -3226,6 +3250,10 @@ impl Kernel {
                 });
             }
             if memory_rejected||lookup_rejected{offered.to_mut().clear();}
+            if let Some((tool, message)) = &simple_repair {
+                offered.to_mut().retain(|d| d["function"]["name"].as_str().and_then(Tool::from_name)==Some(*tool));
+                if offered.is_empty() {return self.incomplete_turn(input,message)}
+            }
             let choice = if offered.is_empty() {
                 "none"
             } else if spreadsheet.is_some() && brief.is_some() && spreadsheet_retry.is_none() {
@@ -3234,7 +3262,7 @@ impl Kernel {
                 "auto"
             } else if offer && (ready || gathered && !workspace) {
                 "auto"
-            } else if spreadsheet_retry.is_some()
+            } else if simple_repair.is_some() || spreadsheet_retry.is_some()
                 || (groups.is_empty() && !optional)
                 || !coding && missing.is_some()
                 || coding
@@ -3249,7 +3277,7 @@ impl Kernel {
             let mut draft = String::new();
             // The optional context tools are read-only; a normal answer can
             // stream even when one happens to match a word in the request.
-            let stream_optional = optional
+            let stream_optional = optional && simple_repair.is_none()
                 && !workspace
                 && !research
                 && !gathered
@@ -3265,7 +3293,7 @@ impl Kernel {
                 && auto_site.pending()
                 && durable.as_ref().is_some_and(|p| p.ready_for(Tool::Preview));
             let mut engine_generated = scheduled;
-            let calls = if scheduled {
+            let mut calls = if scheduled {
                 vec![ToolCall {
                     id: format!("preview_{}", uuid::Uuid::new_v4().simple()),
                     kind: "function".into(),
@@ -3341,10 +3369,8 @@ impl Kernel {
                 if let Some(last) = messages.last_mut().filter(|m| m.tool_call_id.is_some() && !state.is_empty()) {
                     last.progress = Some(&state);
                 }
-                if recovery_at == Some(used) && choice == "required" {
-                    messages.push(ModelMessage::text("user",input.language.pick(
-                        "Предыдущий вызов отклонён до исполнения. Используй доступную функцию с полными аргументами по схеме текущего шаблона. Не повторяй завершённые действия.",
-                        "The last call was rejected before execution. Use an available function with complete arguments following the current template. Do not repeat completed actions.")));
+                if let Some((_, hint))=proposal_repair.as_ref().filter(|(at,_)|*at==used) {
+                    messages.push(ModelMessage::text("user",hint));
                 }
                 let result = self.generate(input,if gathered {"agent-final"} else if workspace {"workspace"} else if research {"research"} else {"chat-tools"},
                         &messages,
@@ -3376,11 +3402,20 @@ impl Kernel {
                     )
                     .await;
                 // Only negotiate a rejected request or retry a call before dispatch.
-                if recovery_at.is_none() && published.is_empty() && !offered.is_empty()
-                    && (matches!(result, Err(StreamError::ToolOptions))
+                // A local server rejecting an optional protocol flag is NOT an
+                // invalid model proposal. Retry the identical messages with the
+                // negotiated option removed, and do not spend a correction turn.
+                if !negotiated_options && published.is_empty() && !offered.is_empty() && matches!(result,Err(StreamError::ToolOptions)) {
+                    negotiated_options=true;
+                    continue
+                }
+                if proposal_repair.is_none() && published.is_empty() && !offered.is_empty()
+                    && (matches!(result, Err(StreamError::ToolArguments))
                         || choice=="required" && matches!(result, Err(StreamError::OutputLimit | StreamError::UnsupportedTool)))
                 {
-                    recovery_at = Some(used);
+                    proposal_repair=Some((used,input.language.pick(
+                        "Предыдущий пакет не выполнялся. Отправь доступную функцию с одним полным JSON-объектом аргументов по текущей схеме. Не повторяй выполненное.",
+                        "The previous batch did not run. Use an offered function with a complete JSON object matching the current schema. Do not repeat completed actions.").into()));
                     continue;
                 }
                 if matches!(result,Err(StreamError::UnsupportedTool))&&memory_turn&&!workspace&&!research&&groups.is_empty(){
@@ -3392,21 +3427,30 @@ impl Kernel {
             };
             // No structured call means no action was started. Never parse markup from
             // model prose or reasoning as authority for a write or shell command.
+            if input.stop.load(Ordering::Acquire) {return Err(StreamError::Cancelled)}
+            if calls.iter().any(|c|call_ids.contains(&c.id)) {return Err(StreamError::InvalidFrame)}
             if !engine_generated {
-                let unknown = calls.iter().any(|c| {
-                    let name = match c.function.name.as_str() {
-                        "bash" => tools::shell::TOOL_NAME, // legacy read-only alias
-                        name => name,
+                let validation=if calls.is_empty() && choice=="required" && plan::research::invalid(&draft) {
+                    Err(work::recovery::Rejection::Correctable(input.language.pick("Нужен вызов доступной функции.", "An offered function call is required.").to_owned()))
+                } else {work::recovery::validate(&mut calls,&offered,input.language)};
+                if let Err(rejection)=validation {
+                    let why=match rejection {
+                        work::recovery::Rejection::Scope=>return self.incomplete_turn(input,input.language.pick(
+                            "Путь не разрешён для этого действия. Пакет отклонён до выполнения.",
+                            "The path is not permitted for this action. Batch rejected before execution.")),
+                        work::recovery::Rejection::Correctable(why)=>why,
                     };
-                    !offered.iter().any(|d| d["function"]["name"] == name)
-                });
-                if recovery_at.is_none() && published.is_empty() && choice=="required"
-                    && (unknown || calls.is_empty() && plan::research::invalid(&draft)) {
-                    recovery_at = Some(used);
-                    continue;
+                    let reason=format!("{} {why}",input.language.pick("Пакет отклонён до выполнения.","Batch rejected before execution."));
+                    if proposal_repair.is_none() && published.is_empty() && !offered.is_empty() {
+                        proposal_repair=Some((used,reason));
+                        continue;
+                    }
+                    // No synthetic tool receipt or dangling call ID. The initial local
+                    // validation error after a permitted correction ends this turn.
+                    return self.incomplete_turn(input,&reason);
                 }
-                if unknown { return Err(StreamError::UnsupportedTool); }
             }
+            call_ids.extend(calls.iter().map(|c|c.id.clone()));
             if spreadsheet.is_some() {
                 if calls.is_empty() {
                     if let Some(message) = &spreadsheet_retry {
@@ -3537,6 +3581,11 @@ impl Kernel {
                 return self.delta(input.language.pick("Не удалось получить итоговый ответ. План оставлен открытым.", "No final answer was available. The plan is still open."));
             }
             if calls.is_empty() {
+                if let Some((_,message))=&simple_repair {return self.incomplete_turn(input,message)}
+                if let Some(message)=last_recovery {
+                    let prefix=budget.as_ref().filter(|b|b.finish(used)).map(|b|b.stop_notice(input.language)).unwrap_or("");
+                    return self.incomplete_turn(input,format!("{prefix} {message}").trim());
+                }
                 if let Some(problem) = auto_site.problem() {
                     return self.delta(&format!("Исправление не подтверждено. {problem}"));
                 }
@@ -3584,7 +3633,7 @@ impl Kernel {
                 }
                 if exhausted {
                     if let Some(b) = &budget {
-                        self.delta(b.stop_notice())?;
+                        self.delta(b.stop_notice(input.language))?;
                         self.delta("\n\n")?;
                     }
                 }
@@ -3628,9 +3677,6 @@ impl Kernel {
             let requested: Vec<_> = calls
                 .iter()
                 .map(|call| {
-                    if !call_ids.insert(call.id.clone()) {
-                        return Err(StreamError::InvalidFrame);
-                    }
                     if scheduled && call.function.name == "preview_site" {
                         Ok(Tool::Preview)
                     } else {
@@ -3639,6 +3685,14 @@ impl Kernel {
                     }
                 })
                 .collect::<Result<_, _>>()?;
+            // Recheck the whole batch against skill capabilities before a valid prefix
+            // could act. tool_start still enforces the active skill at dispatch.
+            if let Some(skill)=input.skill.as_ref().filter(|s|!s.is_unrestricted()) {
+                for call in &calls {
+                    let args:Value=serde_json::from_str(&call.function.arguments).map_err(|_|StreamError::ToolArguments)?;
+                    if !skill.permits(&call.function.name,&args) {return Err(StreamError::SkillToolDenied)}
+                }
+            }
             if writing_files && requested.contains(&Tool::Shell) && calls.len() != 1 {
                 return Err(StreamError::UnsupportedTool);
             }
@@ -3979,14 +4033,20 @@ impl Kernel {
                         .await
                         .map_err(|_| StreamError::ToolWorker)?
                 };
-                if coding && result.outcome == "error" && work::recoverable(&result, coding) {
+                if input.stop.load(Ordering::Acquire) {return Err(StreamError::Cancelled)}
+                let failure=work::recovery::failure(tool,&identity.1,&result,coding);
+                let recoverable=failure.is_some_and(|f| f.recoverable());
+                if coding && result.outcome == "error" && recoverable {
                     let root = input
                         .workspace
                         .clone()
                         .ok_or(StreamError::UnsupportedTool)?;
                     let actual = cwd.path(&root);
+                    let lang=input.language;
+                    let allow_listing=input.skill.is_none() && offered.iter().any(|d| d["function"]["name"]=="project_context"
+                        || d["function"]["name"]=="shell" && d.pointer("/function/parameters/properties/command/enum").is_none());
                     result = tokio::task::spawn_blocking(move || {
-                        autonomy::diagnose(&mut result, &actual);
+                        autonomy::diagnose(&mut result, &actual,lang,allow_listing);
                         result
                     })
                     .await
@@ -4067,7 +4127,9 @@ impl Kernel {
                     // Only verified changes invalidate prior observations and test results.
                     preview_url = None;
                     buttons = autonomy::Buttons::default();
-                    seen.clear();
+                    // Re-read observations after a verified change, but a raw program,
+                    // start, mutation or uncertain result is not newly authorized.
+                    seen.retain(|(t,v,_)| *t!=Tool::Preview && !work::repeatable_read(*t,v));
                 }
                 used += 1;
                 let identity_action_start = identity.1["action"] == "start";
@@ -4082,7 +4144,7 @@ impl Kernel {
                 }
                 let identity_args_for_retry = (tool == Tool::Workbook).then(|| identity.1.clone());
                 let guard_stop=budget.as_mut().and_then(|b| {
-                    if result.outcome != "ok" && !work::recoverable(&result,coding) {return None}
+                    if failure.is_some() && !recoverable {return None}
                     b.guard.observe(tool,&identity.1,&result,work::Progress {
                         plan:durable.as_ref().map_or(0,plan::Plan::progress_stamp),
                         files:writes.progress_stamp(),directories:directory_revision,cwd:cwd.label(),
@@ -4106,7 +4168,7 @@ impl Kernel {
                 }
                 if tool == Tool::Workbook {
                     let (req, _) = spreadsheet.as_ref().ok_or(StreamError::UnsupportedTool)?;
-                    if spreadsheet_retry.is_none() && identity_args_for_retry.as_ref().is_some_and(|args| tools::excel::retryable(req, args, user_text, &result)) {
+                    if spreadsheet_retry.is_none() && proposal_repair.is_none() && identity_args_for_retry.as_ref().is_some_and(|args| tools::excel::retryable(req, args, user_text, &result)) {
                         spreadsheet_retry = Some(result.message.clone());
                         results.push(format!("{}\n{}", result.protocol(), input.language.pick(
                             "Транзакция не записана. Исправь параметры этого же файла и режима; допустима одна повторная попытка.",
@@ -4129,8 +4191,8 @@ impl Kernel {
                     drop(inner);
                     return self.delta(input.language.pick("Команда запущена. После успешного завершения продолжу задачу. Можно продолжать чат.", "The command is running. I’ll continue the task if it succeeds. You can keep chatting."));
                 }
-                if tool == Tool::Terminal && identity_action_start && result.outcome != "ok" {
-                    return self.delta(&result.message);
+                if tool == Tool::Terminal && identity_action_start {
+                    if let Some(f)=failure {return self.incomplete_turn(input,f.notice(result.error_code,input.language))}
                 }
                 if tool == Tool::Terminal
                     && identity_action_start
@@ -4189,23 +4251,41 @@ impl Kernel {
                     return self.delta(&format!("{}{next}",stop.notice(input.language)));
                 }
                 if let Some(b) = budget.as_mut() {
-                    if result.outcome != "ok" && !work::recoverable(&result, coding) {
-                        return self.delta(&result.message);
+                    last_recovery=failure.map(|f| f.notice(result.error_code,input.language));
+                    if let Some(f)=failure.filter(|f|!f.recoverable()) {
+                        return self.incomplete_turn(input,f.notice(result.error_code,input.language));
                     }
                     let mut observation = b.observe(result, used, source_read);
                     if auto_site.patch() {
                         b.remind(&mut observation,"Исправь ошибку. В project_write передай path, old (минимальный уникальный фрагмент) и content (только замена). Не переписывай весь файл. После записи браузер проверит сам.");
                     }
                     results.push(observation);
+                    if failure.is_some() {break} // later calls were planned before this error
                 } else {
-                    if result.outcome == "error" {
-                        summaries.push(result.message);
-                        return self.delta(&summaries.join("\n"));
+                    if let Some(f)=failure {
+                        let notice=f.notice(result.error_code,input.language);
+                        // Only an input correction; an explicit named file that is absent
+                        // cannot be replaced with a different target to fabricate success.
+                        if !engine_generated && failure==Some(work::recovery::Failure::CorrectInput)
+                            && !simple_repair_spent && used<limit {
+                            simple_repair_spent=true;
+                            let observation=result.protocol();
+                            simple_repair=Some((tool,notice.into()));
+                            results.push(observation);
+                            break
+                        }
+                        if verified_simple==0 {return self.incomplete_turn(input,notice)}
+                        return self.incomplete_turn(input,&format!("{} {verified_simple}. {notice}",input.language.pick("До ошибки подтверждено действий:","Verified actions before the error:")));
                     }
+                    simple_repair=None;
                     results.push(result.protocol());
-                    summaries.push(result.message);
+                    verified_simple+=1;
                 }
             }
+            // Never replay or invent results for an unexecuted suffix. Forward exactly
+            // the executed prefix and its matching results, in order.
+            for skipped in calls.iter().skip(results.len()) {call_ids.remove(&skipped.id);}
+            calls.truncate(results.len());
             let group = ToolGroup { calls, results };
             if let Some(b) = &mut budget {
                 b.push(&mut groups, group);
@@ -5607,6 +5687,30 @@ mod tests {
         assert!(!kernel.subscribe().0.iter().any(|e| matches!(e, Event::VoicePartial { .. })));
         let page = kernel.session(SessionAction::Get { session_id: session }).unwrap();
         assert!(!page.to_string().contains("forecast"));
+    }
+
+    #[test]
+    fn uncertain_execution_keeps_output_live_only_and_task_failed() {
+        let temp=tempfile::tempdir().unwrap();
+        let k=ready(temp.path());
+        let req=request(&k,"exit-failure");
+        let session_id=req.session_id.clone();
+        let (_,mut events)=k.subscribe();
+        k.submit(req).unwrap();
+        let turn=k.begin().unwrap();
+        let args=serde_json::json!({"action":"run","command":"QA-COMMAND-CANARY"});
+        let call=k.start_direct_tool("project_terminal",&args).unwrap();
+        let result=ToolResult {started:true,..ToolResult::error("powershell_failed","QA-STDERR-NEVER-PERSIST")};
+        let failure=work::recovery::failure(Tool::Terminal,&args,&result,true).unwrap();
+        assert!(!failure.recoverable());
+        k.tool_finish(&call,&result).unwrap();
+        k.incomplete_turn(&turn.input,failure.notice(result.error_code,turn.input.language)).unwrap();
+        k.finish(Ok(()));
+        let sent=std::iter::from_fn(||events.try_recv().ok()).collect::<Vec<_>>();
+        assert!(sent.iter().any(|e|matches!(e,Event::ToolResult{result,..} if result.contains("QA-STDERR-NEVER-PERSIST"))));
+        assert!(sent.iter().any(|e|matches!(e,Event::TaskStatus{state:TaskState::Failed,..})));
+        let saved=k.session(SessionAction::Messages{session_id,before_id:None}).unwrap().to_string();
+        assert!(saved.contains("powershell_failed")&&!saved.contains("QA-STDERR")&&!saved.contains("QA-COMMAND"),"{saved}");
     }
 
     #[test]

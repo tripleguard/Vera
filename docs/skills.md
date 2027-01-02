@@ -70,10 +70,6 @@ $env:VERA_SKILLS_LIVE_GITHUB='1'
 $env:VERA_SKILLS_LIVE_REFERENCE='1'
 node ../scripts/run_native_tests.cjs tests/skills-github-chat.smoke.cjs
 
-# Warm metadata IPC calls across 0, 10, 50 and 100 synthetic skills.
-$env:VERA_SKILLS_CATALOG_BENCH='1'
-node ../scripts/run_native_tests.cjs tests/skills-catalog-benchmark.smoke.cjs
-
 # Actual local model. Choose a device from llama-server.exe --list-devices.
 $env:VERA_SKILLS_GGUF='D:\Models\your-model.gguf'
 $env:VERA_SKILLS_DEVICE='Vulkan1'

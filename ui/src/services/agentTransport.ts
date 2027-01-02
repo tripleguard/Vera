@@ -258,17 +258,27 @@ export function connectAgent(handlers: AgentHandlers, reconnectMs: number): () =
                 }
                 if (message.type === 'browser_reply') {
                     const { request_id, reply } = message;
-                    const refs: unknown[] | undefined = Array.isArray(reply.refs) ? reply.refs.slice(0,22) : undefined;
+                    const rawRefs: unknown[] = Array.isArray(reply.refs) ? reply.refs : [];
+                    let truncated = reply.truncated === true || rawRefs.length > 22;
+                    const refs = rawRefs.slice(0,22).filter((value): value is {element:string;kind:string;label?:unknown;section?:unknown;selected?:unknown} => {
+                        if (typeof value !== "object" || value === null) return false;
+                        const ref = value as {element?:unknown;kind?:unknown};
+                        return typeof ref.element === "string" && /^[A-Za-z0-9-]{1,24}$/.test(ref.element)
+                            && typeof ref.kind === "string" && ["link","search","disclosure","tab"].includes(ref.kind);
+                    }).map(r => {
+                        // Never turn a clipped accessible name into an exact locator.
+                        const boundedName = (value:unknown) => typeof value === "string" && value.length > 0 && value.length <= 100
+                            && !/[\u0000-\u001f\u007f-\u009f]/.test(value) ? value : undefined;
+                        const label=boundedName(r.label), section=boundedName(r.section);
+                        if ((r.label !== undefined && label === undefined) || (r.section !== undefined && section === undefined)) truncated = true;
+                        return {element:r.element, kind:r.kind, label, section, selected:r.kind === "tab" && r.selected === true};
+                    });
+                    truncated ||= refs.length !== rawRefs.length || (typeof reply.facts === "string" && reply.facts.length > 1050);
                     void invoke('agent_task', { action: { type: 'browser_reply', owner: id, request_id, reply: {
                         code: reply.code, tabId: reply.tabId, title: reply.title, url: reply.url,
                         text: reply.text, error: reply.error,
                         document: Number.isSafeInteger(reply.document) && reply.document >= 0 ? reply.document : undefined,
-                        refs: refs?.filter((value): value is {element:string;kind:string} => {
-                            if (typeof value !== "object" || value === null) return false;
-                            const ref = value as {element?:unknown;kind?:unknown};
-                            return typeof ref.element === "string" && ref.element.length <= 24
-                                && typeof ref.kind === "string" && ["link","search","disclosure","tab"].includes(ref.kind);
-                        }).map(r => ({element: r.element, kind: r.kind})),
+                        refs, truncated,
                         scroll: Array.isArray(reply.scroll) && reply.scroll.length === 2
                             && reply.scroll.every((n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= 0xffffffff)
                             ? reply.scroll : undefined,

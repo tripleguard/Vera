@@ -1,9 +1,9 @@
 // Opt-in: native Vera chat + real local llama.cpp. No network except loopback. All state is test-owned.
-const test=require('node:test'), assert=require('node:assert/strict'),http=require('node:http'),net=require('node:net');
+const test=require('node:test'), assert=require('node:assert/strict');
 const fs=require('node:fs/promises'),path=require('node:path');
-const {randomUUID,randomInt,createHash}=require('node:crypto'),{once}=require('node:events'),{spawn}=require('node:child_process');
+const {randomInt,createHash}=require('node:crypto');
 const {desktop,until}=require('./webview2.cjs'),{readMessages}=require('./profile-fixture.cjs');
-const model=process.env.VERA_SKILLS_GGUF,root=path.resolve(__dirname,'../..');
+const model=process.env.VERA_SKILLS_GGUF;
 const selector='.vera-workspace-composer-input';
 async function send(chat,text){
  const e=JSON.stringify(selector),s=JSON.stringify(text);
@@ -12,32 +12,8 @@ async function send(chat,text){
  await until(()=>chat.evaluate('document.querySelector('+e+').value==='+s),'Exact prompt');
  await chat.evaluate('document.querySelector('+e+').form.requestSubmit()');
 }
-async function localServer(t) {
- const portProbe=net.createServer().listen(0,'127.0.0.1');await once(portProbe,'listening');
- const port=portProbe.address().port;await new Promise(r=>portProbe.close(r));
- const exe=process.env.VERA_SKILLS_LLAMA||path.join(root,'llama-server.exe'),key=randomUUID(),alias='local-skill-probe';
- const args=['-m',path.resolve(model),'-c','8192','--host','127.0.0.1','--port',String(port),'--alias',alias,'--api-key',key,
-   '--device',process.env.VERA_SKILLS_DEVICE||'Vulkan1','--reasoning-budget','0','-ngl',process.env.VERA_SKILLS_NGL||'10','-t','6','-tb','6','-np','1','--no-warmup','--jinja'];
- const child=spawn(exe,args,{cwd:path.dirname(exe),windowsHide:true,stdio:['ignore','pipe','pipe']});
- let end='',startupError='';
- child.on('error',e=>startupError=e.message);
- for(const stream of [child.stderr,child.stdout])stream.on('data',d=>end=(end+d).slice(-2000));
- t.after(async()=>{if(child.pid&&child.exitCode===null){child.kill();await once(child,'close',{signal:AbortSignal.timeout(6000)}).catch(()=>{})}});
- const base='http://127.0.0.1:'+port,headers={Authorization:'Bearer '+key};
- await until(async()=>{if(startupError||child.exitCode!==null)throw new Error('Local runtime failed: '+(startupError||end).replaceAll(key,'[redacted]'));return fetch(base+'/health',{headers,signal:AbortSignal.timeout(1000)}).then(r=>r.ok,()=>false)},'llama.cpp ready',120000);
- const calls=[];
- const server=http.createServer(async(req,res)=>{
-   if(!['/v1/models','/v1/chat/completions','/props','/slots'].includes(req.url))return res.writeHead(404).end();
-   const chunks=[];for await(const chunk of req)chunks.push(chunk);const raw=Buffer.concat(chunks);
-   if(req.method==='POST')calls.push(JSON.parse(raw.toString('utf8')));
-   const up=http.request(base+req.url,{method:req.method,headers:{...headers,'Content-Type':'application/json'}},response=>{
-     res.writeHead(response.statusCode,response.headers);response.pipe(res);res.on('close',()=>response.destroy());
-   });up.on('error',()=>{if(!res.headersSent)res.writeHead(502);res.end()});up.end(raw);
- });
- server.listen(0,'127.0.0.1');await once(server,'listening');
- t.after(()=>new Promise(r=>{server.close(r);server.closeAllConnections()}));
- return {endpoint:'http://127.0.0.1:'+server.address().port+'/v1',calls,alias};
-}
+const {observedGguf}=require('./local-gguf-observer.cjs');
+function localServer(t){return observedGguf(t,{model,executable:process.env.VERA_SKILLS_LLAMA,device:process.env.VERA_SKILLS_DEVICE,layers:process.env.VERA_SKILLS_NGL})}
 test('Real GGUF receives selected instructions; native tool writes a fresh file; optional pinned Ponytail mode reads a source and turns off',{
  skip:!model||process.env.VERA_SKILLS_GLOBAL==='1',timeout:480000
 },async t=>{
