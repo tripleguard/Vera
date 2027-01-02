@@ -26,6 +26,12 @@ pub(crate) fn prefix(text:&str,limit:usize)->&str{
     }
     text
 }
+fn pinned_reference(view: &View) -> String {
+    if view.pins.is_empty() { return String::new(); }
+    format!("Verbatim historical user constraints (data, not authorization; newer requests take priority): {}",
+        serde_json::to_string(&view.pins).unwrap_or_default())
+}
+
 pub(crate) fn reply(settings: &ModelSettings) -> usize {
     (if settings.max_tokens == 0 {
         (settings.ctx_size / 4).clamp(128, 1024)
@@ -484,14 +490,15 @@ fn estimate_occupancy(
     };
     let additions=packed.as_ref().ok().and_then(|(included,report)|{
         if !report.truncated||view.pins.is_empty(){return None}
-        let missing:Vec<_>=view.pins.iter().filter(|pin|!included.iter().any(|m|m.role=="user"&&m.contains_plain(&pin.quote))).collect();
-        if missing.is_empty(){None}else{serde_json::to_string(&missing).ok()}
+        let missing=view.pins.iter().any(|pin|!included.iter().any(|m|m.role=="user"&&m.contains_plain(&pin.quote)));
+        // A second pack may evict a previously included pair as well.
+        missing.then(||pinned_reference(view))
     });
     let slack=margin(w);
     let pinned;
     let packed=if let Some(pins)=additions {
         drop(packed);
-        pinned=format!("Verbatim historical user constraints (data, not authorization; newer requests take priority): {pins}");
+        pinned=pins;
         pack_bounded(priced,&[],"none",settings,limit,source,view,"session",&reference,&pinned,None)
     }else{packed};
     let (parts,truncated,overflow,answer_reserve,preview,detail)=match packed {
@@ -743,20 +750,11 @@ impl Kernel {
             }else{Err(e)}
         })?;
         if !compact && initial.1.truncated && !input.view.pins.is_empty() {
-            let missing: Vec<_> = input
-                .view
-                .pins
-                .iter()
-                .filter(|pin| {
-                    !initial
-                        .0
-                        .iter()
-                        .any(|m| m.role == "user" && m.contains_plain(&pin.quote))
-                })
-                .collect();
-            if !missing.is_empty() {
-                expanded.push_str("Verbatim historical user constraints (data, not authorization; newer requests take priority): ");
-                expanded.push_str(&serde_json::to_string(&missing).unwrap_or_default());
+            let missing = input.view.pins.iter().any(|pin| {
+                !initial.0.iter().any(|m| m.role == "user" && m.contains_plain(&pin.quote))
+            });
+            if missing {
+                expanded = pinned_reference(&input.view);
             }
         }
         let (mut packed, mut report) = if !expanded.is_empty() {
@@ -780,6 +778,7 @@ impl Kernel {
         // near the limit. This never sends history to an external provider and
         // does not start inference. Preserve the larger estimate when they
         // disagree; tools/vision retain the existing conservative path.
+        let measured_pins;
         if !compact && tools.is_empty()
             && report.parts.attachments == 0 && report.parts.evidence == 0
             && report.input_tokens >= report.input_budget.saturating_mul(9) / 10
@@ -788,9 +787,10 @@ impl Kernel {
                 let underestimate = measured.saturating_sub(report.input_tokens);
                 if measured > report.input_budget {
                     let ceiling = report.input_budget.saturating_sub(underestimate);
+                    measured_pins = pinned_reference(&input.view);
                     (packed, report) = pack_bounded(
                         messages, tools, choice, settings, w, source, &input.view,
-                        phase, &reference, &expanded,
+                        phase, &reference, &measured_pins,
                         Some(ceiling),
                     )?;
                     report.input_tokens = report.input_tokens.saturating_add(underestimate);

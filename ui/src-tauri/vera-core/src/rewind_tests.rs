@@ -31,6 +31,7 @@ fn answer(k: &Kernel, s: &str, t: &str, text: &str, names: &[&str]) -> u64 {
         .iter()
         .enumerate()
         .map(|(i, name)| ToolReceipt {
+            text_offset: 0,
             id: format!("{t}:{i}"),
             name: (*name).into(),
             outcome: "ok".into(),

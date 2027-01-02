@@ -39,3 +39,21 @@ test('chronology: actual thought boundaries, serial starts/results, no diagnosti
     assert.equal(turn.steps[1].args,undefined);assert.equal(turn.terminal,'cancelled');
     assert.doesNotMatch(JSON.stringify(turn),/private|fields/);
 });
+test('tools alternate with real public text; adjacent calls form one run, also after reload',()=>{
+    const {splitToolTurn,readToolReceipts,turnSteps}=require('../src/services/toolActivity.ts');
+    const before='Нашёл 🗂️.\n\n', after='Now checking.', text=before+after;
+    const steps=['shell','browser','read_text_file'].map((name,i)=>({name,key:String(i),textOffset:i?before.length:0,result:'RAW-CANARY',outcome:'ok'}));
+    const receipts=readToolReceipts(steps.map(s=>({name:s.name,text_offset:s.textOffset,outcome:s.outcome})));
+    const shape=seq=>splitToolTurn(text,seq).map(p=>p.kind==='tools'?seq.slice(p.start,p.end).map(s=>s.name):text.slice(p.start,p.end));
+    const ordered=[['shell'],before,['browser','read_text_file'],after];
+    assert.deepEqual(shape(steps),ordered);assert.deepEqual(shape(receipts),ordered);
+    assert.deepEqual(shape(turnSteps(steps,receipts)),ordered);
+    assert.ok(!JSON.stringify(receipts).includes('CANARY'));assert.equal(turnSteps(steps.slice(1),receipts),receipts);
+    assert.deepEqual(splitToolTurn(before,steps).at(-1),{kind:'tools',start:1,end:3}); // stopped mid-run
+    for(const invalid of [undefined,-1,Number.NaN,999,before.indexOf('🗂')+1]){
+        const bad=steps.map((s,i)=>i===1?{...s,textOffset:invalid}:s);
+        assert.deepEqual(shape(bad),[steps.map(s=>s.name),text]);
+    }
+    const reversed=steps.map((s,i)=>({...s,textOffset:[2,0,3][i]}));
+    assert.deepEqual(shape(reversed),[steps.map(s=>s.name),text]);
+});

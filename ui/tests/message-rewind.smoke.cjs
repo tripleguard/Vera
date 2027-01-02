@@ -85,7 +85,8 @@ for(const locale of ['ru','en'])test('Staged rewind UI '+locale+': direct pencil
     await chat.command('Emulation.setDeviceMetricsOverride',{width:390,height:700,deviceScaleFactor:1,mobile:false});
     const hideSessions='.session-sidebar-top button[aria-label='+q(locale==='ru'?'Скрыть сессии':'Hide sessions')+']';
     if(await chat.evaluate('!!document.querySelector('+q(hideSessions)+')'))await click(chat,hideSessions);
-    await absent(chat,'.session-sidebar','Narrow drawer closed so the whole composer is accessible');
+    // The drawer remains mounted to preserve search and scroll. Wait for hidden, inert and offscreen, not teardown.
+    await wait(chat,'(()=>{const d=document.querySelector("#sessions-drawer");return d?.inert && d.getAttribute("aria-hidden")==="true" && d.getBoundingClientRect().right<=1})()','Narrow drawer closed so the whole composer is accessible');
     for(const theme of ['sakura','obsidian','daylight','graphite','terminal','aurora']){
         await widget.evaluate('window.veraDesktop.send("theme-updated",'+q(theme)+');true');
         await wait(chat,'document.documentElement.dataset.veraTheme==='+q(theme),'Theme changed');

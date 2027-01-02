@@ -21,7 +21,7 @@ import { tr, fmt, intlLocale, useVeraLocale, setVeraLocale, type VeraLocale } fr
 import { workspaceFolderError } from './services/workspaceFolderErrors';
 import { WorkspaceLogPanel, type LogEntry } from './components/WorkspaceLogPanel';
 import { ToolActivity } from './components/ToolActivity';
-import { indexToolTurns, readToolReceipts, type ToolStep } from './services/toolActivity';
+import { indexToolTurns, readToolReceipts, splitToolTurn, turnSteps, type ToolTurn, type ToolStep } from './services/toolActivity';
 import { addEntry, diagnosticText, TurnLogBuffer, toolSummary, chatCommand } from './services/modelJournal';
 import { WorkspaceFileMenu, WorkspaceFileNameDialog, type WorkspaceFileMenuPosition, type WorkspaceFileTarget } from './components/WorkspaceFileMenu';
 import { Fragment, Component, useSyncExternalStore, useEffect, useState, useRef, useCallback, useMemo, useLayoutEffect, useId, memo, lazy, Suspense, type ReactNode } from 'react';
@@ -1744,6 +1744,8 @@ interface Message {
     pendingTaskId?: string;
     toolTaskId?: string;
     toolReceipts?: ToolStep[];
+    uncertainToolOrder?: boolean;
+    suppressParsedReceipt?: boolean;
     streamKey?: string;
     thoughts?: string;
     processingDurationMs?: number;
@@ -2003,7 +2005,7 @@ const MessageBubble = memo(function MessageBubble({
                             streaming={msg.streaming && !msg.text}
                             durationMs={msg.processingDurationMs}
                         />}
-                        <AssistantMessageText text={msg.text} isLightMode={isLightMode} streaming={msg.streaming} chips={SourceChips} showReceipt={!msg.generatedFile} />
+                        <AssistantMessageText text={msg.text} isLightMode={isLightMode} streaming={msg.streaming} chips={SourceChips} showReceipt={!msg.generatedFile && !msg.suppressParsedReceipt} />
                         {msg.generatedFile && <button className="message-file-action message-generated-file" title={msg.generatedFile.path}
                             onClick={async()=>{try{if(!ipcRenderer) throw new Error(tr("Команда доступна в настольной Vera"));const file=msg.generatedFile!;if(isOfficePath(file.path)){requestOffice(file.path);return;}await ipcRenderer.invoke(/\.py$/i.test(file.name)?'workspace-reveal-item':'workspace-open-file',file.path);}catch(e){window.alert(String(e));}}}>
                             <FolderOpen size={14}/>{msg.generatedFile.name} · {formatFileSize(msg.generatedFile.size)}</button>}
@@ -2039,6 +2041,27 @@ const MessageRow = memo(function MessageRow({
             {showActions && <MessageRewindActions onChoose={() => onRewind?.(msg)}/>}
         </div>
     );
+});
+
+const AssistantTurn = memo(function AssistantTurn({msg, trace, pending, stopping, ...row}: MessageProps & {
+    trace?: ToolTurn; pending: boolean; stopping: boolean;
+}) {
+    const steps = useMemo(() => turnSteps(trace?.steps, msg.toolReceipts), [trace?.steps, msg.toolReceipts]);
+    if (!steps.length) return <MessageRow msg={msg} {...row}/>;
+    const parts = splitToolTurn(msg.text, steps, msg.uncertainToolOrder);
+    const firstText = parts.findIndex(p => p.kind === 'text');
+    const lastText = parts.reduce((last,p,i) => p.kind === 'text' ? i : last, -1);
+    const liveDetails = steps.some(s => !s.historical);
+    const fallback = trace?.terminal === 'cancelled' ? 'cancelled' : trace?.terminal === 'failed' ? 'failed' : pending ? 'running' : 'unknown';
+    return <>{parts.map((p,i) => {
+        if (p.kind === 'tools') return <ToolActivity key={'tools:'+steps[p.start].key} steps={steps.slice(p.start,p.end)}
+            thoughts={liveDetails ? trace?.thoughts?.filter(n=>n>=p.start && (n<p.end || n===p.end && p.end===steps.length)).map(n=>n-p.start) : undefined}
+            fallback={fallback} continuing={i===parts.length-1 && pending && !trace?.terminal && !stopping}/>;
+        return <MessageRow key={'text:'+p.start} {...row} msg={{...msg, text:msg.text.slice(p.start,p.end),
+            thoughts: i===firstText ? msg.thoughts : undefined, storedId:i===lastText ? msg.storedId : undefined,
+            suppressParsedReceipt: !!msg.generatedFile, streaming: Boolean(msg.streaming && i===parts.length-1), generatedFile:i===lastText ? msg.generatedFile : undefined,
+            tokensPerSecond:i===lastText ? msg.tokensPerSecond : undefined}}/>;
+    })}{firstText<0 && (msg.thoughts || msg.generatedFile) && <MessageRow msg={msg} {...row}/>}</>;
 });
 
 async function copyImageToClipboard(src: string): Promise<void> {
@@ -3379,6 +3402,7 @@ function ChatView({
         if (messages.length <= renderWindow) return messages;
         return messages.slice(-renderWindow);
     }, [messages, renderWindow]);
+    const assistantTaskIds = useMemo(() => new Set(visibleMessages.flatMap(m => m.role==='assistant' && m.toolTaskId ? [m.toolTaskId] : [])), [visibleMessages]);
     const loadOlderMessages = useCallback(async () => {
         if (!activeSessionId || !hasMoreHistory || historyCursor == null || loadingOlder) return;
         const sessionId = activeSessionId;
@@ -3516,7 +3540,9 @@ function ChatView({
             window.cancelAnimationFrame(chunkFlushRafRef.current);
             chunkFlushRafRef.current = null;
         }
-        setMessages(prev => prev.map(message => message.streaming ? { ...message, streaming: false } : message));
+        const drafts = [...streamDraftsRef.current.values()].filter(d => d.sessionId === activeSessionIdRef.current);
+        setMessages(prev => drafts.reduce((next, d) => mergeAssistantMessage(next, d.message), prev)
+            .map(message => message.streaming ? { ...message, streaming: false } : message));
     }, []);
 
     const handleStop = useCallback(() => {
@@ -3537,6 +3563,7 @@ function ChatView({
         const text = String(chunk.text || '');
         const message: Message = {
             role: 'assistant',
+            toolTaskId: taskId,
             streamKey: key,
             streaming: true,
             text: (previous?.text || '') + (chunk.type === 'chat_chunk' ? text : ''),
@@ -3696,6 +3723,7 @@ function ChatView({
                                 });
                             }
                         }
+                        if (taskId && (data.type === 'tool_call' || data.type === 'tool_result') && closedStreamsRef.current.has(taskId)) return;
                         const eventSession = typeof data.session_id === 'string' ? data.session_id : null;
                         if (eventSession && taskId) {
                             if (data.type === 'thought_chunk' && !stoppingTasksRef.current.has(taskId)
@@ -3728,6 +3756,9 @@ function ChatView({
                                 ...metadata,
                                 text: data.text,
                                 storedId: data.message_id,
+                                toolTaskId: taskId,
+                                toolReceipts: readToolReceipts(data.metadata?.tool_receipts),
+                                uncertainToolOrder: !data.metadata?.tool_receipts && !!draft?.text && !data.text.startsWith(draft.text),
                                 streamKey,
                                 thoughts: metadata.thoughts ?? draft?.thoughts,
                             };
@@ -3742,7 +3773,10 @@ function ChatView({
                             return;
                         }
                         if (data.type === 'task_status' && ['completed', 'cancelled', 'failed'].includes(data.state)) {
+                            const lastDraft = streamDraftsRef.current.get(streamKey)?.message;
                             closeStream(streamKey, taskId);
+                            if (lastDraft && !stoppingTasksRef.current.has(taskId) && sessionId === activeSessionIdRef.current)
+                                setMessages(previous => previous.some(m=>m.streamKey===streamKey && !m.streaming) ? previous : mergeAssistantMessage(previous,lastDraft));
                             if (sessionId === activeSessionIdRef.current) {
                                 setMessages(previous => previous.map(message => message.streaming && message.streamKey === streamKey
                                     ? { ...message, streaming: false } : message));
@@ -3750,9 +3784,18 @@ function ChatView({
                         }
                         // Project the same bounded tool event into the journal and the chat, even if a different session is open.
                         if (data.type === 'tool_call') {
+                            if (taskId && eventSession && !closedStreamsRef.current.has(taskId) && !stoppingTasksRef.current.has(taskId)) {
+                                // A tools-first turn gets a stable row before any text arrives.
+                                // An open transcript then stays open as answer tokens stream in.
+                                if (!streamDraftsRef.current.has(streamKey)) enqueueChunk({type:'chat_chunk', session_id:sessionId, text:''}, taskId);
+                                const current = streamDraftsRef.current.get(streamKey)?.message;
+                                if (current && sessionId === activeSessionIdRef.current && sessionHydratedRef.current)
+                                    setMessages(previous => mergeAssistantMessage(previous, current));
+                            }
+                            const textOffset = data.text_offset ?? (streamDraftsRef.current.get(streamKey)?.message.text.length || 0);
                             const args = toolSummary(data.args);
                             appendLog(fmt("Запуск инструмента: {0}", [data.name]), 'info', args, sessionId, taskId,
-                                {phase:'call', name:data.name, step:data.step, preview:chatCommand(data.name,data.chat_args ?? data.args)});
+                                {phase:'call', name:data.name, step:data.step, textOffset, preview:chatCommand(data.name,data.chat_args ?? data.args)});
                         } else if (data.type === 'tool_result') {
                             const outcome = data.outcome || data.status;
                             const labels: Record<string, string> = {
@@ -3763,7 +3806,7 @@ function ChatView({
                                 `${data.name}: ${labels[outcome] || tr("ошибка")}`,
                                 outcome === 'ok' ? 'success' : outcome === 'error' ? 'error' : 'info',
                                 JSON.stringify({output_chars: String(data.result ?? '').length, error_code: data.error_code}), sessionId, taskId,
-                                {phase:'result', name:data.name, step:data.step, outcome, preview:diagnosticText(data.result && String(data.result)), errorCode:data.error_code, clipped:data.output_truncated === true},
+                                {phase:'result', name:data.name, step:data.step, textOffset:data.text_offset, outcome, preview:diagnosticText(data.result && String(data.result)), errorCode:data.error_code, clipped:data.output_truncated === true},
                             );
                         } else if (data.type === 'task_status') {
                             const taskLabels: Record<string, string> = {
@@ -4524,20 +4567,15 @@ function ChatView({
                         const absoluteIdx = messages.length - visibleMessages.length + idx;
                         const rowId = `${absoluteIdx}-${msg.role}`;
                         const trace = msg.toolTaskId ? toolTurns.get(msg.toolTaskId) : undefined;
-                        const pending = msg.toolTaskId && chatTasks[msg.toolTaskId];
+                        const pending = msg.toolTaskId ? chatTasks[msg.toolTaskId] : undefined;
                         return (<Fragment key={rowId}>
-                            {msg.toolReceipts && !trace?.steps.length && <ToolActivity steps={msg.toolReceipts}/>}
-                            <MessageRow
-                                msg={msg}
-                                isLightMode={isLightMode}
-                                onImageOpen={handleImageOpen}
-                                onImageContextMenu={openImageContextMenu}
-                                onRewind={rewindEnabled ? chooseRewind : undefined}
-                            />
-                            {msg.role === 'user' && trace && <ToolActivity steps={trace.steps} thoughts={trace.thoughts}
-                                continuing={Boolean(pending && !trace.terminal && !hasActiveStreamingMessage && !isStopping)} fallback={
-                                trace.terminal === 'cancelled' ? 'cancelled' : trace.terminal === 'failed' ? 'failed' :
-                                pending ? 'running' : 'unknown'}/>}
+                            {msg.role === 'assistant' ? <AssistantTurn msg={msg} trace={trace} pending={Boolean(pending)}
+                                stopping={Boolean(pending?.stopping)} isLightMode={isLightMode}
+                                onImageOpen={handleImageOpen} onImageContextMenu={openImageContextMenu}/>
+                            : <MessageRow msg={msg} isLightMode={isLightMode} onImageOpen={handleImageOpen}
+                                onImageContextMenu={openImageContextMenu} onRewind={rewindEnabled ? chooseRewind : undefined}/>}
+                            {msg.role==='user' && msg.toolTaskId && !assistantTaskIds.has(msg.toolTaskId) && !!trace?.steps.length && !pending &&
+                                <ToolActivity steps={trace.steps} thoughts={trace.thoughts} fallback={trace.terminal==='cancelled'?'cancelled':trace.terminal==='failed'?'failed':'unknown'}/>}
                             {timelineScope&&msg.storedId&&compactMarkers?.get(msg.storedId)?.map(marker=><CompactMarker
                                 key={timelineScope.epoch+marker.id} scope={timelineScope} marker={marker}/>)}
                         </Fragment>);

@@ -594,6 +594,7 @@ pub(crate) struct ToolCall {
 
 #[derive(Clone, Serialize)]
 pub(crate) struct ToolReceipt {
+    pub text_offset: usize,
     pub id: String,
     pub name: String,
     pub outcome: &'static str,

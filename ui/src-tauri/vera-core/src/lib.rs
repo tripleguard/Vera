@@ -280,6 +280,7 @@ pub enum Event {
         args: Value,
         #[serde(skip_serializing_if = "Option::is_none")]
         chat_args: Option<Value>,
+        text_offset: usize,
         #[serde(skip_serializing_if = "Option::is_none")]
         step: Option<usize>,
     },
@@ -289,6 +290,7 @@ pub enum Event {
         name: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         step: Option<usize>,
+        text_offset: usize,
         status: &'static str,
         outcome: &'static str,
         error_code: Option<&'static str>,
@@ -395,6 +397,9 @@ struct Active {
     emitted: usize,
     last_emit: Instant,
     tools: Vec<ToolReceipt>,
+    // Position in already-published assistant text at dispatch; never a model draft or tool payload.
+    tool_text_offset: usize,
+    tool_text_bytes: usize,
     tool_failed: bool,
     plan_ready: bool,
     search_pose: Option<&'static str>,
@@ -1543,6 +1548,8 @@ impl Kernel {
                 emitted: 0,
                 last_emit: Instant::now(),
                 tools: Vec::new(),
+                tool_text_offset: 0,
+                tool_text_bytes: 0,
                 tool_failed: false,
                 plan_ready: false,
                 search_pose: None,
@@ -1694,7 +1701,11 @@ impl Kernel {
                         && request.attachment_id.is_none() && inner.queue.is_empty() {
                         reaction = mini_reaction::classify(&request.text, &draft);
                     }
-                    self.emit(request.message(Role::Assistant, draft, id, generated_file.map(|file|serde_json::json!({"generated_file":file}))));
+                    let mut meta = generated_file.map(|file| serde_json::json!({"generated_file":file}));
+                    if !tools.is_empty() {
+                        meta.get_or_insert_with(|| serde_json::json!({}))["tool_receipts"] = serde_json::json!(tools);
+                    }
+                    self.emit(request.message(Role::Assistant, draft, id, meta));
                     request.event(
                         if tool_failed {
                             TaskState::Failed
@@ -1781,12 +1792,21 @@ impl Kernel {
         {
             return Err(StreamError::SkillToolDenied);
         }
+        // delta() coalesces short bursts; finish the visible prefix before announcing this tool.
+        if active.emitted < active.draft.len() {
+            self.emit(active.request.chunk(active.draft[active.emitted..].into()));
+            active.emitted = active.draft.len();
+            active.last_emit = Instant::now();
+        }
+        active.tool_text_offset += active.draft[active.tool_text_bytes..].encode_utf16().count();
+        active.tool_text_bytes = active.draft.len();
         active.search_pose = widget_search_pose(name);
         active.file_search_started = (name == "search_local_files").then(Instant::now);
         self.emit(Event::ToolCall {
             name: name.into(),
             args: tool_diagnostics::summary(args),
             chat_args: tool_diagnostics::command_preview(name, args),
+            text_offset: active.tool_text_offset,
             step: tools::shell::is_read_tool(name).then_some(active.tools.len() + 1),
             task_id: active.request.task_id.clone(),
             session_id: active.request.session_id.clone(),
@@ -1845,12 +1865,14 @@ impl Kernel {
             outcome: result.outcome,
             error_code: result.error_code,
             artifact: result.verified_artifact(&call.function.name),
+            text_offset: active.tool_text_offset,
         });
         // The chat and diagnostic log share a bounded transient preview; raw process output is not persisted.
         let output = native_text::tool_text(language, &call.function.name, result);
         let end = output.floor_char_boundary(output.len().min(8 * 1024));
         let output_truncated = end < output.len() || result.source_clipped || output.ends_with("[вывод сокращён]");
         self.emit(Event::ToolResult {
+            text_offset: active.tool_text_offset,
             name: call.function.name.clone(),
             step: tools::shell::is_read_tool(&call.function.name).then_some(active.tools.len()),
             status: if failed { "error" } else { "ok" },
@@ -1970,6 +1992,19 @@ impl Kernel {
         input.layers.runtime=context::tokens(&stamp);
         input.layers.spans[2]=(input.system.len(),input.system.len()+1+stamp.len());
         input.system=Arc::from(format!("{}\n{stamp}",input.system));
+        // Explicit local continuation is resolved before any public search.
+        // Background tool results never authorize these controls.
+        if input.evidence.is_none() {
+            if let Some(reply) = self.plan_command(input)? {
+                return self.delta(&reply);
+            }
+            if let Some(saved) = input.resume.clone() {
+                if saved.inquiry() && !saved.same_workspace(input) {
+                    return self.delta(input.language.pick("Выберите исходную рабочую папку этой задачи.", "Choose the original workspace for this task."));
+                }
+                return self.run_plan(input, saved).await;
+            }
+        }
         if direct {
             if let Some(query) = web_context::release::query(&input.context) {
                 return self.complete_web(WebRequest::Search(query), input).await;
@@ -2025,15 +2060,6 @@ impl Kernel {
                 ToolPlan::empty()
             };
             return self.complete_plan(input, plan, false, Some(saved)).await;
-        }
-        if let Some(reply) = self.plan_command(input)? {
-            return self.delta(&reply);
-        }
-        if let Some(saved) = input.resume.clone() {
-            if saved.inquiry() && !saved.same_workspace(input) {
-                return self.delta(input.language.pick("Выберите исходную рабочую папку этой задачи.", "Choose the original workspace for this task."));
-            }
-            return self.run_plan(input, saved).await;
         }
         if input.skill.as_ref().is_none_or(|s|s.is_unrestricted()) && input.attachment.is_none() && input.resume.is_none() {
             if let Some(job) = input
@@ -2499,7 +2525,13 @@ impl Kernel {
     }
 
     async fn run_plan(&self, input: &TurnInput, saved: plan::Plan) -> Result<(), StreamError> {
-        let tools = ToolPlan::stages(saved.stages.iter());
+        let tools = if saved.resumed_create().is_some() {
+            let mut tools = ToolPlan::coding(&tools::project::Intent { write: true, ..Default::default() });
+            tools.retain(|t| t == Tool::Write);
+            tools
+        } else {
+            ToolPlan::stages(saved.stages.iter())
+        };
         if tools.permits(Tool::Shell) && input.workspace.is_none() {
             return self.delta(input.language.pick("Выберите рабочую папку проекта в панели файлов Веры.", "Choose your project folder in Vera’s file panel."));
         }
@@ -2509,7 +2541,7 @@ impl Kernel {
     async fn confirm_plan(&self, input:&TurnInput, saved:&plan::Plan, writes:&tools::project::Writes) -> Result<bool,StreamError> {
         if let Some(root) = &input.workspace {
             if let Err(path) = writes.verify(root).await {
-                self.delta(&format!("{} `{path}`", input.language.pick(
+                self.incomplete_turn(input,&format!("{} `{path}`", input.language.pick(
                     "Не удалось подтвердить итоговое содержимое файла",
                     "Could not confirm final file contents for")))?;
                 return Ok(false);
@@ -2529,6 +2561,7 @@ impl Kernel {
     ) -> Result<(), StreamError> {
         let context = &input.context;
         let user_text = &context.last().ok_or(StreamError::InvalidFrame)?.1;
+        let resumed_create = durable.as_ref().is_some_and(|p| p.resumed_create().is_some());
         let settings = &input.settings;
         let recent_tab = input.recent_tab;
         let workspace = plan.permits(Tool::Shell) || durable.is_some();
@@ -2548,7 +2581,12 @@ impl Kernel {
             plan.restrict(skill.allowed_tools());
         }
         if plan.permits(Tool::BrowserRead) && !self.browser.attached() {
-            return self.delta(input.language.pick("Откройте встроенный браузер Веры в этом чате.", "Open Vera’s built-in browser in this chat."));
+            let message=input.language.pick("Откройте встроенный браузер Веры в этом чате.", "Open Vera’s built-in browser in this chat.");
+            return if durable.as_ref().is_some_and(|p| p.missing().next().is_some()) {
+                self.incomplete_turn(input,message)
+            } else {
+                self.delta(message)
+            };
         }
         if plan.too_many_paths() || durable.as_ref().is_some_and(|p| p.stages.iter().filter(|s| matches!(s, plan::Stage::File(_))).count() > tools::MAX_NAMED_PATHS) {
             return self.delta(input.language.pick("Укажите до 12 путей за один запрос.", "You can include up to 12 paths per request."));
@@ -2699,7 +2737,7 @@ impl Kernel {
                 return self.delta(&format!("{}{}",input.language.pick("Файлы не изменены.", "No files were changed."),web.footer));
             }
         }
-        let allow_lookup = public_task && spreadsheet.is_none()
+        let allow_lookup = !resumed_create && public_task && spreadsheet.is_none()
             && brief.is_none()
             && web_context::can_offer(user_text)
             && (!coding || !input.fresh_project || tools::new_project::standalone_site(user_text));
@@ -2726,7 +2764,7 @@ impl Kernel {
             && !plan.permits(Tool::ExecShell) && input.skill.is_none();
         let discover = local_read && durable.as_ref().is_some_and(|p| p.stages.as_slice()==[plan::Stage::Project,plan::Stage::Answer])
             && tools::words_outside_quotes(user_text).iter().any(|w| matches!(w.as_str(),"find"|"locate"|"search"|"найди"|"отыщи"|"поищи"));
-        let research = !discover && input.html_entry.is_none() && (optional || durable.is_some())
+        let research = !resumed_create && !discover && input.html_entry.is_none() && (optional || durable.is_some())
             && !selected_skill
             && !plan.text_only
             && input.skill.is_none()
@@ -2770,7 +2808,7 @@ impl Kernel {
                             | "repository"
                     )
                 });
-        let mut direct_outputs = input.html_entry.is_some();
+        let mut direct_outputs = resumed_create || input.html_entry.is_some();
         let mut artifact_written = false;
         let mut writes = tools::project::Writes::default();
         if input.skill.is_none() && project_turn {
@@ -2828,8 +2866,7 @@ impl Kernel {
                 && saved.stages.len() > 2
             {
                 let items = saved
-                    .stages
-                    .iter()
+                    .missing()
                     .filter_map(|s| {
                         if let plan::Stage::Output(path) = s {
                             Some(path.as_str())
@@ -2841,7 +2878,11 @@ impl Kernel {
                     .join(", ");
                 system = Arc::from(format!("{system}\nДо запуска и проверки запиши каждый файл через project_write: {items}."));
             }
-            if mixed || input.resume.is_some() {
+            if resumed_create {
+                system = Arc::from(format!("{system}\n{}", input.language.pick(
+                    "Создай только отсутствующий файл текущего запроса. Ранее подтверждённые записи не повторяй.",
+                    "Create only the missing file in the current request. Do not repeat previously confirmed writes.")));
+            } else if mixed || input.resume.is_some() {
                 system = Arc::from(format!("{}\n{}", system, saved.instruction()));
             }
         }
@@ -2866,6 +2907,10 @@ impl Kernel {
             context = &after;
         }
         if definitions.is_empty() && !research && !allow_lookup && !memory_turn {
+            if let Some(saved)=durable.as_ref().filter(|p|p.missing().next().is_some()) {
+                // A text-only answer cannot certify outstanding tool actions.
+                return self.incomplete_turn(input,&saved.pending_summary());
+            }
             let mut messages = model_messages(system, context);
             messages[0].layers=Some(&layers);
             if let Some(m)=messages.last_mut().filter(|m| !project_note.is_empty() && m.role=="user" && m.plain_text().is_some_and(|s|s.starts_with(&project_note))) {m.project_prefix=Some(layers.project_bytes);}
@@ -2999,7 +3044,7 @@ impl Kernel {
                     .await?;
                 used += evidence.count() - start;
                 if evidence.empty() || coding && evidence.missing() {
-                    return self.delta(&format!(
+                    return self.incomplete_turn(input,&format!(
                         "Не нашла подтверждения. {}. Уточните исходные данные.",
                         saved.pending_summary()
                     ));
@@ -3158,7 +3203,7 @@ impl Kernel {
             let exhausted =
                 finish || used >= limit || budget.as_ref().is_some_and(|b| b.finish(used));
             if exhausted && (auto_site.pending() || auto_site.problem().is_some()) {
-                return self.delta(&format!(
+                return self.incomplete_turn(input,&format!(
                     "Проверка сайта не завершена. {} {}",
                     budget.as_ref().map_or("", |b| b.stop_notice(input.language)),
                     auto_site.problem().unwrap_or_default()
@@ -3171,7 +3216,7 @@ impl Kernel {
                     .is_some_and(|p| !p.stages.contains(&plan::Stage::Project));
             if exhausted && coding {
                 if let Some(saved) = durable.as_ref().filter(|p| p.missing().next().is_some()) {
-                    return self.delta(&format!(
+                    return self.incomplete_turn(input,&format!(
                         "{} {}",
                         budget.as_ref().map_or("", |b| b.stop_notice(input.language)),
                         saved.pending_summary()
@@ -3564,7 +3609,7 @@ impl Kernel {
             }
             if calls.iter().any(|c| c.function.name == "plan_task") {
                 if !offer {
-                    return self.delta(input.language.pick("Дополнительные шаги не разрешены. План оставлен открытым.", "Additional steps were not authorized. The plan is still open."));
+                    return self.incomplete_turn(input,input.language.pick("Дополнительные шаги не разрешены. План оставлен открытым.", "Additional steps were not authorized. The plan is still open."));
                 }
                 let saved =
                     durable.get_or_insert_with(|| plan::Plan::new(user_text, input, vec![], false));
@@ -3578,7 +3623,7 @@ impl Kernel {
                 continue;
             }
             if research && calls.is_empty() && plan::research::invalid(&draft) {
-                return self.delta(input.language.pick("Не удалось получить итоговый ответ. План оставлен открытым.", "No final answer was available. The plan is still open."));
+                return self.incomplete_turn(input,input.language.pick("Не удалось получить итоговый ответ. План оставлен открытым.", "No final answer was available. The plan is still open."));
             }
             if calls.is_empty() {
                 if let Some((_,message))=&simple_repair {return self.incomplete_turn(input,message)}
@@ -3587,7 +3632,7 @@ impl Kernel {
                     return self.incomplete_turn(input,format!("{prefix} {message}").trim());
                 }
                 if let Some(problem) = auto_site.problem() {
-                    return self.delta(&format!("Исправление не подтверждено. {problem}"));
+                    return self.incomplete_turn(input,&format!("Исправление не подтверждено. {problem}"));
                 }
                 if groups.is_empty() && !optional {
                     return Err(StreamError::MissingTool);
@@ -3612,10 +3657,11 @@ impl Kernel {
                             return Ok(());
                         }
                     }
-                    return self.delta(input.language.pick("Не удалось завершить анализ проекта по полученным данным.", "I couldn’t finish analyzing the project with the available information."));
+                    return self.incomplete_turn(input,input.language.pick("Не удалось завершить анализ проекта по полученным данным.", "I couldn’t finish analyzing the project with the available information."));
                 }
                 if let Some(saved) = &durable {
-                    if saved.missing().next().is_none() && !exhausted {
+                    if saved.missing().next().is_none() {
+                        // The last permitted action may itself finish the plan.
                         if !self.confirm_plan(input,saved,&writes).await? {return Ok(())}
                     } else if saved.missing().next().is_some() {
                         let labels = saved
@@ -3624,14 +3670,14 @@ impl Kernel {
                             .collect::<Vec<_>>()
                             .join(", ");
                         if coding {
-                            return self.delta(&format!(
+                            return self.incomplete_turn(input,&format!(
                                 "Не удалось подтвердить выполнение. Осталось — {labels}."
                             ));
                         }
-                        self.delta(&format!("План остаётся открытым. Осталось — {labels}.\n\n"))?;
+                        self.incomplete_turn(input,&format!("План остаётся открытым. Осталось — {labels}.\n\n"))?;
                     }
                 }
-                if exhausted {
+                if exhausted && durable.as_ref().is_none_or(|p| p.missing().next().is_some()) {
                     if let Some(b) = &budget {
                         self.delta(b.stop_notice(input.language))?;
                         self.delta("\n\n")?;
@@ -3734,14 +3780,19 @@ impl Kernel {
                     args["action"] = serde_json::json!("start");
                 }
                 if budget.as_ref().is_some_and(|b| b.expired()) {
-                    return self.delta(input.language.pick("Время задачи исчерпано. Следующая команда не запускалась.", "The task timed out. The next command was not started."));
+                    return self.incomplete_turn(input,input.language.pick("Время задачи исчерпано. Следующая команда не запускалась.", "The task timed out. The next command was not started."));
                 }
                 if input.stop.load(Ordering::Acquire) {
                     return Err(StreamError::Cancelled);
                 }
                 if let Some(saved) = durable.as_mut() {
+                    if resumed_create && (tool != Tool::Write || !saved.permits_resumed_create(&args)) {
+                        return self.incomplete_turn(input,input.language.pick(
+                            "Продолжение остановлено: разрешено только создание указанного оставшегося файла.",
+                            "Continuation stopped: only creation of the specified remaining file is permitted."));
+                    }
                     if coding && !saved.ready_for(tool) {
-                        return self.delta(
+                        return self.incomplete_turn(input,
                             "Зависимый шаг остановлен. Сначала нужно подтвердить предыдущий этап.",
                         );
                     }
@@ -3888,18 +3939,22 @@ impl Kernel {
                     writes = updated;
                     result
                 } else if tool == Tool::Check {
+                    let failed_check=|code,message:&str,started| {
+                        self.tool_finish(call,&ToolResult{started,..ToolResult::error(code,message)})?;
+                        self.incomplete_turn(input,message)
+                    };
                     let Some(url) = preview_url.clone() else {
-                        return self.delta(input.language.pick("Сначала требуется подтверждённая страница проекта.", "A verified project page is required first."));
+                        return failed_check("preview_failed",input.language.pick("Сначала требуется подтверждённая страница проекта.", "A verified project page is required first."),false);
                     };
                     let Some(element) = args["element"].as_str().and_then(|s| buttons.resolve(s))
                     else {
-                        return self.delta(input.language.pick("Кнопка не найдена в последнем снимке или её подпись неоднозначна. Нажатия не было.", "The button was missing or ambiguous in the latest snapshot. Nothing was clicked."));
+                        return failed_check("browser_stale_element",input.language.pick("Кнопка не найдена в последнем снимке или её подпись неоднозначна. Нажатия не было.", "The button was missing or ambiguous in the latest snapshot. Nothing was clicked."),false);
                     };
                     if !args.as_object().is_some_and(|o| o.len() == 1)
                         || element.is_empty()
                         || element.len() > 24
                     {
-                        return self.delta(input.language.pick("Не найдена кнопка на странице.", "No button was found on the page."));
+                        return failed_check("browser_stale_element",input.language.pick("Не найдена кнопка на странице.", "No button was found on the page."),false);
                     }
                     let result = self
                         .browser_result(
@@ -3909,7 +3964,7 @@ impl Kernel {
                     if result.outcome == "ok"
                         && !result.message.contains(&format!("Адрес: {url}\n"))
                     {
-                        return self.delta(input.language.pick("Изменилась страница. Проверка не подтверждена.", "The page changed. The check could not be confirmed."));
+                        return failed_check("browser_unconfirmed",input.language.pick("Изменилась страница. Проверка не подтверждена.", "The page changed. The check could not be confirmed."),true);
                     }
                     result
                 } else if tool == Tool::Preview {
@@ -4248,7 +4303,7 @@ impl Kernel {
                             .unwrap_or_else(||input.language.pick("проверить итог","verify the result").into());
                         format!(" {} {stage}.",input.language.pick("Следующий этап —","Next step:"))
                     }).unwrap_or_default();
-                    return self.delta(&format!("{}{next}",stop.notice(input.language)));
+                    return self.incomplete_turn(input,&format!("{}{next}",stop.notice(input.language)));
                 }
                 if let Some(b) = budget.as_mut() {
                     last_recovery=failure.map(|f| f.notice(result.error_code,input.language));
@@ -5687,6 +5742,177 @@ mod tests {
         assert!(!kernel.subscribe().0.iter().any(|e| matches!(e, Event::VoicePartial { .. })));
         let page = kernel.session(SessionAction::Get { session_id: session }).unwrap();
         assert!(!page.to_string().contains("forecast"));
+    }
+
+    #[test]
+    fn bounded_active_plan_keeps_constraints_and_does_not_reoffer_verified_output() {
+        use plan::Stage;
+        let temp=tempfile::tempdir().unwrap();
+        let k=ready(&temp.path().join("profile"));
+        let root=temp.path().join("workspace");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("protected.txt"),"original").unwrap();
+        let mut req=request(&k,"long-plan");
+        const GOAL:&str="Write first.txt then second.txt. Never change protected.txt or execute commands.";
+        req.text=GOAL.into(); req.workspace=Some(root.clone());
+        let sid=req.session_id.clone();
+        let (_,mut events)=k.subscribe();
+        k.submit(req).unwrap();
+        let input=k.begin().unwrap().input;
+        let mut plan=plan::Plan::new(GOAL,&input,vec![Stage::Output("first.txt".into()),Stage::Output("second.txt".into())],false);
+        let args=serde_json::json!({"path":"first.txt","content":"verified content"});
+        let call=k.start_direct_tool("project_write",&args).unwrap();
+        assert!(plan.before(Tool::Write,&args));
+        let result=tools::project::record_change(&root,args.clone(),false,false,None,&input.stop,|_,_,_|{});
+        assert_eq!(result.outcome,"ok");
+        plan.observe(Tool::Write,&args,&result);
+        k.tool_finish(&call,&result).unwrap();
+        k.checkpoint(&plan,false).unwrap();
+        let mut defs=[serde_json::json!({"function":{"name":"project_write","parameters":{"properties":{"path":{}}}}})];
+        plan.constrain_outputs(&mut defs,".");
+        assert_eq!(defs[0]["function"]["parameters"]["properties"]["path"]["enum"],serde_json::json!(["second.txt"]));
+        let list=[ToolCall{id:"ls".into(),kind:"function",function:FunctionCall{name:"shell".into(),arguments:r#"{"command":"ls"}"#.into()}}];
+        let calls=[call];
+        let old_body="old tool output ".repeat(12000);
+        for window in [4096,8192] {
+            let state=plan.active_state(false,(window/24).clamp(64,192));
+            let mut messages=vec![ModelMessage::text("system","Project agent"),ModelMessage::text("user",GOAL),
+                ModelMessage::calls(&calls),ModelMessage::result(&calls[0].id,&old_body),
+                ModelMessage::calls(&list),ModelMessage::result("ls","Current listing: first.txt, protected.txt")];
+            messages.last_mut().unwrap().progress=Some(&state);
+            let settings=ModelSettings{ctx_size:window,max_tokens:700,..Default::default()};
+            let (packed,report)=context::pack(&messages,&defs,"auto",&settings,Some(window),"slot",&input.view,"workspace","").unwrap();
+            assert!(report.truncated);
+            assert!(packed.iter().any(|m|m.role=="user" && m.plain_text()==Some(GOAL)));
+            assert!(packed.iter().any(|m|m.origin==Some("evidence") && m.role=="assistant" && m.plain_text()==Some(&state)));
+            assert!(state.contains("first.txt") && state.contains("second.txt"));
+            assert!(!packed.iter().any(|m|m.tool_call_id==Some(&calls[0].id) || m.tool_calls.is_some_and(|c|c.iter().any(|v|v.id==calls[0].id))));
+            assert_eq!(packed[packed.len()-2].tool_calls.unwrap()[0].id,"ls");
+            assert_eq!(packed.last().unwrap().tool_call_id,Some("ls"));
+        }
+        // The last real call succeeded; an unfinished plan must not inherit that success.
+        k.incomplete_turn(&input,&plan.pending_summary()).unwrap();
+        k.finish(Ok(()));
+        assert!(std::iter::from_fn(||events.try_recv().ok()).any(|e|matches!(e,Event::TaskStatus{state:TaskState::Failed,..})));
+        let (saved,done)=k.inner.lock().unwrap().history.load_plan(&sid).unwrap().unwrap();
+        assert!(!done);
+        assert_eq!(saved.missing().cloned().collect::<Vec<_>>(),[Stage::Output("second.txt".into())]);
+        assert_eq!(std::fs::read_to_string(root.join("first.txt")).unwrap(),"verified content");
+        assert_eq!(std::fs::read_to_string(root.join("protected.txt")).unwrap(),"original");
+        assert!(!root.join("second.txt").exists());
+    }
+
+    #[test]
+    fn text_only_task_cannot_certify_unperformed_plan_stage() {
+        let temp=tempfile::tempdir().unwrap();
+        let k=ready(&temp.path().join("profile"));
+        let root=temp.path().join("workspace");
+        std::fs::create_dir(&root).unwrap();
+        let mut req=request(&k,"no-tools-pending");
+        req.text="Write required.txt".into(); req.workspace=Some(root.clone());
+        let sid=req.session_id.clone();
+        let (_,mut events)=k.subscribe();
+        k.submit(req).unwrap();
+        let input=k.begin().unwrap().input;
+        let stage=plan::Stage::Output("required.txt".into());
+        let plan=plan::Plan::new("Write required.txt",&input,vec![stage.clone()],false);
+        // No tool is offered (e.g. narrowed capabilities). Must stop without
+        // asking a model to pretend the outstanding action was performed.
+        let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(k.complete_plan(&input,ToolPlan::empty(),false,Some(plan))).unwrap();
+        k.finish(Ok(()));
+        let out:Vec<_>=std::iter::from_fn(||events.try_recv().ok()).collect();
+        assert!(out.iter().any(|e|matches!(e,Event::TaskStatus{state:TaskState::Failed,..})));
+        assert!(!out.iter().any(|e|matches!(e,Event::ToolCall{..})));
+        assert!(!root.join("required.txt").exists());
+        let (saved,done)=k.inner.lock().unwrap().history.load_plan(&sid).unwrap().unwrap();
+        assert!(!done);
+        assert_eq!(saved.missing().cloned().collect::<Vec<_>>(),[stage]);
+    }
+
+    #[test]
+    fn final_verification_preserves_external_edit_and_does_not_complete_or_replay() {
+        let temp=tempfile::tempdir().unwrap();
+        let k=ready(&temp.path().join("profile"));
+        let root=temp.path().join("workspace");
+        std::fs::create_dir(&root).unwrap();
+        let mut req=request(&k,"file-changed-before-final-check");
+        req.workspace=Some(root.clone()); req.text="Write checked.txt in the workspace".into();
+        let sid=req.session_id.clone();
+        let (_,mut events)=k.subscribe();
+        k.submit(req).unwrap();
+        let input=k.begin().unwrap().input;
+        let mut plan=plan::Plan::new("Write checked.txt",&input,vec![plan::Stage::Output("checked.txt".into())],false);
+        let args=serde_json::json!({"path":"checked.txt","content":"original write"});
+        let call=k.start_direct_tool("project_write",&args).unwrap();
+        let mut writes=tools::project::Writes::default();
+        plan.before(Tool::Write,&args);
+        let result=tools::project::record_change(&root,args.clone(),false,false,None,&input.stop,|p,_,after|writes.record(p,&after));
+        assert_eq!(result.outcome,"ok");
+        plan.observe(Tool::Write,&args,&result);
+        k.tool_finish(&call,&result).unwrap();
+        k.checkpoint(&plan,false).unwrap();
+        std::fs::write(root.join("checked.txt"),"user's newer version").unwrap();
+        let rt=tokio::runtime::Builder::new_current_thread().build().unwrap();
+        assert!(!rt.block_on(k.confirm_plan(&input,&plan,&writes)).unwrap());
+        k.finish(Ok(()));
+        let out:Vec<_>=std::iter::from_fn(||events.try_recv().ok()).collect();
+        assert!(out.iter().any(|e|matches!(e,Event::TaskStatus{state:TaskState::Failed,..})));
+        assert_eq!(out.iter().filter(|e|matches!(e,Event::ToolCall{name,..} if name=="project_write")).count(),1);
+        assert!(!k.inner.lock().unwrap().history.load_plan(&sid).unwrap().unwrap().1);
+        assert_eq!(std::fs::read_to_string(root.join("checked.txt")).unwrap(),"user's newer version");
+    }
+
+    #[test]
+    fn tool_boundaries_follow_public_text_and_survive_reopening() {
+        let temp = tempfile::tempdir().unwrap();
+        let k = ready(temp.path());
+        let req = request(&k, "tool-boundaries");
+        let session_id = req.session_id.clone();
+        let (_,mut events) = k.subscribe();
+        k.submit(req).unwrap();
+        let _turn = k.begin().unwrap();
+        let command = serde_json::json!({"command":"COMMAND-CANARY"});
+        let run = || {
+            let call = k.start_direct_tool("shell",&command).unwrap();
+            k.tool_finish(&call,&ToolResult::ok("RAW-CANARY".into())).unwrap();
+        };
+        run();
+        k.delta("\n  Проверю").unwrap();
+        k.delta(" 🧵.").unwrap();
+        let middle = "\n  Проверю 🧵.";
+        let offset = middle.encode_utf16().count();
+        run(); run();
+        k.delta(" Готово.  \n").unwrap();
+        run();
+        k.finish(Ok(()));
+        let mut visible = String::new();
+        let mut positions = Vec::new();
+        for event in std::iter::from_fn(||events.try_recv().ok()) {
+            match event {
+                Event::ChatChunk { text, .. } => visible.push_str(&text),
+                Event::ToolCall { text_offset, .. } => {
+                    assert_eq!(text_offset,visible.encode_utf16().count());
+                    positions.push(text_offset);
+                }
+                Event::Chat { role:Role::Assistant, text, metadata:Some(meta), .. } => {
+                    assert_eq!(text, format!("{middle} Готово.  \n"));
+                    assert_eq!(meta["tool_receipts"][1]["text_offset"],offset);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(positions,[0,offset,offset,format!("{middle} Готово.  \n").encode_utf16().count()]);
+        drop(k);
+        let reopened = ready(temp.path());
+        let saved = reopened.session(SessionAction::Messages{session_id,before_id:None}).unwrap();
+        assert!(!saved.to_string().contains("CANARY"));
+        let row = saved["messages"].as_array().unwrap().iter().find(|row| row["role"]=="assistant").unwrap();
+        let receipts = row["metadata"]["tool_receipts"].as_array().unwrap();
+        let stored = format!("{} Готово.",middle.trim_start());
+        assert_eq!(row["content"],stored);
+        assert_eq!(receipts.iter().map(|r|r["text_offset"].as_u64().unwrap() as usize).collect::<Vec<_>>(),
+            [0,offset-3,offset-3,stored.encode_utf16().count()]);
     }
 
     #[test]

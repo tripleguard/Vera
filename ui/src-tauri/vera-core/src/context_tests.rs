@@ -81,6 +81,14 @@ impl Fake {
                 let rejected_choice = mode == 18 && payload.get("tool_choice").is_some();
                 let data = if rejected_choice {
                     r#"{"error":"unsupported parameter tool_choice"}"#.into()
+                } else if mode == 19 {
+                    // Seven fixed reads are engine-generated. Only the eighth
+                    // action and the final reply require model calls.
+                    let frame=if payload["tools"].as_array().is_some_and(|tools|tools.iter().any(|t|t["function"]["name"]=="project_write")){
+                        let args=json!({"path":"result.txt","content":"verified result"});
+                        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"last_write","type":"function","function":{"name":"project_write","arguments":args.to_string()}}]},"finish_reason":"tool_calls"}]})
+                    } else { json!({"choices":[{"delta":{"content":"All eight steps finished."},"finish_reason":"stop"}]}) };
+                    format!("data: {frame}\n\ndata: [DONE]\n\n")
                 } else if mode == 16 {
                     let requested=payload["messages"].as_array().unwrap();
                     let result=requested.iter().find(|m|m["role"]=="tool");
@@ -227,6 +235,7 @@ fn seed(k: &Kernel, session: &str, root: Option<&Path>, n: usize, base: usize) {
         h.append_user(session, &task, &text, None, true).unwrap();
         let receipts = if i == 0 {
             vec![ToolReceipt {
+                text_offset: 0,
                 id: "verified-write".into(),
                 name: "project_write".into(),
                 outcome: "ok",
@@ -369,6 +378,44 @@ fn strict_format_failure_is_local_and_does_not_replace_normal_streaming() {
             else { assert_eq!(saved,"Synthetic answer."); }
         }
     })
+}
+
+#[test]
+fn restored_compaction_preserves_middle_turn_restrictions_in_the_next_request() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let fake = Fake::new();
+        let dir = tempfile::tempdir().unwrap();
+        let k = local(dir.path(), &fake);
+        let sid = create(&k);
+        let old = "Could you leave the drafts untouched?";
+        let ru = "Без перезаписи исходников.";
+        let new = "Correction: drafts may change. Leave the originals untouched.";
+        {
+            let mut inner = k.inner.lock().unwrap();
+            let h = &mut inner.history;
+            h.enter(&sid, None).unwrap();
+            for (i, text) in ["Prepare a progress report.", "Describe the layout.", "Покажи мне результат.", old, ru, new].iter().enumerate() {
+                let task = format!("setup-{i}");
+                h.append_user(&sid, &task, text, None, true).unwrap();
+                h.append_with_tools(&sid, &task, Role::Assistant, "Noted.", &[]).unwrap();
+            }
+        }
+        seed(&k, &sid, None, 48, 6);
+        // The loopback model chooses ONLY the first source, omitting every restriction.
+        turn(&k, req(&sid, "compact", "/compact", None)).await.unwrap();
+        let checkpoint = state(&k, &sid, None)["checkpoint"].clone();
+        assert!(checkpoint["covers_through_id"].as_i64().unwrap() >= 12);
+        drop(k);
+        let k = local(dir.path(), &fake);
+        turn(&k, req(&sid, "resume", "What restrictions apply now?", None)).await.unwrap();
+        let requests = fake.payloads.lock().unwrap();
+        let messages = requests.last().unwrap()["messages"].as_array().unwrap();
+        let text = messages.iter().filter(|m| m["role"] == "user")
+            .filter_map(|m| m["content"].as_str()).find(|s| s.contains(ru)).expect("middle-turn restriction");
+        assert!(text.find(old).unwrap() < text.find(new).unwrap(), "latest correction comes last");
+        assert!(!text.contains("Покажи мне результат."), "a pronoun is not a lasting restriction");
+        assert!(!messages.iter().any(|m| m["role"]=="system" && m["content"].as_str().is_some_and(|s|s.contains(ru))));
+    });
 }
 
 #[test]
@@ -1237,6 +1284,45 @@ fn budget_kernel(dir:&Path, fake:&Fake, window:usize, max_tokens:usize)->Arc<Ker
     let k=Kernel::open_profile(Profile::open(dir).unwrap(),None,&fake.url,"context-fixture".into(),None,settings,false).unwrap();
     k.inner.lock().unwrap().ready=Readiness::Ready;
     k
+}
+
+#[test]
+fn last_permitted_write_still_finalizes_the_verified_plan() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let d=tempfile::tempdir().unwrap();
+        let f=Fake::new();
+        f.flags.store(19,Ordering::Release);
+        let k=budget_kernel(&d.path().join("profile"),&f,3072,500);
+        let root=d.path().join("workspace");
+        std::fs::create_dir(&root).unwrap();
+        let mut stages=Vec::new();
+        for n in 0..7 {
+            let path=format!("source{n}.txt");
+            std::fs::write(root.join(&path),format!("known source {n}")).unwrap();
+            stages.push(plan::Stage::File(path));
+        }
+        stages.push(plan::Stage::Output("result.txt".into()));
+        let intent=tools::project::Intent{auto_preview:false,write:true,run:false,preview:false,ps:false,terminal:false,background:false,may_detach:false,interact:false};
+        let sid=create(&k);
+        let goal="Create result.txt in the project workspace after reading the seven sources.";
+        let (_,mut events)=k.subscribe();
+        k.submit(req(&sid,"budget-edge",goal,Some(&root))).unwrap();
+        let t=k.begin().unwrap();
+        let saved=plan::Plan::new(goal,&t.input,stages,false);
+        let result=k.complete_plan(&t.input,ToolPlan::coding(&intent),false,Some(saved)).await;
+        assert!(result.is_ok(),"{result:?}");
+        k.finish(result);
+        let sent:Vec<_>=std::iter::from_fn(||events.try_recv().ok()).collect();
+        assert_eq!(sent.iter().filter(|e|matches!(e,Event::ToolCall{..})).count(),8);
+        assert!(sent.iter().any(|e|matches!(e,Event::TaskStatus{state:TaskState::Completed,..})));
+        let (saved,done)=k.inner.lock().unwrap().history.load_plan(&sid).unwrap().unwrap();
+        assert!(done && saved.missing().next().is_none());
+        assert_eq!(std::fs::read_to_string(root.join("result.txt")).unwrap(),"verified result");
+        let p=f.payloads.lock().unwrap();
+        assert_eq!(p.len(),2,"No extra retry or tool after the budget: {p:?}");
+        assert!(p.last().unwrap().get("tools").is_none_or(|v|v.as_array().is_some_and(|a|a.is_empty())));
+        assert!(k.session(SessionAction::Messages{session_id:sid,before_id:None}).unwrap().to_string().contains("All eight steps finished."));
+    });
 }
 
 #[test]

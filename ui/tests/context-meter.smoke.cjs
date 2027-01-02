@@ -355,7 +355,7 @@ test('Native persisted context: old chat, restart, tool-only and assistant answe
 test('Checkpoint markers: two durable summaries, native keyboard, exact model text, branch fence and restart', {timeout:160000},async()=>{
     const { DatabaseSync }=require('node:sqlite');
     const directory=await createSmokeDirectory('vera-recorded-summary-'),data=path.join(directory,'Vera','data');
-    const session='summary-library-test',calls=[];
+    const session='summary-library-test',calls=[]; let holdCheckpoint=false, pendingCheckpoint=false;
     const server=http.createServer(async(req,res)=>{
         if(req.method==='GET'&&req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'fixture'}]}));
         if(req.method!=='POST'||req.url!=='/v1/chat/completions')return res.writeHead(404).end();
@@ -363,6 +363,7 @@ test('Checkpoint markers: two durable summaries, native keyboard, exact model te
         const payload=JSON.parse(Buffer.concat(chunks).toString('utf8'));calls.push(payload);
         const root=String(payload.messages[0]?.content),source=String(payload.messages.at(-1)?.content);
         const checkpoint=root.includes('session checkpoint');
+        if(checkpoint && holdCheckpoint){pendingCheckpoint=true;res.writeHead(200,{'Content-Type':'text/event-stream'});res.flushHeaders();return;}
         const chosen=source.match(/#(\d+) USER /g)?.at(-1)?.match(/\d+/)?.[0];
         const answer=checkpoint?JSON.stringify({sources:[Number(chosen)],summary:source.includes('Prior verified checkpoint')?"Пользователь готовит автономное HTML-демо с одной страницей и кнопкой «Начать» без внешних ресурсов. CSS и скрипт должны быть в demo.html; основной index.html нельзя менять. Дополнительная проверка сборки описана в журнале, но её фактический результат требует подтверждения. Следует проверить локальное открытие и работу кнопки, а затем собрать замечания.":"Пользователь попросил подготовить автономное HTML-демо с экраном запуска без подключения к сети. Для первой версии согласовали одну страницу с кнопкой «Начать», CSS и скриптом в том же файле demo.html, а основной index.html менять нельзя. Создание файла пока не подтверждено. Далее нужно открыть локальный предпросмотр, проверить действие кнопки и собрать замечания."}):'План согласован.';
         res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8'});
@@ -427,6 +428,12 @@ test('Checkpoint markers: two durable summaries, native keyboard, exact model te
                 insert.run(session,role,body,Date.now()/1000,'text',JSON.stringify({task_id:'next-'+n}));
         }finally{db.close();}
         await start();await nmarkers(1);await click(chat,button(id1));assert.equal(await details(id1),one);
+        // Stop the second checkpoint while its real IPC stream is open, before any candidate is committed.
+        const historyBeforeStop=readMessages(data,session);holdCheckpoint=true;
+        await type(chat,'/compact');await key(chat,'Enter',13);await until(()=>pendingCheckpoint,'Second checkpoint is being generated');
+        await click(chat,'.vera-workspace-stop-button');await wait(chat,'!document.querySelector(".vera-workspace-stop-button")','Compaction cancelled');
+        assert.equal((await get({type:'context_state',session_id:session,workspace:null})).checkpoint.id,id1);
+        assert.deepEqual(readMessages(data,session),historyBeforeStop);await nmarkers(1);holdCheckpoint=false;
         await typeCommand('/compact');await nmarkers(2);
         const cp2=await get({type:'context_state',session_id:session,workspace:null}),id2=cp2.checkpoint.id;assert.notEqual(id2,id1);
         await click(chat,button(id2));const two=await details(id2);assert.notEqual(two,one);assert.ok(cp2.checkpoint.summary?.length);assert.equal(two,await reference(cp2));assert.ok(two.startsWith(cp2.checkpoint.summary));assert.ok(two.includes("Дополнительная проверка сборки"));

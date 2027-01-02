@@ -561,7 +561,17 @@ impl History {
         let mut metadata = json!({"task_id":task_id});
         if let Some(file)=file {metadata["generated_file"]=file.clone();}
         if !tools.is_empty() {
-            metadata["tool_receipts"] = json!(tools);
+            let mut receipts = json!(tools);
+            // write_message stores trimmed text. Live offsets refer to the untrimmed stream;
+            // adjust only the persisted copy, in the same UTF-16 units as the renderer.
+            if text.trim().len() != text.len() {
+                let leading = text[..text.len()-text.trim_start().len()].encode_utf16().count();
+                let length = text.trim().encode_utf16().count();
+                for (row, receipt) in receipts.as_array_mut().expect("receipt list").iter_mut().zip(tools) {
+                    row["text_offset"] = json!(receipt.text_offset.saturating_sub(leading).min(length));
+                }
+            }
+            metadata["tool_receipts"] = receipts;
         }
         self.write_message(id, role, text, metadata, None)
     }

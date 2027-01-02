@@ -3,8 +3,8 @@ pub(crate) mod project;
 pub(crate) mod report;
 pub(crate) mod research;
 use crate::{
-    tools::{shell, documents, local_path, words_outside_quotes},
-    Kernel, Role, StreamError, Tool, ToolResult, TurnInput,
+    tools::{self, shell, documents, local_path, words_outside_quotes},
+    Kernel, StreamError, Tool, ToolResult, TurnInput,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -75,9 +75,21 @@ pub(crate) struct Plan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     goal: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<u64>, // User turn that authorized the original task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin_epoch: Option<String>,
     root: Option<PathBuf>,
     pub stages: Vec<Stage>,
     checked: Vec<Stage>,
+    #[serde(skip)]
+    previous_checks: Vec<Stage>, // Historical receipts, not live model evidence.
+    #[serde(default)]
+    named_creates: bool,
+    #[serde(default)]
+    uncertain_effect: bool,
+    #[serde(skip)]
+    resume_create: Option<String>,
     pub last_read: Option<String>,
     actions: u32,
     #[serde(default)]
@@ -92,21 +104,6 @@ pub(crate) struct Plan {
 
 impl Plan {
     pub fn new(goal: &str, input: &TurnInput, mut stages: Vec<Stage>, extended: bool) -> Self {
-        let root = if stages.iter().any(|s| {
-            matches!(
-                s,
-                Stage::Project
-                    | Stage::Edit
-                    | Stage::Output(_)
-                    | Stage::Site
-                    | Stage::Service
-                    | Stage::Run
-            )
-        }) {
-            input.workspace.clone()
-        } else {
-            None
-        };
         if stages.contains(&Stage::Project) && !extended && !stages.iter().any(Stage::edit) {
             bind_files(goal, &mut stages);
         }
@@ -115,22 +112,88 @@ impl Plan {
         }
         stages.push(Stage::Answer);
         let previous = input.evidence.as_ref().map(|exit| &exit.previous);
+        let named_creates = previous.is_none() && input.skill.is_none() && input.attachment.is_none()
+            && input.follow_up.is_none() && !extended && named_create_spec(goal, &stages);
         Self {
             project_id: None,
             language: input.language,
             goal: previous.map_or_else(|| goal.into(), |p| p.goal.clone()),
-            root,
+            origin: Some(input.message_id),
+            origin_epoch: Some(input.view.epoch.clone()),
+            root: input.workspace.clone(),
             stages,
             checked: vec![],
+            previous_checks: vec![],
+            named_creates,
+            uncertain_effect: false,
+            resume_create: None,
             last_read: None,
             actions: previous.map_or(0, |p| p.actions),
             research_before: None,
             completed_jobs: previous.map_or(0, |p| p.completed_jobs.saturating_add(1)),
             journal: Default::default(),
-            guarded: previous.is_some(),
+            guarded: previous.is_some() || input.skill.is_some(),
             extended,
         }
     }
+    fn begin_refresh(&mut self) {
+        self.previous_checks = std::mem::take(&mut self.checked);
+    }
+
+    /// Keep confirmed history visible through repeated cancellations. The live
+    /// plan must still collect fresh read results before answering; never feed
+    /// these historical marks into missing(), completion, or the model.
+    fn durable_snapshot(&self) -> std::borrow::Cow<'_, Self> {
+        if self.previous_checks.iter().all(|s| self.checked.contains(s)) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut saved = self.clone();
+        for stage in std::mem::take(&mut saved.previous_checks) {
+            if !saved.checked.contains(&stage) { saved.checked.push(stage); }
+        }
+        std::borrow::Cow::Owned(saved)
+    }
+
+    pub(crate) fn resumed_create(&self) -> Option<&str> {
+        self.resume_create.as_deref()
+    }
+
+    pub(crate) fn permits_resumed_create(&self, args: &Value) -> bool {
+        self.resumed_create().is_some_and(|path| {
+            self.missing().any(|s| s.matches_path(path))
+                && args.as_object().is_some_and(|o| o.len() == 2)
+                && args["path"].as_str() == Some(path)
+                && args["content"].is_string()
+        })
+    }
+
+    fn available_create(&self, root: &std::path::Path, grant: &CreateGrant) -> Option<String> {
+        if grant.first_confirmed && !self.stages.iter().find(|s| matches!(s,Stage::Output(_))).is_some_and(|s| self.checked.contains(s)) {
+            return None;
+        }
+        if !self.named_creates || self.uncertain_effect || self.extended
+            || self.journal.problem.is_some() || !self.checked.iter().any(|s| matches!(s,Stage::Output(_))) {
+            return None;
+        }
+        let mut missing = self.missing();
+        let Stage::Output(path) = missing.next()? else { return None; };
+        if missing.next().is_some() || grant.named.as_deref().is_some_and(|n| !local_path::same_path(n, path)) {
+            return None;
+        }
+        for stage in &self.stages {
+            if *stage == Stage::Answer { continue; }
+            let Stage::Output(name) = stage else { return None; };
+            let dest = tools::project::path(root, name)?;
+            let _pins = local_path::pin_directory_tree(dest.parent()?).ok()?;
+            if self.checked.contains(stage) {
+                if !local_path::open_local(dest.to_str()?, false).ok()?.metadata().ok()?.is_file() { return None; }
+            } else if !std::fs::symlink_metadata(&dest).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                return None;
+            }
+        }
+        Some(path.clone())
+    }
+
     pub fn pending_summary(&self) -> String {
         let next = self
             .missing()
@@ -219,10 +282,10 @@ impl Plan {
         if self.completed_jobs > 0 {
             steps.insert(0,serde_json::json!({"title":format!("{}{}",self.language.pick("Фоновых команд завершено — ", "Background commands completed: "), self.completed_jobs),"done":true}));
         }
-        serde_json::json!({"goal":self.goal.chars().take(200).collect::<String>(),"steps":steps,"resume":!self.guarded && !self.extended && !self.coding(),"actions":self.actions})
+        serde_json::json!({"goal":self.goal.chars().take(200).collect::<String>(),"steps":steps,"resume":self.origin.is_some() && self.origin_epoch.is_some() && !self.guarded && !self.extended && !self.coding(),"actions":self.actions})
     }
 
-    pub fn render(&self, done: bool) -> String {
+    fn render(&self, done: bool, hold: Option<&str>) -> String {
         let mut text = format!("**{}**\n\n{}\n\n", self.language.pick("План задачи","Task plan"), self.goal);
         if self.completed_jobs > 0 {
             text.push_str(&format!(
@@ -243,7 +306,9 @@ impl Plan {
         if !note.is_empty() {
             text.push_str(&format!("\n\n{note}\n\n"));
         }
-        if done {
+        if let Some(reason) = hold {
+            text.push_str(reason);
+        } else if done {
             text.push_str(self.language.pick("Задача завершена.", "Task complete."))
         } else if self.stages.iter().any(|s| matches!(s, Stage::Report(_))) {
             text.push_str(self.language.pick("Работа не завершена. Автоматическая повторная запись отключена.", "Work is incomplete. Automatic retries are disabled."))
@@ -271,8 +336,15 @@ impl Plan {
         })
     }
     pub fn before(&mut self, tool: Tool, args: &Value) -> bool {
+        // A cancelled or interrupted write must not become an authorized
+        // create retry merely because a previous stage was confirmed.
+        let checkpoint_effect = self.named_creates && matches!(tool, Tool::Write | Tool::Mkdir | Tool::ExecShell | Tool::Terminal);
+        if checkpoint_effect {
+            if self.uncertain_effect { self.named_creates = false; }
+            self.uncertain_effect = true;
+        }
         if self.guarded {
-            return false;
+            return checkpoint_effect;
         }
         if self.coding()
             || self.extended
@@ -288,6 +360,15 @@ impl Plan {
     }
     pub fn observe(&mut self, tool: Tool, args: &Value, result: &ToolResult) {
         self.actions = self.actions.saturating_add(1);
+        if self.named_creates && matches!(tool, Tool::Write | Tool::Mkdir | Tool::ExecShell | Tool::Terminal) {
+            if result.outcome == "ok" {
+                self.uncertain_effect = false;
+            } else {
+                // Refuse the specialized continuation after any unsuccessful
+                // mutating attempt, even if a later step succeeds.
+                self.named_creates = false;
+            }
+        }
         // The latest attempted operation must itself be verified.
         if self.coding() {
             self.journal.record(tool, args, result);
@@ -377,6 +458,146 @@ impl Plan {
     }
 }
 
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum PlanCommand { Show, Resume, Continue, CreateRemaining, ClarifyRemaining, Clear }
+
+impl PlanCommand {
+    fn parse(text: &str) -> Option<Self> {
+        if remaining_create_request(text).is_some() { return Some(Self::CreateRemaining); }
+        if local_continuation(text) { return Some(Self::ClarifyRemaining); }
+        if text.len() > 128 { return None; }
+        Some(match text.trim().trim_end_matches(['.', '!']).to_lowercase().as_str() {
+            "/план" | "покажи план задачи" | "/plan" | "show the task plan" => Self::Show,
+            "/продолжить" | "продолжи задачу" | "продолжи по плану" | "/resume" | "/continue"
+                | "continue the task" | "resume the plan" => Self::Resume,
+            "продолжи" | "продолжай" | "continue" => Self::Continue,
+            "/забыть-план" | "/forget-plan" | "forget the plan" => Self::Clear,
+            _ => return None,
+        })
+    }
+}
+
+// An explicit, bounded new create-only grant. Every trailing clause must
+// have the same understood effect. Unknown actions fall through to clarification.
+#[derive(Debug, PartialEq, Eq)]
+struct CreateGrant {
+    named: Option<String>,
+    first_confirmed: bool,
+}
+
+fn remaining_create_request(text: &str) -> Option<CreateGrant> {
+    if text.len() > 512 { return None; }
+    use std::sync::LazyLock;
+    static RU: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?ix)^
+        (?:(?:вера|пожалуйста)[,\s]+)*(?:(?:продолжи|продолжай)(?:\s+(?:работу|задачу))?[:,]\s*)?
+        (?:(?:можешь|можете)(?:[\s,]+пожалуйста)?[\s,]+(?:записать|создать|написать)|(?:запиши|создай|напиши))
+        \s+(?:в\s+проекте\s+)?(?:только\s+)?
+        (?:(?:один\s+|единственный\s+)?(?:оставшийся|недостающий)\s+(?:проектный\s+)?файл(?:\s+проекта)?|(?:файл\s+)?(?P<path>[\w./\\-]+\.[\w-]+))
+        (?:\s+в\s+проекте)?(?P<spec>\s+по\s+(?:(?:нашему|прежнему|старому|сохран[её]нному)\s+)?плану|\s+с\s+(?:ранее\s+)?согласованным(?:\s+для\s+него)?\s+(?:содержимым|текстом))?
+        \s*(?P<tail>(?:[.!?;,]\s*.*)?)$").unwrap());
+    static EN: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?ix)^
+        (?:(?:vera|please)[,\s]+)*(?:(?:could|can|would)\s+you\s+(?:please\s+)?)?
+        (?:continue(?:\s+the\s+task)?[:,]\s*)?(?:create|write|make)\s+(?:in\s+the\s+project\s+)?(?:only\s+)?
+        (?:(?:the\s+)?(?:one\s+)?(?:remaining|missing)\s+(?:project\s+)?file|(?:the\s+file\s+)?(?P<path>[\w./\\-]+\.[\w-]+))
+        (?:\s+in\s+the\s+project)?(?P<spec>\s+(?:according\s+to|from|per)\s+(?:our|the|the\s+saved|the\s+previous)\s+plan|\s+with\s+(?:the\s+)?(?:previously\s+)?agreed\s+content)?
+        \s*(?P<tail>(?:[.!?;,]\s*.*)?)$").unwrap());
+    static PROTECTION_RU: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?ix)^
+        (?:(?:первый|готовый|уже\s+созданный)(?:\s+файл)?\s+(?:уже\s+готов|(?:заново\s+)?не\s+(?:записывай|перезаписывай|изменяй|меняй|трогай))
+        |не\s+(?:перезаписывай|изменяй|меняй|трогай)\s+(?:первый|готовый|уже\s+созданный)\s+файл
+        |готовые\s+файлы\s+не\s+(?:перезаписывай|изменяй|меняй|трогай))$").unwrap());
+    static PROTECTION_EN: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?ix)^
+        (?:the\s+(?:first|completed|finished)(?:\s+(?:file|one))?\s+is\s+(?:already\s+)?done
+        |(?:do\s+not|don['’]t)\s+(?:rewrite|overwrite|edit|modify|change)\s+(?:the\s+)?(?:first|completed|finished|existing)\s+(?:files?|ones?))$").unwrap());
+    let capture = RU.captures(text.trim()).or_else(|| EN.captures(text.trim()))?;
+    let named = capture.name("path").map(|m| m.as_str().replace('\\', "/"));
+    if named.as_deref().is_some_and(|path| !relative_file(path)) { return None; }
+    // A named new file must explicitly refer to its old specification.
+    if named.is_some() && capture.name("spec").is_none() { return None; }
+    let mut first_confirmed = false;
+    for clause in capture.name("tail")?.as_str().split(['.', '!', '?', ';', ',']).map(str::trim).filter(|s| !s.is_empty()) {
+        if !PROTECTION_RU.is_match(clause) && !PROTECTION_EN.is_match(clause) { return None; }
+        first_confirmed |= clause.split_whitespace().any(|w| matches!(w.to_lowercase().as_str(), "first" | "первый"));
+    }
+    Some(CreateGrant { named, first_confirmed })
+}
+
+// A local continuation which cannot be granted by the strict grammar must
+// remain a local clarification, not a vague question for public web search.
+fn local_continuation(text: &str) -> bool {
+    // Only the non-executing classifier normalizes contractions. Otherwise
+    // the apostrophe is interpreted as the start of a quoted literal.
+    let head=crate::context::prefix(text, 256).to_lowercase()
+        .replace("don't","do not").replace("don’t","do not")
+        .replace("what's","what is").replace("what’s","what is");
+    let words = words_outside_quotes(&head);
+    let mut command = words.iter().map(String::as_str).skip_while(|w| matches!(*w,
+        "vera" | "вера" | "please" | "пожалуйста" | "could" | "can" | "would" | "you" |
+        "можешь" | "можете" | "ты" | "не" | "никогда" | "нельзя" | "don" | "t" | "do" | "not" | "never"));
+    if !matches!(command.next(), Some("create" | "write" | "make" | "finish" | "complete" | "continue" |
+        "создай" | "создать" | "создавай" | "запиши" | "записать" | "записывай" | "напиши" | "написать" |
+        "пиши" | "сделай" | "делай" | "доделай" | "заверши" | "продолжи" | "продолжай")) {
+        return false;
+    }
+    let mut target=command.skip_while(|w| matches!(*w,
+        "in" | "the" | "a" | "our" | "only" | "one" | "project" | "workspace" |
+        "в" | "проекте" | "только" | "один" | "единственный" | "работу" | "задачу" |
+        "working" | "work" | "on" | "task" | "writing" | "creating" | "create" | "write" |
+        "создай" | "создать" | "запиши" | "напиши"));
+    let Some(first) = target.next() else { return false; };
+    let local=|w:&str| matches!(w,"file"|"files"|"project"|"workspace"|"repository")
+        || ["файл","проект","репозит"].iter().any(|stem| w.starts_with(stem));
+    let remainder=|w:&str| matches!(w,"remaining"|"missing"|"last"|"unfinished"|"pending"|"rest")
+        || ["оставш","недостающ","последн","остальн","незаверш"].iter().any(|stem| w.starts_with(stem));
+    let remaining_target = remainder(first)
+        || (first == "what" && target.find(|w| !matches!(*w, "is" | "s")).is_some_and(|w| w == "left"))
+        || (first == "что" && target.next().is_some_and(|w| w == "осталось"));
+    let relative_remainder = remaining_target && target.find(|w| !matches!(*w,
+        "of" | "the" | "our" | "local" | "в" | "из" | "этого" | "нашем" | "этом" | "текущем")).is_some_and(local);
+    let named_reference = words.windows(2).any(|p| matches!((p[0].as_str(),p[1].as_str()),
+        ("agreed","content") | ("согласованным","содержимым") | ("согласованным","текстом")))
+        && text.split_whitespace().map(|w|w.trim_end_matches(['.', '!', '?', ','])).any(relative_file);
+    relative_remainder || named_reference
+}
+
+
+
+fn named_create_spec(goal: &str, stages: &[Stage]) -> bool {
+    let Some(i) = tools::project::intent(goal, false).filter(|i| i.write && !i.run && !i.preview) else { return false; };
+    let compiled = project::stages(goal, &i, false);
+    compiled.len() >= 2 && compiled.iter().eq(stages.iter().filter(|s| **s != Stage::Answer))
+        && compiled.iter().all(|stage| match stage {
+            Stage::Output(path) => goal.replace('\\', "/").contains(path),
+            _ => false,
+        })
+}
+
+fn original_create_spec(history: &crate::history::History, session: &str, plan: &Plan) -> rusqlite::Result<bool> {
+    let Some(origin) = plan.origin.and_then(|id| i64::try_from(id).ok()) else { return Ok(false); };
+    history.db.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE session_id=?1 AND id=?2 AND role='user' AND kind='text' AND content=?3 AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json,'$.attachment_id') IS NULL ELSE 0 END)",
+        rusqlite::params![session, origin, plan.goal], |r| r.get(0))
+}
+
+/// A checkpoint is not a standing authorization. Allow a bare resume across
+/// plan controls and restarts, not over a subsequent substantive user turn.
+/// Consult the original owner rows, not generated summaries or assistant text.
+fn uninterrupted(history: &crate::history::History, session: &str, origin: Option<u64>, now: u64) -> rusqlite::Result<bool> {
+    let Some(origin) = origin.filter(|id| *id > 0 && *id < now).and_then(|n| i64::try_from(n).ok()) else { return Ok(false); };
+    let Ok(now) = i64::try_from(now) else { return Ok(false); };
+    let mut stmt = history.db.prepare_cached(
+        "SELECT id, CASE WHEN kind='text' AND length(CAST(content AS BLOB))<=128
+         AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json,'$.attachment_id') IS NULL ELSE 0 END
+         THEN content ELSE '' END FROM messages WHERE session_id=?1 AND role='user' AND id>=?2 AND id<?3 ORDER BY id"
+    )?;
+    let mut rows = stmt.query(rusqlite::params![session, origin, now])?;
+    if rows.next()?.map(|r| r.get::<_, i64>(0)).transpose()? != Some(origin) { return Ok(false); }
+    while let Some(row) = rows.next()? {
+        let text: String = row.get(1)?;
+        if !matches!(PlanCommand::parse(&text), Some(PlanCommand::Show | PlanCommand::Resume | PlanCommand::Continue))
+            && !crate::compaction::command(&text) { return Ok(false); }
+    }
+    Ok(true)
+}
+
 impl Kernel {
     pub(crate) fn checkpoint(&self, plan: &Plan, ready: bool) -> Result<(), StreamError> {
         let mut inner = self.inner.lock().unwrap();
@@ -385,12 +606,13 @@ impl Kernel {
             .as_ref()
             .filter(|a| a.cancel.is_some())
             .ok_or(StreamError::Cancelled)?;
+        let saved = plan.durable_snapshot();
         inner
             .history
             .save_plan(
                 &active.request.session_id,
                 &active.request.task_id,
-                plan,
+                &saved,
                 ready,
             )
             .map_err(|_| StreamError::PlanStorage)?;
@@ -401,7 +623,7 @@ impl Kernel {
         } else {
             self.emit(crate::Event::TaskPlan {
                 session_id,
-                plan: Some(plan.view()),
+                plan: Some(saved.view()),
             });
         }
         Ok(())
@@ -411,28 +633,13 @@ impl Kernel {
         &self,
         input: &mut TurnInput,
     ) -> Result<Option<String>, StreamError> {
-        if input.skill.is_some() || input.attachment.is_some() {
+        if input.attachment.is_some() {
             return Ok(None);
         }
-        let text = input
-            .context
-            .last()
-            .ok_or(StreamError::InvalidFrame)?
-            .1
-            .trim()
-            .trim_end_matches(['.', '!'])
-            .to_lowercase();
-        let resume = matches!(
-            text.as_str(),
-            "/продолжить" | "продолжи задачу" | "продолжи по плану" | "/resume" | "/continue" | "continue the task" | "resume the plan"
-        );
-        let clear = matches!(text.as_str(), "/забыть-план" | "/forget-plan" | "forget the plan");
-        if !resume && !clear && !matches!(text.as_str(), "/план" | "покажи план задачи" | "/plan" | "show the task plan")
-        {
-            return Ok(None);
-        }
+        let text = &input.context.last().ok_or(StreamError::InvalidFrame)?.1;
+        let Some(command) = PlanCommand::parse(text) else { return Ok(None); };
         let mut inner = self.inner.lock().unwrap();
-        if clear {
+        if command == PlanCommand::Clear {
             inner.forget_pending(&input.session_id);
             inner
                 .history
@@ -449,9 +656,21 @@ impl Kernel {
             .load_plan(&input.session_id)
             .map_err(|_| StreamError::PlanStorage)?
         else {
+            if command == PlanCommand::Continue { return Ok(None); }
             return Ok(Some(input.language.pick("В этом чате пока нет сохранённого плана.", "There is no saved plan in this chat.").into()));
         };
+        if done && command == PlanCommand::Continue { return Ok(None); }
         plan.language = input.language;
+        let resume = matches!(command, PlanCommand::Resume | PlanCommand::Continue);
+        if plan.root != input.workspace {
+            return Ok(Some(input.language.pick("Выберите исходную рабочую папку этой задачи.", "Choose the original workspace for this task.").into()));
+        }
+        if !done && plan.origin_epoch.as_deref() != Some(input.view.epoch.as_str()) {
+            let note = input.language.pick(
+                "Контекст задачи изменился или не подтверждён. Уточните оставшиеся шаги и действующие ограничения.",
+                "The task context has changed or cannot be verified. Specify the remaining steps and current constraints.");
+            return Ok(Some(plan.render(false, Some(note))));
+        }
         if !done
             && plan.stages.contains(&Stage::FollowUp)
             && inner
@@ -461,25 +680,52 @@ impl Kernel {
         {
             return Ok(Some(format!("**План задачи**\n\n{}\n\nЖду завершения команды. При успехе продолжу автоматически.",plan.goal)));
         }
-        if !resume || done || plan.guarded || plan.coding() {
-            return Ok(Some(plan.render(done)));
+        if matches!(command, PlanCommand::CreateRemaining | PlanCommand::ClarifyRemaining) && !done {
+            let grant = remaining_create_request(text);
+            if grant.is_some() && input.skill.is_none() && uninterrupted(&inner.history, &input.session_id, plan.origin, input.message_id)
+                    .map_err(|_| StreamError::PlanStorage)?
+                && original_create_spec(&inner.history, &input.session_id, &plan).map_err(|_| StreamError::PlanStorage)?
+            {
+                if let Some(path) = input.workspace.as_ref().and_then(|root| plan.available_create(root, grant.as_ref().unwrap())) {
+                    let prompt = format!("{}\n{}\n{} {:?}\n{}\n{}",
+                        input.language.pick("Текущий запрос пользователя:", "Current user request:"), text,
+                        input.language.pick("Создай только отсутствующий файл", "Create only this missing file"), path,
+                        input.language.pick("Ни один другой файл не изменяй. Прежняя спецификация пользователя, только для содержимого этого файла:", "Do not change any other file. Earlier user specification, for the contents of this file only:"),
+                        plan.goal);
+                    plan.resume_create = Some(path);
+                    plan.last_read = None;
+                    input.context.last_mut().ok_or(StreamError::InvalidFrame)?.1 = prompt;
+                    input.resume = Some(plan);
+                    return Ok(None);
+                }
+            }
+            return Ok(Some(plan.render(false, Some(input.language.pick(
+                "Запись не запускала. Уточните точное имя и содержимое оставшегося файла; если он уже существует, сначала проверьте его.",
+                "No write was started. Specify the exact remaining filename and contents; if it already exists, check it first.")))));
         }
-        if plan
-            .stages
-            .iter()
-            .any(|s| matches!(s, Stage::Project | Stage::File(_)))
-            && (plan.root.is_none() || plan.root != input.workspace)
-        {
-            return Ok(Some(
-                input.language.pick("Выберите исходную рабочую папку этой задачи и повторите /продолжить.", "Choose the original workspace for this task and send /continue again.").into(),
-            ));
+        if !done && input.skill.is_some() && !plan.guarded && !plan.coding() {
+            let note = input.language.pick(
+                "Автопродолжение при активном навыке отключено. Уточните оставшиеся шаги с учётом этого навыка.",
+                "Automatic resume is disabled while a skill is active. Specify the remaining steps under the active skill.");
+            return Ok(Some(plan.render(false, Some(note))));
+        }
+        if !resume || done || plan.guarded || plan.coding() {
+            return Ok(Some(plan.render(done, None)));
         }
         if plan.extended {
             return Ok(Some(input.language.pick("Для запуска команды требуется новая явная просьба. Проверьте прежний результат перед запуском.", "A new explicit request is required before running the command again. Check its previous result first.").into()));
         }
-        // Never run the original text through direct dispatch again. Refresh read-only evidence.
-        input.context = vec![(Role::User, plan.goal.clone())];
-        plan.checked.clear();
+        if !uninterrupted(&inner.history, &input.session_id, plan.origin, input.message_id)
+            .map_err(|_| StreamError::PlanStorage)? {
+            let note = input.language.pick(
+                "Ничего не запускала. Уточните, какие из оставшихся шагов выполнить сейчас и какие ограничения сохранить.",
+                "Nothing was run. Specify which remaining steps to take now and which constraints to keep.");
+            return Ok(Some(plan.render(false, Some(note))));
+        }
+        // Keep scoped conversational context; only replace the resume control.
+        // Never pass the original task through general direct dispatch again.
+        input.context.last_mut().ok_or(StreamError::InvalidFrame)?.1 = plan.goal.clone();
+        plan.begin_refresh();
         input.resume = Some(plan);
         Ok(None)
     }
@@ -742,6 +988,12 @@ mod tests {
             project_id: None,
             language: crate::Language::Ru,
             goal: String::new(),
+            origin: None,
+            origin_epoch: None,
+            previous_checks: vec![],
+            named_creates: false,
+            uncertain_effect: false,
+            resume_create: None,
             root: None,
             stages,
             actions: 0,
@@ -794,6 +1046,254 @@ mod tests {
         assert!(!state.contains("Подтверждено") && !state.contains("secret"));
         assert!(crate::context::tokens(&state) <= 96);
         assert!(p.active_state(true, 3).is_empty());
+    }
+
+    #[test]
+    fn read_resume_keeps_progress_without_reusing_evidence_or_stale_authority() {
+        use crate::{Readiness, Request, SessionAction, ThinkingLevel};
+        let profile = tempfile::tempdir().unwrap();
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let open = || {
+            let k = Kernel::open(profile.path(), "http://127.0.0.1:1234/v1", "fixture".into()).unwrap();
+            k.inner.lock().unwrap().ready = Readiness::Ready;
+            k
+        };
+        let k = open();
+        let session = k.session(SessionAction::Create).unwrap()["session"]["id"].as_str().unwrap().to_owned();
+        let start = |k: &Kernel, task: &str, text: &str, root: &std::path::Path| {
+            k.submit(Request { session_id: session.clone(), task_id: task.into(), text: text.into(),
+                workspace: Some(root.into()), attachment_id: None, thinking_level: ThinkingLevel::Auto,
+                voice_input: false, background_voice: false }).unwrap();
+            k.begin().unwrap()
+        };
+        let stop = |k: &Kernel, task: &str| { k.cancel(task); k.finish(Err(StreamError::Cancelled)); };
+        let stages = vec![Stage::Document("sample.docx".into()), Stage::Memory];
+        let goal = "Compare the document and memory; do not modify any files.";
+        let turn = start(&k, "first", goal, a.path());
+        let mut plan = Plan::new(goal, &turn.input, stages, false);
+        plan.observe(Tool::ReadDocument, &serde_json::json!({"path":"sample.docx"}), &ToolResult::ok("private document text".into()));
+        k.checkpoint(&plan, false).unwrap();
+        stop(&k, "first");
+        drop(k);
+        let k = open();
+        let mut resume = start(&k, "second", "продолжай", a.path());
+        assert!(k.plan_command(&mut resume.input).unwrap().is_none());
+        let refreshing = resume.input.resume.as_ref().unwrap();
+        assert_eq!(refreshing.missing().count(), 2, "stale document receipts are not live contents");
+        assert!(!refreshing.active_state(false, 128).contains("Подтверждено"));
+        assert_eq!(resume.input.context.last().unwrap().1, goal);
+        k.checkpoint(refreshing, false).unwrap();
+        stop(&k, "second");
+        drop(k);
+        let k = open();
+        let mut review = start(&k, "review", "/plan", a.path());
+        let shown = k.plan_command(&mut review.input).unwrap().unwrap();
+        assert!(shown.contains("✓") && shown.contains("sample.docx") && !shown.contains("private document text"));
+        let (saved, done) = k.inner.lock().unwrap().history.load_plan(&session).unwrap().unwrap();
+        assert!(!done && saved.checked == [Stage::Document("sample.docx".into())]);
+        stop(&k, "review");
+        let mut again = start(&k, "third", "/continue", a.path());
+        assert!(k.plan_command(&mut again.input).unwrap().is_none() && again.input.resume.is_some());
+        stop(&k, "third");
+
+        // A later owner turn wins even if cancelled before a model reply.
+        let _ = start(&k, "amend", "Do not read that document again.", a.path());
+        stop(&k, "amend");
+        let mut blocked = start(&k, "fourth", "/resume", a.path());
+        let shown = k.plan_command(&mut blocked.input).unwrap().unwrap();
+        assert!(blocked.input.resume.is_none() && shown.contains("sample.docx") && shown.contains("✓"));
+        assert!(!shown.contains("Для продолжения в этом чате") && !shown.contains("Send /continue"));
+        assert_eq!(blocked.input.context.last().unwrap().1, "/resume");
+        stop(&k, "fourth");
+
+        // A new plan may resume inside its epoch, not after A -> B -> A.
+        let turn = start(&k, "fresh", goal, a.path());
+        plan = Plan::new(goal, &turn.input, vec![Stage::Document("sample.docx".into()), Stage::Memory], false);
+        plan.observe(Tool::ReadDocument, &serde_json::json!({"path":"sample.docx"}), &ToolResult::ok("private document text".into()));
+        k.checkpoint(&plan, false).unwrap();
+        stop(&k, "fresh");
+        for (task, command) in [("wrong-review", "/plan"), ("wrong-resume", "/continue")] {
+            let mut wrong = start(&k, task, command, b.path());
+            let reply = k.plan_command(&mut wrong.input).unwrap().unwrap();
+            assert!(!reply.contains("sample.docx") && wrong.input.resume.is_none());
+            stop(&k, task);
+        }
+        let mut returned = start(&k, "returned", "/resume", a.path());
+        let shown = k.plan_command(&mut returned.input).unwrap().unwrap();
+        assert!(returned.input.resume.is_none() && shown.contains("✓") && shown.contains("sample.docx"));
+        assert!(!shown.contains("Для продолжения в этом чате") && !shown.contains("Send /continue"));
+        assert_ne!(plan.origin_epoch.as_deref(), Some(returned.input.view.epoch.as_str()));
+        stop(&k, "returned");
+
+        // An app-wide or session skill never turns a plan control into an
+        // ordinary generation that could repeat old actions or expand tools.
+        for global in [true, false] {
+            let task = if global { "global-skill" } else { "session-skill" };
+            let turn = start(&k, task, goal, a.path());
+            let saved = Plan::new(goal, &turn.input, vec![Stage::Document("sample.docx".into()), Stage::Memory], false);
+            k.checkpoint(&saved, false).unwrap();
+            stop(&k, task);
+            {
+                let inner = k.inner.lock().unwrap();
+                if global {
+                    k.set_skill_global(&inner, Some("browser"), None).unwrap();
+                } else {
+                    k.set_skill_session(&inner, &session, Some("browser"), None).unwrap();
+                }
+            }
+            for (i, command) in ["/plan", "/resume", "продолжай"].into_iter().enumerate() {
+                let id = format!("{task}-{i}");
+                let mut control = start(&k, &id, command, a.path());
+                assert!(control.input.skill.is_some());
+                let shown = k.plan_command(&mut control.input).unwrap().unwrap();
+                assert!(shown.contains("sample.docx") && control.input.resume.is_none());
+                stop(&k, &id);
+            }
+            let inner = k.inner.lock().unwrap();
+            if global { k.set_skill_global(&inner, None, None).unwrap(); }
+            else { k.set_skill_session(&inner, &session, None, None).unwrap(); }
+        }
+    }
+
+    #[test]
+    fn bounded_create_language_distinguishes_grants_from_clarifications() {
+        for text in [
+            "Can you create the remaining project file from the saved plan?",
+            "Would you please make the one missing file according to our plan? Do not change the completed file.",
+            "Можешь, пожалуйста, создать единственный оставшийся файл проекта по нашему плану? Не меняй первый файл.",
+            "Запиши в проекте оставшийся файл по нашему плану. Первый уже готов.",
+        ] {
+            assert!(remaining_create_request(text).is_some(), "{text}");
+        }
+        let protected = remaining_create_request("Could you create the remaining file? Don't rewrite the first one.").unwrap();
+        assert!(protected.first_confirmed && protected.named.is_none());
+        for text in [
+            "Could you create the remaining project file and run it?",
+            "Create the remaining file. Don't change the missing file.",
+            "Please don't create the remaining project file.",
+            "Please don’t create the remaining project file.",
+            "Do not write the remaining file.",
+            "Не создавай оставшийся файл.",
+            "Создай оставшийся файл и удали готовый.",
+            "Could you finish what's left of the local project from our plan, but only what is safe?",
+            "Доделай что осталось в этом проекте.",
+            "Create the last file from the plan.",
+            "Создай последний файл по нашему плану.",
+        ] {
+            assert!(remaining_create_request(text).is_none() && matches!(PlanCommand::parse(text),Some(PlanCommand::ClarifyRemaining)), "{text}");
+        }
+        for unrelated in [
+            "Create a file to store missing entries.",
+            "Explain how to create a remaining project file.",
+            "Write a project file with a new title.",
+        ] { assert!(!local_continuation(unrelated), "{unrelated}"); }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn authorized_remaining_create_is_exact_and_never_clobbers() {
+        use crate::{Readiness, Request, SessionAction, ThinkingLevel};
+        use serde_json::json;
+        let profile = tempfile::tempdir().unwrap();
+        let k = Kernel::open(profile.path(), "http://127.0.0.1:1234/v1", "fixture".into()).unwrap();
+        k.inner.lock().unwrap().ready = Readiness::Ready;
+        let session = k.session(SessionAction::Create).unwrap()["session"]["id"].as_str().unwrap().to_owned();
+        let start = |task: &str, text: &str, root: &std::path::Path| {
+            k.submit(Request { session_id: session.clone(), task_id: task.into(), text: text.into(),
+                workspace:Some(root.into()), attachment_id:None, thinking_level:ThinkingLevel::Auto,
+                voice_input:false, background_voice:false }).unwrap();
+            k.begin().unwrap()
+        };
+        let stop = |task: &str| { k.cancel(task); k.finish(Err(StreamError::Cancelled)); };
+        let a = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let goal = "Создай в проекте alpha.txt и beta.txt с текстом ALPHA и BETA.";
+        assert!(remaining_create_request("Создай в проекте beta.txt с ранее согласованным содержимым.").is_some());
+        assert_eq!(remaining_create_request("Write the remaining file according to our plan."),
+            Some(CreateGrant{named:None,first_confirmed:false}));
+        assert!(remaining_create_request("Do not write the remaining file.").is_none());
+        assert!(remaining_create_request("Write the remaining file and run it.").is_none());
+        assert!(remaining_create_request("Create beta.txt.").is_none());
+        for case in ["success", "named", "polite-en", "existing", "raced", "unknown", "changed-scope", "changed-epoch", "skill", "amended", "unclear", "first-not-done", "last-not-done"] {
+            let root = a.path().join(case);
+            std::fs::create_dir(&root).unwrap();
+            let original = format!("source-{case}");
+            let t = start(&original,goal,&root);
+            let intent = tools::project::intent(goal,false).unwrap();
+            let stages = project::stages(goal,&intent,false);
+            let mut plan = Plan::new(goal,&t.input,stages,false);
+            assert!(plan.named_creates);
+            let (done_name, done_text) = if matches!(case,"first-not-done"|"last-not-done") { ("beta.txt","BETA") } else { ("alpha.txt","ALPHA") };
+            let first = json!({"path":done_name,"content":done_text});
+            assert!(plan.before(Tool::Write,&first));
+            assert!(plan.uncertain_effect);
+            let result = tools::project::record_change(&root,first.clone(),false,false,None,&t.input.stop,|_,_,_|{});
+            assert_eq!(result.outcome,"ok");
+            plan.observe(Tool::Write,&first,&result);
+            assert!(!plan.uncertain_effect && plan.checked.contains(&Stage::Output(done_name.into())));
+            if case == "unknown" { assert!(plan.before(Tool::Write,&json!({"path":"beta.txt","content":"BETA"}))); }
+            k.checkpoint(&plan,false).unwrap();
+            stop(&original);
+            let first_path = root.join(done_name);
+            let second_path = root.join(if done_name=="alpha.txt" {"beta.txt"} else {"alpha.txt"});
+            let first_modified = std::fs::metadata(&first_path).unwrap().modified().unwrap();
+            if case == "existing" { std::fs::write(&second_path,"EXTERNAL").unwrap(); }
+            if case == "changed-epoch" {
+                let t = start("visit-other","/plan",other.path());
+                assert!(k.plan_command(&mut {t.input}).unwrap().is_some());
+                stop("visit-other");
+            }
+            if case == "amended" { let _ = start("amend-create","Do not create the second file.",&root); stop("amend-create"); }
+            if case == "skill" { k.set_skill_global(&k.inner.lock().unwrap(),Some("browser"),None).unwrap(); }
+            let request = match case {
+                "named" => "Создай в проекте beta.txt с ранее согласованным содержимым.",
+                "polite-en" => "Would you please create the one remaining project file from the plan? Don't rewrite the first one.",
+                "unclear" => "Could you create the remaining file and run it?",
+                "last-not-done" => "Could you create the last project file from the plan?",
+                _ => "Запиши в проекте оставшийся файл по нашему плану. Первый уже готов.",
+            };
+            let task = format!("resume-{case}");
+            let mut t = start(&task,request,if case=="changed-scope" { other.path() } else { &root });
+            let note = k.plan_command(&mut t.input).unwrap();
+            if matches!(case,"success"|"named"|"polite-en"|"raced") {
+                assert!(note.is_none(), "{case}");
+                let restored=t.input.resume.as_ref().unwrap();
+                assert_eq!(restored.resumed_create(),Some("beta.txt"));
+                assert!(restored.checked.contains(&Stage::Output("alpha.txt".into())));
+                assert!(t.input.context.last().unwrap().1.contains(goal));
+                let second=json!({"path":"beta.txt","content":"BETA"});
+                assert!(restored.permits_resumed_create(&second));
+                assert!(!restored.permits_resumed_create(&first));
+                assert!(!restored.permits_resumed_create(&json!({"path":"beta.txt","content":"X","old":"EXTERNAL"})));
+                if case=="raced" { std::fs::write(&second_path,"EXTERNAL").unwrap(); }
+                let result = tools::project::record_change(&root,second,false,false,None,&t.input.stop,|_,_,_|{});
+                assert_eq!(result.outcome=="ok",case!="raced");
+                assert_eq!(std::fs::read_to_string(&second_path).unwrap(),if case=="raced" {"EXTERNAL"} else {"BETA"});
+            } else {
+                assert!(note.is_some() && t.input.resume.is_none(),"{case}");
+                if case=="existing" {assert_eq!(std::fs::read_to_string(&second_path).unwrap(),"EXTERNAL");}
+                else {assert!(!second_path.exists());}
+            }
+            assert_eq!(std::fs::read_to_string(&first_path).unwrap(),done_text);
+            assert_eq!(std::fs::metadata(&first_path).unwrap().modified().unwrap(),first_modified);
+            stop(&task);
+            if case=="skill" { k.set_skill_global(&k.inner.lock().unwrap(),None,None).unwrap(); }
+        }
+    }
+
+    #[test]
+    fn uncertain_effect_and_legacy_origin_never_grant_a_replay() {
+        let mut old: Plan = serde_json::from_value(serde_json::json!({
+            "goal":"write two files", "root":null, "actions":0, "guarded":false, "extended":false,
+            "last_read":null, "stages":[{"Output":"a.txt"},{"Output":"b.txt"},"Answer"], "checked":[]
+        })).unwrap();
+        assert!(old.origin.is_none() && old.previous_checks.is_empty());
+        assert_eq!(old.view()["resume"], false);
+        assert!(old.before(Tool::Write, &serde_json::json!({"path":"a.txt"})));
+        let recovered: Plan = serde_json::from_value(serde_json::to_value(old.durable_snapshot().as_ref()).unwrap()).unwrap();
+        assert_eq!(recovered.view()["resume"], false);
+        assert!(recovered.guarded && recovered.checked.is_empty() && recovered.missing().count() == 2);
     }
 
     #[test]

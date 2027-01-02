@@ -2724,8 +2724,8 @@ test('Harness compacts long tool exchanges, recovers from missing file and stops
         await chat.evaluate(`(() => {
             window.steps = [];
             const observer = new MutationObserver(() => {
-                const label = document.querySelector('.thinking-status')?.textContent || '';
-                if (label.includes('шаг')) window.steps.push(label);
+                const label = document.querySelector('.vera-tool-group > summary .vera-tool-count strong')?.textContent || '';
+                if (label) window.steps.push(label);
             });
             observer.observe(document.body,{subtree:true,childList:true,characterData:true});
         })()`);
@@ -2733,7 +2733,7 @@ test('Harness compacts long tool exchanges, recovers from missing file and stops
         const first=await nextAnswer(app,chat,goal,0,50000);
         const receipts=JSON.parse(first.metadata_json).tool_receipts;
         const labels=await chat.evaluate("window.steps");
-        assert.ok(labels.some(label=>label.includes('шаг 5')),JSON.stringify({labels,receipts}));
+        assert.ok(labels.some(label=>/^5\s/.test(label)),JSON.stringify({labels,receipts}));
         assert.equal(receipts[0].error_code,'file_missing');
         assert.equal(receipts.filter(x=>x.outcome==='ok').length,13);
         assert.equal(first.content,'Итог готов');
@@ -3799,7 +3799,8 @@ test('Real durable plan resumes a stopped read and combines four sources', {
             return until(()=>savedMessages(directory,id).find(x=>x.id>before&&x.role==='assistant'),text,260000);
         };
         assert.match((await ask('/план')).content,/start.txt/);
-        assert.match((await ask('/продолжить',directory)).content,/исходную рабочую папку/);
+        // Continue in the original context. Switching workspace creates a
+        // new epoch and deliberately requires fresh instructions (core tests).
         await until(()=>chat.evaluate("!!document.querySelector('.vera-plan-resume:enabled')"),'Restored plan action');
         const widget=await app.view('widget');
         await chat.command('Emulation.setDeviceMetricsOverride',{width:820,height:640,deviceScaleFactor:1,mobile:false});
@@ -6707,6 +6708,31 @@ test('Real local Auto window compacts and acts on the exact last proposal',{time
         assert.equal(web.calls.length,0,'The real demonstration did not query the public web or need its local fixture');
         assert.ok(variantStandalone,'The second confirmed text action must produce the proposed label as a standalone line, not promise a future response');
     }finally{await app?.stop();await web.close()}
+});
+
+// A partial SSE call is neither a verified write nor authority to retry it after restart.
+test('Stopping before a streamed write is complete never records or replays it', {timeout:45000}, async()=>{
+    let app,root;
+    const p=await mockProvider(({payload,response})=>{
+        assert.ok(payload.tools?.some(t=>t.function.name==='project_write'));
+        response.writeHead(200,{'Content-Type':'text/event-stream'});
+        response.write('data: '+JSON.stringify({choices:[{delta:{tool_calls:[{index:0,id:'unfinished',type:'function',function:{name:'project_write',arguments:'{"path":"alpha.txt",'}}]}}]})+'\n\n');
+        return true;
+    });
+    try{
+        app=await appFor(p.endpoint,'fixture',undefined,async d=>{root=path.join(d,'project');await fs.mkdir(root)});
+        let chat=await app.view('chat');await chat.evaluate('localStorage.setItem("vera_workspace_directory",'+JSON.stringify(root)+');window.dispatchEvent(new Event("vera-workspace-directory-changed"));true');
+        await send(chat,'Создай в проекте alpha.txt и beta.txt с текстом ALPHA и BETA.');
+        await until(()=>p.calls.length===1,'Incomplete tool call is in flight');
+        await chat.evaluate('document.querySelector(".vera-workspace-stop-button").click()');
+        await until(()=>p.calls[0].closed,'Incomplete tool stream closed');
+        const session=await chat.evaluate('localStorage.getItem("vera_active_session_id")');const dir=app.directory;
+        await app.stop();app=await appFor(p.endpoint,'fixture',dir);chat=await app.view('chat');
+        await until(()=>chat.evaluate('localStorage.getItem("vera_active_session_id")==='+JSON.stringify(session)),'Same active session');
+        await send(chat,'/resume');await until(()=>savedMessages(dir,session).some(r=>r.role==='assistant'),'Native plan review returned');
+        assert.deepEqual(await fs.readdir(root),[]);assert.equal(p.calls.length,1);
+        assert.ok(!savedMessages(dir,session).some(r=>(JSON.parse(r.metadata_json||'{}').tool_receipts||[]).some(e=>e.outcome==='ok')));
+    }finally{await app?.stop();await p.close()}
 });
 
 test('Provider rejects an incomplete multi-call batch before any file mutation',{timeout:70000},async()=>{
